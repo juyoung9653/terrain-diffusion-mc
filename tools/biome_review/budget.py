@@ -1,4 +1,4 @@
-"""One local three-round budget per biome change, shared by capture and review."""
+"""Persist each biome task's review budget across captures and rebuilt candidates."""
 from __future__ import annotations
 
 import hashlib
@@ -61,9 +61,66 @@ def scope_identity(plan: dict) -> str | None:
     return None if value is None else hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def limit(plan: dict) -> int:
+def _digest(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def limit(plan: dict, history: Path = HISTORY) -> int:
     value = scope(plan)
-    return value["roundLimit"] if value is not None else LIMIT
+    if value is None:
+        return LIMIT
+    base = value["roundLimit"]
+    directory = history / ("task-" + task_id(plan))
+    extension = directory / "one-additional-round.json"
+    if not extension.exists():
+        return base
+    granted = json.loads(extension.read_text(encoding="utf-8"))
+    prior = directory / f"round-{base}.json"
+    if (granted.get("reviewTask") != task_id(plan) or granted.get("scopeIdentity") != scope_identity(plan)
+            or granted.get("additionalRound") != base + 1 or not granted.get("authorization")
+            or granted.get("priorSlotSha256") != _digest(prior)
+            or granted.get("priorReviewSha256") != _digest(Path(granted["priorReview"]))
+            or granted.get("priorHistorySha256") != _digest(Path(granted["priorHistory"]))):
+        raise ValueError("Invalid authorization for an additional review round")
+    return base + 1
+
+
+def authorize_one_more(plan: dict, prior_review: Path, authorization: str, history: Path = HISTORY) -> Path:
+    """Record one explicit extension against the completed final round of an unchanged scope."""
+    frozen = scope(plan)
+    if not frozen or not authorization.strip():
+        raise ValueError("An additional round needs an explicit authorization and an existing frozen scope")
+    task = task_id(plan)
+    base = frozen["roundLimit"]
+    directory = history / ("task-" + task)
+    if not all((directory / f"round-{n}.json").is_file() for n in range(1, base + 1)):
+        raise ValueError("The original review budget has not yet been used")
+    identity = scope_identity(plan)
+    slot = directory / f"round-{base}.json"
+    last_slot = json.loads(slot.read_text(encoding="utf-8"))
+    prior_review = prior_review.resolve()
+    review = json.loads(prior_review.read_text(encoding="utf-8"))
+    marker = Path(review["historyPath"]).resolve()
+    record = json.loads(marker.read_text(encoding="utf-8"))
+    if (load_scope_identity(history / task / "scope.json") != identity
+            or last_slot.get("scopeIdentity") != identity or last_slot.get("round") != base
+            or review.get("kind") != "independent-biome-review" or review.get("reviewTask") != task
+            or review.get("reviewRound") != base or review.get("completion") != "complete"
+            or review.get("processExit") != 0 or review.get("interrupted") is not False
+            or marker.parent != history.resolve() or _digest(marker) != review.get("historySha256")
+            or record.get("reviewTask") != task or record.get("reviewRound") != base
+            or Path(record["outputPath"]).resolve() != prior_review.parent
+            or record.get("semanticEvidenceIdentity") != last_slot.get("semanticEvidenceIdentity")
+            or review.get("semanticEvidenceIdentity") != record.get("semanticEvidenceIdentity")):
+        raise ValueError("Additional review must retain the completed last round and its frozen scope")
+    target = directory / "one-additional-round.json"
+    grant = dict(reviewTask=task, scopeIdentity=identity, additionalRound=base + 1,
+                 authorization=authorization, priorSlotSha256=_digest(slot),
+                 priorReview=str(prior_review), priorReviewSha256=_digest(prior_review),
+                 priorHistory=str(marker), priorHistorySha256=_digest(marker))
+    with target.open("x", encoding="utf-8") as stream:
+        json.dump(grant, stream, ensure_ascii=False, indent=2)
+    return target
 
 
 def _legacy_count(task: str, history: Path) -> int:
@@ -86,12 +143,12 @@ def slots(plan: dict, history: Path):
     old = _legacy_count(task, history)
     if "reviewTask" not in plan and not old:
         raise ValueError("New biome review tasks must set a stable reviewTask in the plan")
-    for number in range(1 + old, limit(plan) + 1):
+    for number in range(1 + old, limit(plan, history) + 1):
         yield number, directory / f"round-{number}.json"
 
 
-def exhausted(plan: dict) -> ValueError:
-    return ValueError(f"Biome review limit ({limit(plan)} total rounds) reached for {task_id(plan)}. "
+def exhausted(plan: dict, history: Path) -> ValueError:
+    return ValueError(f"Biome review limit ({limit(plan, history)} total rounds) reached for {task_id(plan)}. "
                       "Stop; report resolved and outstanding findings. No further automatic review.")
 
 
@@ -101,7 +158,7 @@ def check_budget(plan: dict, history: Path = HISTORY) -> None:
     if marker.exists() and (not scoped or load_scope_identity(marker) != scoped):
         raise ValueError("reviewScope changed after its first attempted round")
     if not any(not path.exists() for _, path in slots(plan, history)):
-        raise exhausted(plan)
+        raise exhausted(plan, history)
 
 
 def claim_round(plan: dict, history: Path, identity: str) -> tuple[int, Path]:
@@ -126,7 +183,7 @@ def claim_round(plan: dict, history: Path, identity: str) -> tuple[int, Path]:
         with stream:
             json.dump({"round": number, "semanticEvidenceIdentity": identity, "scopeIdentity": scoped}, stream)
         return number, path
-    raise exhausted(plan)
+    raise exhausted(plan, history)
 
 
 def load_scope_identity(marker: Path) -> str | None:
@@ -138,3 +195,13 @@ def load_scope_identity(marker: Path) -> str | None:
     if not isinstance(identity, str) or not re.fullmatch(r"[0-9a-f]{64}", identity):
         raise ValueError("scoped review history marker is malformed")
     return identity
+
+
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description="Record an explicitly authorized extra round for an exhausted scope")
+    parser.add_argument("--plan", type=Path, required=True)
+    parser.add_argument("--prior-review", type=Path, required=True)
+    parser.add_argument("--authorization", required=True)
+    args = parser.parse_args()
+    print(authorize_one_more(json.loads(args.plan.read_text(encoding="utf-8")), args.prior_review, args.authorization))

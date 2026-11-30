@@ -18,6 +18,7 @@ import time
 from capture_decoder_inputs import ROOT, sha
 sys.path.insert(0, str(ROOT / "tools"))
 from probe_suite import exclusive_lock, atomic_json, utc_now
+from runtime_inputs import archived_model_sources, retire
 
 PACKAGE = Path("com/github/xandergos/terraindiffusionmc")
 HERE = Path(__file__).resolve().parent
@@ -30,6 +31,7 @@ def main() -> int:
     parser.add_argument("--capture", type=Path, default=ROOT / "build/inference-bench/fp16-application/capture-direct-fp32")
     parser.add_argument("--java-home", type=Path, default=Path("C:/Program Files/Java/jdk-21"))
     parser.add_argument("--run", action="store_true")
+    parser.add_argument("--keep-inputs", action="store_true", help="keep this completed benchmark's model copies")
     parser.add_argument("--comparison", choices=("cpu-cuda", "offload"), default="cpu-cuda",
                         help="preparation only: CPU thread comparison or CUDA offload false/true ABBA")
     parser.add_argument("--timeout", type=int, default=900)
@@ -46,8 +48,9 @@ def main() -> int:
         output.mkdir(parents=True)
         models = output / "models"
         models.mkdir()
+        archived = archived_model_sources(ROOT, args.capture.resolve() / "models")
         for name, expected in capture["models"].items():
-            source = args.capture / "models" / name
+            source = archived.get(Path(name).as_posix(), args.capture / "models" / name)
             if sha(source) != expected:
                 raise ValueError(f"capture model hash mismatch: {name}")
             shutil.copy2(source, models / name)
@@ -57,19 +60,27 @@ def main() -> int:
         cache = args.capture / "models/onnx-cache"
         if cache.is_dir():
             shutil.copytree(cache, models / "onnx-cache")
+        for name, source in archived.items():
+            if Path(name).parent == Path("onnx-cache"):
+                target = models / name
+                if not target.exists():
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(source, target)
+                if sha(target) != sha(source):
+                    raise ValueError(f"copied capture cache differs: {name}")
         src = output / "src"
         pipeline = src / PACKAGE / "pipeline"
         pipeline.mkdir(parents=True)
         production = ROOT / "common/src/main/java" / PACKAGE / "pipeline"
         source_hashes = {}
-        for name in ("WorldPipeline.java", "OnnxModel.java", "WorldPipelineModelConfig.java"):
+        for name in ("WorldPipeline.java", "PipelineModels.java", "OnnxModel.java", "WorldPipelineModelConfig.java"):
             source_hashes[name] = sha(production / name)
             text = (production / name).read_text(encoding="utf-8")
             if name == "OnnxModel.java":
-                anchor = '        if ("cpu".equals(TerrainDiffusionConfig.inferenceDevice())) {\n            OrtSession.SessionOptions sessionOptions = new OrtSession.SessionOptions();'
+                anchor = '            options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT);'
                 if text.count(anchor) != 1:
                     raise ValueError("CPU session instrumentation anchor changed")
-                text = text.replace(anchor, anchor + '\n            int benchmarkThreads = Integer.getInteger("td.bench.threads", 0);\n            if (benchmarkThreads > 0) sessionOptions.setIntraOpNumThreads(benchmarkThreads);')
+                text = text.replace(anchor, anchor + '\n            int benchmarkThreads = Integer.getInteger("td.bench.threads", 0);\n            if (mode == SessionMode.CPU && benchmarkThreads > 0) options.setIntraOpNumThreads(benchmarkThreads);')
             (pipeline / name).write_text(text, encoding="utf-8")
         shutil.copy2(HERE / "PipelineDeviceBenchmark.java", pipeline / "PipelineDeviceBenchmark.java")
         shutil.copy2(HERE / "capture_stubs" / PACKAGE / "pipeline/ModelAssetManager.java", pipeline / "ModelAssetManager.java")
@@ -182,6 +193,8 @@ def main() -> int:
             status.update(state="failed", error=str(failure), completedUtc=utc_now())
             atomic_json(output / "status.json", status)
             raise
+        if output.is_relative_to(ROOT / "build/inference-bench"):
+            retire(ROOT, output, keep=args.keep_inputs)
     return 0
 
 

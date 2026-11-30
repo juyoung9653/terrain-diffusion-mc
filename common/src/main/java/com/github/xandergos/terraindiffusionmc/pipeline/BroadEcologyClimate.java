@@ -7,6 +7,7 @@ package com.github.xandergos.terraindiffusionmc.pipeline;
  * correction or read native terrain.
  */
 public final class BroadEcologyClimate {
+    private static final boolean RAIN_SHADOW = Boolean.getBoolean("td.worldgen.experimentalRainShadow");
     /** Radius in native model pixels; scale two therefore covers 1024 world blocks. */
     static final int ECOLOGY_MODEL_PIXEL_RADIUS = 512;
 
@@ -43,6 +44,12 @@ public final class BroadEcologyClimate {
         elevation = filterElevation(rawElevation, rawI0, rawJ0, rawW, latticeI0, latticeJ0, latticeH, latticeW, weights);
         temperature = filter(rawTemperature, rawI0, rawJ0, rawW, latticeI0, latticeJ0, latticeH, latticeW, weights);
         precipitation = filter(rawPrecipitation, rawI0, rawJ0, rawW, latticeI0, latticeJ0, latticeH, latticeW, weights);
+        if (RAIN_SHADOW) {
+            for (int row = 0; row < latticeH; row++) for (int col = 0; col < latticeW; col++) {
+                int raw = (latticeI0 + row - rawI0) * rawW + latticeJ0 + col - rawJ0;
+                precipitation[row * latticeW + col] *= rainShadow(rawElevation, rawPrecipitation, raw, radius);
+            }
+        }
         precipitationCv = filter(rawPrecipitationCv, rawI0, rawJ0, rawW, latticeI0, latticeJ0, latticeH, latticeW, weights);
     }
 
@@ -58,6 +65,24 @@ public final class BroadEcologyClimate {
         long blockRadius = (long) ECOLOGY_MODEL_PIXEL_RADIUS * scale;
         long coarseBlockWidth = (long) scale * stride;
         return (int) Math.max(1L, (blockRadius + coarseBlockWidth - 1L) / coarseBlockWidth);
+    }
+
+    /** Residual lee drying for prevailing westerlies. Existing rain contrast pays down the correction. */
+    static float rainShadow(float[] elevation, float[] rain, int center, int radius) {
+        float local = landMeters(elevation[center]);
+        if (local < 20 || rain[center] <= 0) return 1;
+        int crest = center;
+        for (int dx = 1; dx <= radius; dx++)
+            if (elevation[center - dx] > elevation[crest]) crest = center - dx;
+        float relief = landMeters(elevation[crest]) - local;
+        float potential = .12f * Math.clamp((relief - 180) / 820f, 0f, 1f);
+        float existing = Math.max(0, (rain[crest] - rain[center]) / Math.max(1, rain[crest]));
+        return 1 - Math.max(0, potential - existing);
+    }
+
+    private static float landMeters(float signedRoot) {
+        float positive = Math.max(0, signedRoot);
+        return positive * positive;
     }
     static double coarseCoordinate(int block, int scale, int stride) {
         return (((double) block + .5d) / scale) / stride - .5d;

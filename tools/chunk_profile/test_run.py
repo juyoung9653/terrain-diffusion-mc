@@ -369,6 +369,21 @@ class FastNoiseAuditReceiptTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'config'):
                 RUN._verify_restart_inputs(target, snapshot)
 
+    def test_global_packs_and_renderer_libraries_are_frozen(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory)
+            for folder, filename in (('moonlight-global-datapacks', 'plants.zip'),
+                                     ('purescale_natives', 'upscaler.dll')):
+                with self.subTest(folder=folder):
+                    source = target / folder / filename
+                    source.parent.mkdir()
+                    source.write_bytes(b'installed')
+                    snapshot = RUN._freeze_restart_inputs(target)
+                    RUN._verify_restart_inputs(target, snapshot)
+                    source.write_bytes(b'updated')
+                    with self.assertRaisesRegex(RuntimeError, folder):
+                        RUN._verify_restart_inputs(target, snapshot)
+
     def test_restart_snapshot_accepts_generated_streams_cache_then_freezes_it(self):
         fixture_root = ROOT / 'build/chunk-profile'
         fixture_root.mkdir(parents=True, exist_ok=True)

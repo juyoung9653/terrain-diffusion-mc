@@ -24,7 +24,9 @@ public final class StreamsBankMaterial2173Mixin {
             + "Lnet/minecraft/core/BlockPos$MutableBlockPos;III"
             + "Lnet/minecraft/world/level/block/state/BlockState;I)V";
 
-    /** The audited helper is the sole exposed-cap writer and has twelve 2.17.3 call sites. */
+    /** The audited helper is the sole exposed-cap writer and has twelve 2.17.3 call sites.
+     * The policy also owns native grass recap, so a TD wet column keeps its
+     * modelled surface and bed before climate material selection can run. */
     @WrapOperation(method = "*", at = @At(value = "INVOKE", target = TOP_HELPER),
             require = 12, expect = 12, remap = false)
     private static void terrainDiffusion$climateOrRejectRaisedCap(WorldGenLevel level,
@@ -32,7 +34,7 @@ public final class StreamsBankMaterial2173Mixin {
             Operation<Void> original) {
         if (StreamsBankTop2173Policy.suppressUnnecessaryRaisedCap(level, x, y, z, proposed)) return;
         BlockState material = WorldNaturalRiverState.version(level.getLevel()) >= 10
-                ? StreamsBankMaterialPolicy.climateBankTop(level, x, y, z, proposed) : proposed;
+                ? StreamsBankMaterialPolicy.climateBankTop2173(level, x, y, z, proposed) : proposed;
         original.call(level, mutable, x, y, z, material, minY);
     }
 
@@ -46,7 +48,7 @@ public final class StreamsBankMaterial2173Mixin {
         if (StreamsBankTop2173Policy.suppressUnnecessaryRaisedCap(level, pos.getX(), pos.getY(),
                 pos.getZ(), proposed)) return false;
         BlockState material = WorldNaturalRiverState.version(level.getLevel()) >= 10
-                ? StreamsBankMaterialPolicy.climateBankTop(level, pos.getX(), pos.getY(), pos.getZ(), proposed)
+                ? StreamsBankMaterialPolicy.climateBankTop2173(level, pos.getX(), pos.getY(), pos.getZ(), proposed)
                 : proposed;
         return original.call(level, pos, material, flags);
     }

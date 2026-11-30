@@ -17,6 +17,7 @@ public final class InferenceExecutor {
     private final List<TrackedTask<?>> queue = new ArrayList<>();
     private final Thread worker;
     private int urgentStreak;
+    private long selectionPass;
     private long submitted, completed, cancelled, queueNanos, executionNanos, maxQueueNanos;
     private static final int MAX_URGENT_STREAK = 8;
     private volatile boolean accepting = true;
@@ -48,17 +49,22 @@ public final class InferenceExecutor {
     }
 
     private TrackedTask<?> selectNext() {
-        TrackedTask<?> best = null, oldest = null;
-        for (TrackedTask<?> candidate : queue) {
-            boolean eligible = true;
-            for (TrackedTask<?> prior : queue) {
-                if (prior.scope == candidate.scope && prior.epoch < candidate.epoch) { eligible = false; break; }
-            }
-            if (!eligible) continue;
-            if (oldest == null) oldest = candidate;
-            if (best == null || candidate.priority.ordinal() < best.priority.ordinal()) best = candidate;
-        }
+        TrackedTask<?> oldest = queue.get(0);
         if (urgentStreak >= MAX_URGENT_STREAK) { urgentStreak = 0; return oldest; }
+        TrackedTask<?> best = oldest;
+        long pass = ++selectionPass;
+        for (TrackedTask<?> candidate : queue) {
+            // A scope appends tasks in nondecreasing epoch order. Only tasks in
+            // its first remaining epoch may run before its next seed barrier.
+            Scope scope = candidate.scope;
+            if (scope.lastSelectionPass != pass) {
+                scope.lastSelectionPass = pass;
+                scope.firstQueuedEpoch = candidate.epoch;
+            }
+            if (candidate.epoch != scope.firstQueuedEpoch) continue;
+            if (candidate.priority.ordinal() < best.priority.ordinal()) best = candidate;
+            if (best.priority == Priority.FOREGROUND) break;
+        }
         if (best != oldest) urgentStreak++; else urgentStreak = 0;
         return best;
     }
@@ -116,6 +122,7 @@ public final class InferenceExecutor {
         private volatile boolean open = true;
         private int running;
         private long epoch;
+        private long lastSelectionPass, firstQueuedEpoch;
 
         private Scope() { }
 
@@ -138,6 +145,14 @@ public final class InferenceExecutor {
         /** Read/inference work may be reordered only between explicit barriers. */
         public <T> FutureTask<T> submit(Priority priority, Callable<T> action) {
             synchronized (lock) { return enqueue(action, priority, epoch); }
+        }
+
+        public boolean submitIfIdle(Callable<Void> action) {
+            synchronized (lock) {
+                if (!open || !accepting || active != 0 || !queue.isEmpty()) return false;
+                enqueue(action, Priority.BACKGROUND, epoch);
+                return true;
+            }
         }
 
         private <T> FutureTask<T> enqueue(Callable<T> action, Priority priority, long epoch) {

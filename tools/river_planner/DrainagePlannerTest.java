@@ -13,6 +13,7 @@ public final class DrainagePlannerTest {
         belowSeaInlandNeedsExplicitOceanMask();
         shallowCoastalLandConnectsToActualOcean();
         inputsAreNotAliasedAndOriginsDoNotAffectTopology();
+        everyCatchmentConservesRainfall();
         System.out.println("DrainagePlannerTest: OK");
     }
 
@@ -96,6 +97,72 @@ public final class DrainagePlannerTest {
         g[4] = -999; r[4] = 999;
         check(a.ground(4) == 20 && a.accumulation(4) != 999 * 4, "plan does not alias inputs");
         for (int i = 0; i < 9; i++) check(a.downstream(i) == b.downstream(i), "negative origin preserves topology");
+    }
+
+    private static void everyCatchmentConservesRainfall() {
+        checkCatchments(2, 1, 3, new double[]{4, 30}, new boolean[]{true, false});
+        double[] plateau = new double[25];
+        Arrays.fill(plateau, 32);
+        checkCatchments(5, 5, 2, plateau, new boolean[25]);
+
+        // The left and right slopes have separate ocean outlets. The centre pit
+        // exercises physical accumulation even where the renderer's fill limit applies.
+        int width = 9, height = 7;
+        double[] ground = new double[width * height];
+        boolean[] ocean = new boolean[ground.length];
+        for (int z = 0; z < height; z++) {
+            for (int x = 0; x < width; x++) {
+                ground[at(x, z, width)] = 10 + 3 * Math.min(x, width - 1 - x) + Math.abs(z - 3);
+            }
+        }
+        ground[at(4, 3, width)] = -12;
+        ocean[at(0, 3, width)] = ocean[at(width - 1, 3, width)] = true;
+        checkCatchments(width, height, 4, ground, ocean);
+    }
+
+    private static void checkCatchments(int width, int height, int spacing, double[] ground, boolean[] ocean) {
+        double[] rain = new double[ground.length];
+        for (int i = 0; i < rain.length; i++) rain[i] = (i % 7) * 0.25;
+        DrainagePlanner.Plan plan = DrainagePlanner.plan(-13, 9, spacing, width, height, ground, rain, SETTINGS, ocean);
+        double[] observed = new double[rain.length];
+        double input = 0, discharge = 0;
+        int oceanRoots = 0, externalRoots = 0;
+        // Trace each parcel independently, so the oracle does not reuse the planner's accumulation order.
+        for (int start = 0; start < rain.length; start++) {
+            double parcel = rain[start] * spacing * spacing;
+            input += parcel;
+            int cell = start;
+            for (int steps = 0; ; steps++) {
+                check(steps < rain.length, "cycle in production catchment");
+                observed[cell] += parcel;
+                int next = plan.downstream(cell);
+                if (next == -1) {
+                    boolean marineOutlet = ocean[cell] && ground[cell] <= SETTINGS.seaLevel();
+                    int x = cell % width, z = cell / width;
+                    check(marineOutlet || x == 0 || x == width-1 || z == 0 || z == height-1,
+                            "inland route ends without an outlet");
+                    check(plan.terminal(start) == (marineOutlet ? DrainagePlanner.Terminal.OCEAN : DrainagePlanner.Terminal.EXTERNAL),
+                            "route reports the wrong outlet");
+                    break;
+                }
+                check(next >= 0 && next < rain.length && next != cell
+                                && Math.abs(cell % width - next % width) <= 1
+                                && Math.abs(cell / width - next / width) <= 1,
+                        "route leaves its eight neighbours");
+                cell = next;
+            }
+        }
+        for (int i = 0; i < rain.length; i++) {
+            check(plan.accumulation(i) == observed[i], "catchment disagrees with routed rainfall at " + i);
+            if (plan.downstream(i) == -1) {
+                discharge += plan.accumulation(i);
+                if (plan.terminal(i) == DrainagePlanner.Terminal.OCEAN) oceanRoots++;
+                else externalRoots++;
+            }
+        }
+        check(discharge == input, "total rainfall and outlet discharge differ");
+        check(oceanRoots == plan.diagnostics().oceanRoots() && externalRoots == plan.diagnostics().externalRoots(),
+                "outlet counts differ from production diagnostics");
     }
 
     private static int at(int x, int z, int width) { return x + z * width; }

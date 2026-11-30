@@ -25,36 +25,39 @@ public final class GaussianNoisePatch {
     public static float[][][] generate(long baseSeed, int y0, int x0, int h, int w,
                                        int channels, int tileH, int tileW) {
         float[][][] out = new float[channels][h][w];
+        float[] flat = generateFlat(baseSeed, y0, x0, h, w, channels, tileH, tileW);
+        for (int c = 0; c < channels; c++)
+            for (int row = 0; row < h; row++)
+                System.arraycopy(flat, (c * h + row) * w, out[c][row], 0, w);
+        return out;
+    }
 
-        int ty0 = Math.floorDiv(y0, tileH);
-        int ty1 = Math.floorDiv(y0 + h - 1, tileH);
-        int tx0 = Math.floorDiv(x0, tileW);
-        int tx1 = Math.floorDiv(x0 + w - 1, tileW);
-
-        for (int ty = ty0; ty <= ty1; ty++) {
-            int tileY0 = ty * tileH;
-            for (int tx = tx0; tx <= tx1; tx++) {
-                int tileX0 = tx * tileW;
-
-                int oy0 = Math.max(y0, tileY0);
-                int oy1 = Math.min(y0 + h, tileY0 + tileH);
-                int ox0 = Math.max(x0, tileX0);
-                int ox1 = Math.min(x0 + w, tileX0 + tileW);
-
-                long seed = PortableRng.tileSeed(baseSeed, ty, tx);
-                int tileLen = channels * tileH * tileW;
-                float[] tileFlat = new float[tileLen];
-                PortableRng.fillStandardNormal(seed, tileFlat, 0, tileLen);
-
+    /** Channel-major model input with exactly the same seeded stream for each intersecting tile. */
+    public static float[] generateFlat(long baseSeed, int y0, int x0, int h, int w,
+                                       int channels, int tileH, int tileW) {
+        if (tileH <= 0 || tileW <= 0 || h < 0 || w < 0 || channels < 0)
+            throw new IllegalArgumentException("Invalid Gaussian patch or tile dimensions");
+        float[] out = new float[Math.multiplyExact(channels, Math.multiplyExact(h, w))];
+        if (out.length == 0) return out;
+        int firstY = Math.floorDiv(y0, tileH), firstX = Math.floorDiv(x0, tileW);
+        if (h == tileH && w == tileW && Math.floorMod(y0, tileH) == 0 && Math.floorMod(x0, tileW) == 0) {
+            PortableRng.fillStandardNormal(PortableRng.tileSeed(baseSeed, firstY, firstX), out, 0, out.length);
+            return out;
+        }
+        int tileArea = Math.multiplyExact(tileH, tileW);
+        float[] tile = new float[Math.multiplyExact(channels, tileArea)];
+        long endY = (long)y0 + h, endX = (long)x0 + w;
+        for (long ty = firstY; ty * tileH < endY; ty++) {
+            long tileY = ty * tileH, top = Math.max(y0, tileY), bottom = Math.min(endY, tileY + tileH);
+            for (long tx = firstX; tx * tileW < endX; tx++) {
+                long tileX = tx * tileW, left = Math.max(x0, tileX), right = Math.min(endX, tileX + tileW);
+                long seed = PortableRng.tileSeed(baseSeed, Math.toIntExact(ty), Math.toIntExact(tx));
+                PortableRng.fillStandardNormal(seed, tile, 0, tile.length);
                 for (int c = 0; c < channels; c++) {
-                    for (int py = oy0; py < oy1; py++) {
-                        int outY = py - y0;
-                        int tilePy = py - tileY0;
-                        for (int px = ox0; px < ox1; px++) {
-                            int outX = px - x0;
-                            int tilePx = px - tileX0;
-                            out[c][outY][outX] = tileFlat[c * (tileH * tileW) + tilePy * tileW + tilePx];
-                        }
+                    for (long y = top; y < bottom; y++) {
+                        int src = c * tileArea + (int)(y - tileY) * tileW + (int)(left - tileX);
+                        int dst = (c * h + (int)(y - y0)) * w + (int)(left - x0);
+                        System.arraycopy(tile, src, out, dst, (int)(right - left));
                     }
                 }
             }

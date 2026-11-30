@@ -4,11 +4,50 @@ package com.github.xandergos.terraindiffusionmc.pipeline;
 public final class MacroBiomeContextTest {
     public static void main(String[] args) {
         checkCoastMask();
+        checkInlandAlpineRelief();
         checkOverlapInvariant();
         checkMarineTransitionDisplacement();
         checkVanillaIdsUnchanged();
         checkFragmentReduction();
         System.out.println("MacroBiomeContextTest: PASS");
+    }
+
+    private static void checkInlandAlpineRelief() {
+        int first = -384, size = 768;
+        float[] shelf = new float[size * size], valley = new float[size * size];
+        for (int r = 0; r < size; r++) {
+            float drop = Math.min(1600, 48 * Math.max(0, Math.abs(first + r) - 4));
+            java.util.Arrays.fill(shelf, r * size, (r + 1) * size, 2800 - drop);
+            java.util.Arrays.fill(valley, r * size, (r + 1) * size, 1200 + drop);
+        }
+        for (int scale = 1; scale <= 6; scale++) {
+            float meters = 30f / scale;
+            ShoreContext old = MacroBiomeContext.terrain(shelf, first, first, size, size,
+                    scale, meters, -1, -1, 1, 1, 17, false);
+            ShoreContext exposed = MacroBiomeContext.terrain(shelf, first, first, size, size,
+                    scale, meters, -3, -3, 4, 4, 17, true);
+            ShoreContext overlap = MacroBiomeContext.terrain(shelf, first, first, size, size,
+                    scale, meters, -1, -1, 1, 1, 17, true);
+            ShoreContext sheltered = MacroBiomeContext.terrain(valley, first, first, size, size,
+                    scale, meters, -1, -1, 1, 1, 17, true);
+            require(old.alpineRelief(0) == 0f, "legacy inland relief");
+            require(overlap.alpineRelief(0) > .85f && overlap.reliefSlope(0) == 0f, "exposed shelf at scale " + scale);
+            require(exposed.alpineRelief(10) == overlap.alpineRelief(0), "negative-coordinate tile overlap");
+            require(sheltered.alpineRelief(0) == 0f, "sheltered valley at scale " + scale);
+            require(old.valleyPotential(0) == overlap.valleyPotential(0)
+                    && old.marinePotential(0) == overlap.marinePotential(0), "wetland inputs changed");
+        }
+        var cold = alpineSample(-5, 0);
+        var warm = alpineSample(12, 0);
+        var exposedCold = alpineSample(-5, 1);
+        require(exposedCold.sample().biomeId() == 18
+                && exposedCold.sample().treeCover() < cold.sample().treeCover(), "cold treeline response");
+        require(warm.equals(alpineSample(12, 1)), "warm forest changed with relief");
+    }
+
+    private static EcologyClassifier.Selection alpineSample(float temperature, float relief) {
+        return EcologyClassifier.select(0, 0, 2800, .08f, temperature, 700, 2800,
+                Float.POSITIVE_INFINITY, 0, 0, 0, 0, relief);
     }
 
     private static void checkCoastMask() {

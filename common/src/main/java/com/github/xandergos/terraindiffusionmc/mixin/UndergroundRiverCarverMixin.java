@@ -1,6 +1,7 @@
 package com.github.xandergos.terraindiffusionmc.mixin;
 
 import com.github.xandergos.terraindiffusionmc.world.geology.UndergroundRivers;
+import com.github.xandergos.terraindiffusionmc.world.geology.RegionalLandformGeneration;
 import net.minecraft.server.level.WorldGenRegion;
 import net.minecraft.world.level.StructureManager;
 import net.minecraft.world.level.biome.BiomeManager;
@@ -19,7 +20,10 @@ public abstract class UndergroundRiverCarverMixin {
     private void terrainDiffusion$undergroundRivers(WorldGenRegion region, long seed, RandomState random,
             BiomeManager biomes, StructureManager structures, ChunkAccess chunk, GenerationStep.Carving step,
             CallbackInfo ci) {
-        if (step == GenerationStep.Carving.AIR)
-            UndergroundRivers.apply(region, structures, (NoiseBasedChunkGenerator) (Object) this, chunk);
+        if (step == GenerationStep.Carving.AIR) {
+            var generator = (NoiseBasedChunkGenerator) (Object) this;
+            UndergroundRivers.apply(region, structures, generator, chunk);
+            RegionalLandformGeneration.carve(region, structures, generator, random, chunk);
+        }
     }
 }

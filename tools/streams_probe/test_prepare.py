@@ -65,6 +65,21 @@ class PrepareScaleTest(unittest.TestCase):
         self.assertTrue((run / "world/data/terrain_diffusion_world_settings.dat").is_file())
         self.assertFalse((run / "world/datapacks/td-probe-world-preset").exists())
 
+    def test_scaled_terralith_preset_keeps_natural_biomes(self) -> None:
+        for name in ("Terralith_1.21.1_fixture_Neoforge.jar", "lithostitched-fixture.jar"):
+            (self.source / "mods" / name).write_bytes(name.encode())
+        run = self.prepare("--streams-version", "2.17.1", "--scale", "1", "--terralith")
+        pack = run / "world/datapacks/terrain-diffusion-terralith-surface"
+        relative = Path("data/terrain-diffusion-mc/worldgen/world_preset/terrain_diffusion.json")
+        preset = json.loads((pack / relative).read_text(encoding="utf-8"))
+        overworld = preset["dimensions"]["minecraft:overworld"]
+        self.assertEqual(overworld["type"], "terrain-diffusion-mc:terrain_diffusion_scale_1")
+        self.assertTrue(overworld["generator"]["biome_source"]["natural_biomes"])
+        self.assertTrue(overworld["generator"]["biome_source"]["terralith"])
+        self.assertFalse((run / "world/datapacks/td-probe-world-preset").exists())
+        manifest = json.loads((run / "input-manifest.json").read_text())
+        self.assertEqual(manifest["compatPack"][str(relative)], prepare.digest(pack / relative))
+
 
 if __name__ == "__main__":
     unittest.main()

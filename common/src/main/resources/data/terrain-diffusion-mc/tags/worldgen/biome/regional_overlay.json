@@ -1,0 +1,8 @@
+{
+  "values": [
+    { "id": "biomesoplenty:seasonal_forest", "required": false },
+    { "id": "biomesoplenty:lavender_field", "required": false },
+    { "id": "biomesoplenty:redwood_forest", "required": false },
+    { "id": "regions_unexplored:maple_forest", "required": false }
+  ]
+}

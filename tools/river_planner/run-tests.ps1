@@ -23,6 +23,9 @@ New-Item -ItemType Directory -Force -Path $out | Out-Null
   (Join-Path $root 'neoforge\src\main\java\com\github\xandergos\terraindiffusionmc\compat\streams\StreamsNaturalConfig.java') `
   (Join-Path $root 'neoforge\src\main\java\com\github\xandergos\terraindiffusionmc\compat\streams\StreamsRecordAccess.java') `
   (Join-Path $root 'neoforge\src\main\java\com\github\xandergos\terraindiffusionmc\compat\streams\StreamsBankLakeMask.java') `
+  (Join-Path $root 'neoforge\src\main\java\com\github\xandergos\terraindiffusionmc\compat\streams\LakeShoreField.java') `
+  (Join-Path $root 'neoforge\src\main\java\com\github\xandergos\terraindiffusionmc\compat\streams\ValleyCrossSection.java') `
+  (Join-Path $PSScriptRoot 'NativeBankGeometryTest.java') `
   (Join-Path $root 'neoforge\src\main\java\com\github\xandergos\terraindiffusionmc\compat\terrainslabs\TerrainSlabRiverPolicy.java') `
   (Join-Path $root 'neoforge\src\main\java\com\github\xandergos\terraindiffusionmc\compat\terrainslabs\TerrainSlabSurfacePolicy.java') `
   (Join-Path $root 'common\src\main\java\com\github\xandergos\terraindiffusionmc\world\river\NaturalRiverMorphology.java') `
@@ -34,6 +37,8 @@ New-Item -ItemType Directory -Force -Path $out | Out-Null
   (Join-Path $PSScriptRoot 'NaturalRiverBankMarginTest.java') `
   (Join-Path $PSScriptRoot 'NaturalRiverBankSurfaceTest.java') `
   (Join-Path $PSScriptRoot 'StreamsBankLakeMaskTest.java') `
+  (Join-Path $root 'neoforge\src\main\java\com\github\xandergos\terraindiffusionmc\compat\streams\MarshBankContact.java') `
+  (Join-Path $PSScriptRoot 'MarshBankContactTest.java') `
   (Join-Path $PSScriptRoot 'StreamsNaturalConfigTest.java') `
   (Join-Path $PSScriptRoot 'NaturalLakeShoreTest.java') `
   (Join-Path $PSScriptRoot 'NaturalLakeLevelsTest.java') `
@@ -43,11 +48,13 @@ New-Item -ItemType Directory -Force -Path $out | Out-Null
   (Join-Path $PSScriptRoot 'NaturalRiverConfluenceWidthsTest.java') `
   (Join-Path $PSScriptRoot 'NaturalRiverShallowProfileTest.java')
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-foreach ($testName in @('DrainagePlannerTest', 'RiverGeometryTest', 'RiverPreviewCacheTest', 'NaturalRiverBankShapeTest', 'NaturalRiverBankMarginTest', 'com.github.xandergos.terraindiffusionmc.compat.streams.StreamsBankLakeMaskTest', 'StreamsNaturalConfigTest', 'com.github.xandergos.terraindiffusionmc.compat.streams.NaturalLakeShoreTest', 'TerrainSlabRiverPolicyTest', 'NaturalRiverShallowProfileTest', 'NaturalRiverConfluenceWidthsTest')) {
+foreach ($testName in @('DrainagePlannerTest', 'RiverGeometryTest', 'RiverPreviewCacheTest', 'NaturalRiverBankShapeTest', 'NaturalRiverBankMarginTest', 'com.github.xandergos.terraindiffusionmc.compat.streams.StreamsBankLakeMaskTest', 'StreamsNaturalConfigTest', 'com.github.xandergos.terraindiffusionmc.compat.streams.NaturalLakeShoreTest', 'com.github.xandergos.terraindiffusionmc.compat.streams.NativeBankGeometryTest', 'TerrainSlabRiverPolicyTest', 'NaturalRiverShallowProfileTest', 'NaturalRiverConfluenceWidthsTest')) {
   & (Join-Path $JavaHome 'bin\java.exe') -ea -cp "$out;$root\common\src\main\resources" $testName
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 & (Join-Path $JavaHome 'bin\java.exe') -ea -cp "$out;$root\common\src\main\resources" NaturalRiverBankSurfaceTest
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+& (Join-Path $JavaHome 'bin\java.exe') -ea -cp $out com.github.xandergos.terraindiffusionmc.compat.streams.MarshBankContactTest
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & (Join-Path $JavaHome 'bin\java.exe') -ea -cp "$out;$root\common\src\main\resources" TerrainSlabSurfacePolicyTest
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

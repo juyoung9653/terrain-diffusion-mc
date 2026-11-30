@@ -26,6 +26,8 @@ public class TerrainDiffusionMc implements ModInitializer {
             if (!TerrainDiffusionLifecycle.isPreviewServer(server)) TerrainDiffusionLifecycle.onServerStarting();
         });
         ServerWorldEvents.LOAD.register((server, world) -> TerrainDiffusionLifecycle.onWorldLoad(world));
+        if (Boolean.getBoolean("td.inference.directionalPrefetch"))
+            net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents.END_SERVER_TICK.register(TerrainDiffusionLifecycle::onPlayerMovementSample);
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
             if (!TerrainDiffusionLifecycle.isPreviewServer(server)) TerrainDiffusionLifecycle.onServerStopping(server);
         });

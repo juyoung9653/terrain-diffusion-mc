@@ -13,23 +13,25 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.lang.reflect.Type;
 import java.net.ConnectException;
-import java.net.HttpURLConnection;
 import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.UnknownHostException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Pattern;
 
 /**
  * Ensures model assets exist locally and match the expected SHA-256 hashes.
@@ -49,6 +51,7 @@ public final class ModelAssetManager {
             "af32fdd6955f15611c5fe4696f5a6c96dd008657b361f391db1c948739d125ee";
     private static final long FP16_DECODER_BYTES = 56_077_790L;
     private static volatile Path decoderAssetPath;
+    private static volatile String decoderIdentity;
     private static final Gson GSON = new Gson();
     private static final Type MANIFEST_TYPE = new TypeToken<ModelAssetManifest>() {}.getType();
 
@@ -79,6 +82,11 @@ public final class ModelAssetManager {
                     Path localAssetPath = MODEL_DIRECTORY.resolve(fileName);
                     ensureSingleAsset(localAssetPath, assetMetadata, manifest.revision, offlineHelpUrl, shouldValidatePreExistingModels);
                 }
+                if (selectedDecoder.getFileName().toString().equals(FP16_DECODER_FILE)) {
+                    decoderIdentity = "fp16:" + FP16_DECODER_SHA256;
+                } else if (shouldValidatePreExistingModels && manifest.assets.containsKey("decoder_model.onnx")) {
+                    decoderIdentity = "fp32:" + manifest.assets.get("decoder_model.onnx").sha256;
+                }
                 LOG.info("Terrain diffusion model assets ready");
                 decoderAssetPath = selectedDecoder;
                 READY.set(true);
@@ -104,7 +112,20 @@ public final class ModelAssetManager {
     }
 
     public static boolean decoderUsesPreoptimizedGpuGraph() {
-        return "fp16".equals(TerrainDiffusionConfig.decoderPrecision());
+        return resolveDecoderAssetPath().getFileName().toString().equals(FP16_DECODER_FILE);
+    }
+
+    /** Identifies the actual decoder selected for this process, including a custom FP32 graph. */
+    public static synchronized String decoderIdentity() {
+        ensureAssetsReady();
+        if (decoderIdentity == null) {
+            try {
+                decoderIdentity = "fp32:" + sha256Hex(decoderAssetPath);
+            } catch (IOException error) {
+                throw new IllegalStateException("Cannot identify the configured decoder: " + decoderAssetPath, error);
+            }
+        }
+        return decoderIdentity;
     }
 
     private static Path selectDecoderAsset() throws IOException {
@@ -145,40 +166,42 @@ public final class ModelAssetManager {
                 return;
             }
             LOG.warn("Model asset '{}' hash mismatch. Re-downloading expected revision.", localAssetPath.getFileName());
-            Files.delete(localAssetPath);
         }
-        downloadAndVerifyAsset(localAssetPath, assetMetadata, revision, offlineHelpUrl);
+        Path lockPath = localAssetPath.resolveSibling(localAssetPath.getFileName() + ".download.lock");
+        try (var channel = FileChannel.open(lockPath, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+             var lock = channel.lock()) {
+            // Another process may have published the asset while we waited.
+            if (Files.isRegularFile(localAssetPath) && sha256Hex(localAssetPath).equalsIgnoreCase(assetMetadata.sha256)) return;
+            downloadAndVerifyAsset(localAssetPath, assetMetadata, revision, offlineHelpUrl);
+        }
     }
 
     private static void downloadAndVerifyAsset(Path localAssetPath, ManifestAsset assetMetadata, String revision, String offlineHelpUrl) throws IOException, InterruptedException {
-        Path temporaryAssetPath = localAssetPath.resolveSibling(localAssetPath.getFileName() + ".tmp");
-        HttpClient httpClient = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NORMAL).build();
-        HttpRequest request = HttpRequest.newBuilder(URI.create(assetMetadata.url)).GET().build();
-
-        try {
-            LOG.info("Downloading model asset '{}' ({})",
-                    localAssetPath.getFileName(), humanReadableBytes(assetMetadata.sizeBytes));
-            HttpResponse<InputStream> response = httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream());
-            int statusCode = response.statusCode();
-            if (statusCode < HttpURLConnection.HTTP_OK || statusCode >= HttpURLConnection.HTTP_MULT_CHOICE) {
-                throw new IllegalStateException("Failed to download model asset from " + assetMetadata.url + " (HTTP " + statusCode + ")");
+        String name = localAssetPath.getFileName().toString();
+        Path part = localAssetPath.resolveSibling(name + "." + assetMetadata.sha256 + ".part");
+        try (HttpClient client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NORMAL).build()) {
+            LOG.info("Downloading model asset '{}' ({})", name, humanReadableBytes(assetMetadata.sizeBytes));
+            if (Files.exists(part) && Files.size(part) >= assetMetadata.sizeBytes) {
+                if (Files.size(part) == assetMetadata.sizeBytes && sha256Hex(part).equalsIgnoreCase(assetMetadata.sha256)) {
+                    Files.move(part, localAssetPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                    return;
+                }
+                Files.delete(part);
             }
-
-            try (InputStream responseStream = response.body();
-                 OutputStream fileOutputStream = Files.newOutputStream(temporaryAssetPath)) {
-                copyWithProgress(responseStream, fileOutputStream, localAssetPath.getFileName().toString(), assetMetadata.sizeBytes);
+            boolean usedPartial = Files.isRegularFile(part) && Files.size(part) > 0;
+            for (;;) {
+                transferAsset(client, assetMetadata, part, name);
+                String downloadedHash = sha256Hex(part);
+                if (downloadedHash.equalsIgnoreCase(assetMetadata.sha256)) break;
+                Files.deleteIfExists(part);
+                if (!usedPartial)
+                    throw new IOException("SHA-256 mismatch for " + name + ". Expected " + assetMetadata.sha256 + " but got " + downloadedHash);
+                LOG.warn("Checksum failed after resuming '{}', restarting its download", name);
+                usedPartial = false;
             }
-
-            String downloadedHash = sha256Hex(temporaryAssetPath);
-            if (!downloadedHash.equalsIgnoreCase(assetMetadata.sha256)) {
-                Files.deleteIfExists(temporaryAssetPath);
-                throw new IllegalStateException("SHA-256 mismatch for " + localAssetPath.getFileName()
-                        + ". Expected " + assetMetadata.sha256 + " but got " + downloadedHash);
-            }
-            Files.move(temporaryAssetPath, localAssetPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            LOG.info("Downloaded and verified model asset '{}'", localAssetPath.getFileName());
+            Files.move(part, localAssetPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            LOG.info("Downloaded and verified model asset '{}'", name);
         } catch (Exception exception) {
-            Files.deleteIfExists(temporaryAssetPath);
             if (isOfflineError(exception)) {
                 throw new IllegalStateException(
                         "Terrain Diffusion models are missing and must be downloaded while online. " +
@@ -193,6 +216,55 @@ public final class ModelAssetManager {
                 throw interruptedException;
             }
             throw new IllegalStateException("Failed downloading model asset: " + localAssetPath.getFileName(), exception);
+        }
+    }
+
+
+    private static void transferAsset(HttpClient client, ManifestAsset asset, Path part, String name)
+            throws IOException, InterruptedException {
+        long offset = Files.exists(part) ? Files.size(part) : 0;
+        for (;;) {
+            var request = HttpRequest.newBuilder(URI.create(asset.url)).header("Accept-Encoding", "identity").GET();
+            if (offset > 0) request.header("Range", "bytes=" + offset + "-");
+            var response = client.send(request.build(), HttpResponse.BodyHandlers.ofInputStream());
+            try (var body = response.body()) {
+                int status = response.statusCode();
+                long end = asset.sizeBytes;
+                if (status == 200) {
+                    offset = 0;
+                } else if (status == 206) {
+                    end = rangeEnd(response.headers().firstValue("Content-Range").orElse(""), offset, asset.sizeBytes);
+                } else if (status == 416) {
+                    end = -1;
+                } else {
+                    throw new IOException("Asset " + name + " returned HTTP " + status);
+                }
+                if (end < 0) {
+                    if (offset == 0) throw new IOException("Invalid byte range for " + name);
+                    offset = 0;
+                    continue;
+                }
+                var mode = offset == 0 ? StandardOpenOption.TRUNCATE_EXISTING : StandardOpenOption.APPEND;
+                try (var out = Files.newOutputStream(part, StandardOpenOption.CREATE, StandardOpenOption.WRITE, mode)) {
+                    copyWithProgress(body, out, name, asset.sizeBytes, offset, end);
+                }
+                if (end == asset.sizeBytes) return;
+                offset = end;
+            }
+        }
+    }
+
+    private static final Pattern CONTENT_RANGE = Pattern.compile("bytes (\\d+)-(\\d+)/(\\d+)", Pattern.CASE_INSENSITIVE);
+
+    /** Returns the exclusive end only for a contiguous range of the pinned asset. */
+    private static long rangeEnd(String header, long offset, long total) {
+        var match = CONTENT_RANGE.matcher(header.trim());
+        if (!match.matches()) return -1;
+        try {
+            long first = Long.parseLong(match.group(1)), last = Long.parseLong(match.group(2));
+            return first == offset && last >= first && last < total && Long.parseLong(match.group(3)) == total ? last + 1 : -1;
+        } catch (NumberFormatException invalid) {
+            return -1;
         }
     }
 
@@ -230,14 +302,14 @@ public final class ModelAssetManager {
             InputStream responseStream,
             OutputStream fileOutputStream,
             String fileName,
-            long expectedSizeBytes
+            long expectedSizeBytes, long downloadedBytes, long end
     ) throws IOException {
         boolean shouldLogProgress = expectedSizeBytes >= PROGRESS_LOG_THRESHOLD_BYTES;
         byte[] copyBuffer = new byte[256 * 1024];
-        long downloadedBytes = 0L;
-        int nextProgressPercent = 10;
+        int nextProgressPercent = expectedSizeBytes > 0 ? (int)(downloadedBytes * 10 / expectedSizeBytes + 1) * 10 : 10;
         int readCount;
         while ((readCount = responseStream.read(copyBuffer)) != -1) {
+            if (readCount > end - downloadedBytes) throw new IOException("Response exceeds the advertised size for " + fileName);
             fileOutputStream.write(copyBuffer, 0, readCount);
             downloadedBytes += readCount;
             if (shouldLogProgress && expectedSizeBytes > 0) {
@@ -252,7 +324,8 @@ public final class ModelAssetManager {
                 }
             }
         }
-        if (expectedSizeBytes <= 0 || !shouldLogProgress) {
+        if (downloadedBytes != end) throw new IOException("Incomplete download for " + fileName + ": " + downloadedBytes + "/" + end);
+        if (!shouldLogProgress) {
             LOG.info("Downloading '{}'... {} downloaded",
                     fileName, humanReadableBytes(downloadedBytes));
         }

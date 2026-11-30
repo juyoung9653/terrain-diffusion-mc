@@ -20,24 +20,28 @@ public final class WorldScaleSettingsState extends SavedData {
             Codec.BOOL.optionalFieldOf("explicit_scale", false)
                     .forGetter(WorldScaleSettingsState::hasExplicitScale),
             Codec.BOOL.optionalFieldOf("fast_ground_sampling", false)
-                    .forGetter(WorldScaleSettingsState::isFastGroundSampling)
+                    .forGetter(WorldScaleSettingsState::isFastGroundSampling),
+            Codec.intRange(0, WorldScaleManager.MAX_SCALE).optionalFieldOf("structure_spacing_scale", 0)
+                    .forGetter(state -> state.structureSpacingScale)
     ).apply(instance, WorldScaleSettingsState::new));
 
     private int scale;
     private boolean explicitScale;
     private final boolean fastGroundSampling;
+    private int structureSpacingScale;
 
     /**
      * Creates a default state for worlds that do not yet have saved terrain diffusion settings.
      */
-    private WorldScaleSettingsState(int configuredScale, boolean hasExplicitScale, boolean fastGroundSampling) {
+    private WorldScaleSettingsState(int configuredScale, boolean hasExplicitScale, boolean fastGroundSampling, int structureSpacingScale) {
         this.scale = WorldScaleManager.clampScale(configuredScale);
         this.explicitScale = hasExplicitScale;
         this.fastGroundSampling = fastGroundSampling;
+        this.structureSpacingScale = structureSpacingScale;
     }
 
     public static WorldScaleSettingsState createDefault() {
-        return new WorldScaleSettingsState(WorldScaleManager.DEFAULT_SCALE, false, true);
+        return new WorldScaleSettingsState(WorldScaleManager.DEFAULT_SCALE, false, true, 0);
     }
 
     /**
@@ -59,7 +63,7 @@ public final class WorldScaleSettingsState extends SavedData {
         }
         return CODEC.parse(NbtOps.INSTANCE, nbt)
                 .result()
-                .orElseGet(() -> new WorldScaleSettingsState(WorldScaleManager.DEFAULT_SCALE, false, false));
+                .orElseGet(() -> new WorldScaleSettingsState(WorldScaleManager.DEFAULT_SCALE, false, false, 0));
     }
 
     // Type descriptor helper
@@ -87,6 +91,14 @@ public final class WorldScaleSettingsState extends SavedData {
 
     public boolean isFastGroundSampling() {
         return fastGroundSampling;
+    }
+
+    public int bindStructureSpacingScale() {
+        if (structureSpacingScale == 0) {
+            structureSpacingScale = scale;
+            setDirty();
+        }
+        return structureSpacingScale;
     }
 
     /**

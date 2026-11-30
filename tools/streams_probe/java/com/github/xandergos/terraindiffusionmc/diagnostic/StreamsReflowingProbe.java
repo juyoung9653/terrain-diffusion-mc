@@ -211,6 +211,8 @@ public final class StreamsReflowingProbe {
                 return;
             }
             auditCustomBiomes(level, receipts);
+            if (Boolean.getBoolean("td.streamsProbe.groveProfileAudit"))
+                emit(receipts, com.github.xandergos.terraindiffusionmc.world.TerrainBiomeProfileAudit.run(level.registryAccess()));
             if (Boolean.getBoolean("td.streamsProbe.asyncLocateAudit")) {
                 emit(receipts, AsyncLocateAudit.run(server));
                 if (Boolean.getBoolean("td.streamsProbe.asyncLocateOnly")) return;
@@ -696,6 +698,23 @@ public final class StreamsReflowingProbe {
                 if (Boolean.getBoolean("td.streamsProbe.riverRegressionAudit")) {
                     emit(receipts, server.submit(() -> RiverRegressionAudit.run(level, selected,
                             settled.tick - startTick)).get(config.timeoutSeconds, TimeUnit.SECONDS));
+                }
+                if (Boolean.getBoolean("td.streamsProbe.hydrologyObservations")) {
+                    try {
+                        emit(receipts, HydrologyObservations.run(server, level, config.timeoutSeconds));
+                    } catch (Exception failure) {
+                        emit(receipts, json("hydrology_observations", "status", "unavailable",
+                                "error", failure.toString()));
+                    }
+                }
+                String spacingSite = System.getProperty("td.streamsProbe.structureSpacingSite");
+                if (spacingSite != null) {
+                    try {
+                        emit(receipts, server.submit(() -> NativeStructureSpacingObservation.run(level, spacingSite))
+                                .get(config.timeoutSeconds, TimeUnit.SECONDS));
+                    } catch (Exception failure) {
+                        emit(receipts, json("structure_spacing_observation", "status", "unavailable", "error", failure.toString()));
+                    }
                 }
             }
             if (Boolean.getBoolean("td.streamsProbe.planAudit")) {

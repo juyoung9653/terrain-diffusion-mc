@@ -14,6 +14,7 @@ import com.github.xandergos.terraindiffusionmc.world.ecology.EcoCoastalSedimentF
 import com.github.xandergos.terraindiffusionmc.world.ecology.EcoTreesFeature;
 import com.github.xandergos.terraindiffusionmc.world.ecology.EcoGroundcoverFeature;
 import com.github.xandergos.terraindiffusionmc.world.ecology.EcoWetlandGroundcoverFeature;
+import com.github.xandergos.terraindiffusionmc.world.ecology.GroveSnowDriftFeature;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.context.CommandContext;
 import net.minecraft.commands.CommandSourceStack;
@@ -46,6 +47,7 @@ public final class TerrainDiffusionLifecycle {
             "eco_coastal_sediment");
     public static final ResourceLocation ECO_GROUNDCOVER_ID = ResourceLocation.fromNamespaceAndPath(MOD_ID, "eco_groundcover");
     public static final ResourceLocation ECO_WETLAND_GROUNDCOVER_ID = ResourceLocation.fromNamespaceAndPath(MOD_ID, "eco_wetland_groundcover");
+    private static final ResourceLocation GROVE_SNOW_DRIFTS_ID = ResourceLocation.fromNamespaceAndPath(MOD_ID, "grove_snow_drifts");
     private static boolean initialized;
 
     private TerrainDiffusionLifecycle() {
@@ -94,6 +96,7 @@ public final class TerrainDiffusionLifecycle {
         registrar.register(ECO_COASTAL_SEDIMENT_ID, new EcoCoastalSedimentFeature());
         registrar.register(ECO_GROUNDCOVER_ID, new EcoGroundcoverFeature());
         registrar.register(ECO_WETLAND_GROUNDCOVER_ID, new EcoWetlandGroundcoverFeature());
+        registrar.register(GROVE_SNOW_DRIFTS_ID, new GroveSnowDriftFeature());
     }
 
     @FunctionalInterface
@@ -106,6 +109,21 @@ public final class TerrainDiffusionLifecycle {
      */
     public static void onServerStarting() {
         LocalTerrainProvider.beginGameplay();
+    }
+
+    public static void onPlayerMovementSample(net.minecraft.server.MinecraftServer server) {
+        if ((server.getTickCount() % 20) != 0 || isPreviewServer(server)) return;
+        var provider = LocalTerrainProvider.peekInstance();
+        if (provider == null) return;
+        var players = server.getPlayerList().getPlayers();
+        var level = server.overworld();
+        if (players.size() != 1 || level == null || players.getFirst().serverLevel() != level
+                || !TerrainDiffusionBiomeSources.isTerrainDiffusion(level.getChunkSource().getGenerator().getBiomeSource())) {
+            provider.samplePlayerFocus(null, 0, 0);
+            return;
+        }
+        var player = players.getFirst();
+        provider.samplePlayerFocus(player.getUUID(), player.getBlockX(), player.getBlockZ());
     }
 
     /**
@@ -160,6 +178,20 @@ public final class TerrainDiffusionLifecycle {
      * Registers common server commands on the loader-provided command dispatcher.
      */
     public static void registerCommands(CommandDispatcher<CommandSourceStack> dispatcher) {
+        dispatcher.register(Commands.literal("td-decoder").requires(source -> source.hasPermission(2))
+                .then(Commands.literal("confirm").executes(context -> {
+                    var source = context.getSource();
+                    var world = source.getServer().overworld();
+                    if (!TerrainDiffusionBiomeSources.isTerrainDiffusion(world.getChunkSource().getGenerator().getBiomeSource())) {
+                        source.sendFailure(Component.literal("The overworld does not use Terrain Diffusion."));
+                        return 0;
+                    }
+                    String decoder = ModelAssetManager.decoderIdentity();
+                    com.github.xandergos.terraindiffusionmc.world.WorldDecoderIdentity.check(
+                            source.getServer().getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT), decoder, true);
+                    source.sendSuccess(() -> Component.literal("World terrain decoder: " + decoder), true);
+                    return 1;
+                })));
         com.github.xandergos.terraindiffusionmc.world.FastLocateCommand.register(dispatcher);
         dispatcher.register(Commands.literal("td-explore").executes(TerrainDiffusionLifecycle::executeExplore));
     }

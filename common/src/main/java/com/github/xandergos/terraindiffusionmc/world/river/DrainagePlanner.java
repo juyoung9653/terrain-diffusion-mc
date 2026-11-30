@@ -1,7 +1,6 @@
 package com.github.xandergos.terraindiffusionmc.world.river;
 
 import java.util.Arrays;
-import java.util.PriorityQueue;
 
 /**
  * Plans drainage over one finite sampled terrain window.  Boundary cells are
@@ -138,10 +137,7 @@ public final class DrainagePlanner {
         Arrays.fill(down, NONE);
         boolean[] visited = new boolean[count];
         int[] order = new int[count];
-        PriorityQueue<Entry> queue = new PriorityQueue<>((a, b) -> {
-            int byLevel = Double.compare(a.level, b.level);
-            return byLevel != 0 ? byLevel : Integer.compare(a.index, b.index);
-        });
+        FloodQueue queue = new FloodQueue(level);
 
         // Actual ocean is a hydrologic root even away from the preview edge.
         for (int i = 0; i < count; i++) {
@@ -159,8 +155,7 @@ public final class DrainagePlanner {
 
         int ranked = 0;
         while (!queue.isEmpty()) {
-            Entry current = queue.remove();
-            int i = current.index;
+            int i = queue.remove();
             order[ranked++] = i;
             int x = i % width, z = i / width;
             for (int d = 0; d < DX.length; d++) {
@@ -169,9 +164,9 @@ public final class DrainagePlanner {
                 int next = nx + nz * width;
                 if (visited[next]) continue;
                 visited[next] = true;
-                level[next] = Math.max(raw[next], current.level);
+                level[next] = Math.max(raw[next], level[i]);
                 down[next] = i;
-                queue.add(new Entry(next, level[next]));
+                queue.add(next);
             }
         }
 
@@ -225,11 +220,85 @@ public final class DrainagePlanner {
                 terminal, channel, new Diagnostics(oceanRoots, externalRoots, closedRoots, approvedCells, channelCells));
     }
 
-    private static void seed(int index, double value, boolean[] visited, double[] level, PriorityQueue<Entry> queue) {
+    private static void seed(int index, double value, boolean[] visited, double[] level, FloodQueue queue) {
         visited[index] = true;
         level[index] = value;
-        queue.add(new Entry(index, value));
+        queue.add(index);
     }
 
-    private record Entry(int index, double level) { }
+    /** Monotone spill levels use unsigned radix buckets. Equal levels retain the original cell-index order. */
+    private static final class FloodQueue {
+        private final double[] levels;
+        private final int[] buckets = new int[65];
+        private final int[] next;
+        private int[] ties = new int[32];
+        private int tieCount, size;
+        private long minimum;
+
+        FloodQueue(double[] levels) {
+            this.levels = levels;
+            next = new int[levels.length];
+            Arrays.fill(buckets, NONE);
+        }
+
+        boolean isEmpty() { return size == 0; }
+
+        void add(int index) {
+            insert(index);
+            size++;
+        }
+
+        private long key(int index) {
+            long bits = Double.doubleToRawLongBits(levels[index]);
+            return bits ^ ((bits >> 63) | Long.MIN_VALUE);
+        }
+
+        private void insert(int index) {
+            int bucket = 64 - Long.numberOfLeadingZeros(key(index) ^ minimum);
+            if (bucket != 0) {
+                next[index] = buckets[bucket];
+                buckets[bucket] = index;
+                return;
+            }
+            if (tieCount == ties.length) ties = Arrays.copyOf(ties, tieCount * 2);
+            int slot = tieCount++;
+            while (slot > 0 && ties[(slot - 1) >>> 1] > index) {
+                int parent = (slot - 1) >>> 1;
+                ties[slot] = ties[parent];
+                slot = parent;
+            }
+            ties[slot] = index;
+        }
+
+        int remove() {
+            if (tieCount == 0) {
+                int bucket = 1;
+                while (buckets[bucket] == NONE) bucket++;
+                int head = buckets[bucket];
+                long smallest = key(head);
+                for (int i = next[head]; i != NONE; i = next[i]) {
+                    long candidate = key(i);
+                    if (Long.compareUnsigned(candidate, smallest) < 0) smallest = candidate;
+                }
+                minimum = smallest;
+                buckets[bucket] = NONE;
+                while (head != NONE) {
+                    int following = next[head];
+                    insert(head);
+                    head = following;
+                }
+            }
+            int first = ties[0], last = ties[--tieCount], slot = 0;
+            while (slot < tieCount / 2) {
+                int child = slot * 2 + 1;
+                if (child + 1 < tieCount && ties[child + 1] < ties[child]) child++;
+                if (ties[child] >= last) break;
+                ties[slot] = ties[child];
+                slot = child;
+            }
+            ties[slot] = last;
+            size--;
+            return first;
+        }
+    }
 }

@@ -45,7 +45,24 @@ SOURCES = {
         }
     """,
     "ai/onnxruntime/OrtException.java": """
-        package ai.onnxruntime; public class OrtException extends Exception { public OrtException(String m) { super(m); } }
+        package ai.onnxruntime; public class OrtException extends Exception {
+          public enum OrtErrorCode { ORT_INVALID_PROTOBUF, ORT_INVALID_GRAPH, ORT_NO_MODEL, ORT_FAIL }
+          public OrtException(String m) { super(m); }
+          public OrtErrorCode getCode() { return OrtErrorCode.ORT_INVALID_GRAPH; }
+        }
+    """,
+    "ai/onnxruntime/TensorInfo.java": """
+        package ai.onnxruntime; public class TensorInfo {
+          public OnnxJavaType type = OnnxJavaType.FLOAT;
+          public long[] getShape() {return new long[]{1};}
+          public String[] getDimensionNames() {return new String[]{""};}
+        }
+    """,
+    "ai/onnxruntime/OnnxJavaType.java": """
+        package ai.onnxruntime; public enum OnnxJavaType { FLOAT }
+    """,
+    "ai/onnxruntime/NodeInfo.java": """
+        package ai.onnxruntime; public class NodeInfo { public Object getInfo() { return new TensorInfo(); } }
     """,
     "ai/onnxruntime/OrtLoggingLevel.java": """
         package ai.onnxruntime; public enum OrtLoggingLevel { ORT_LOGGING_LEVEL_ERROR }
@@ -61,22 +78,58 @@ SOURCES = {
             if (failNext-- > 0) throw new OrtException("planned create failure");
             if (options.optimizedPath != null) try { Files.writeString(Path.of(options.optimizedPath), "optimized"); }
             catch (Exception ex) { throw new OrtException(ex.toString()); }
-            return new OrtSession(bytes);
+            return new OrtSession(options);
           }
         }
     """,
     "ai/onnxruntime/OrtSession.java": """
         package ai.onnxruntime;
-        import java.util.*; import ai.onnxruntime.providers.*;
+        import java.util.*; import java.util.concurrent.*; import ai.onnxruntime.providers.*;
         public class OrtSession implements AutoCloseable {
-          private final byte[] bytes; public OrtSession(byte[] b) { bytes = b.clone(); }
-          public Result run(Map<String, OnnxTensor> feed) { return new Result(feed.get("x")); }
-          public void close() throws OrtException {}
+          public static volatile CountDownLatch runEntered, allowRun;
+          private final SessionOptions options;
+          private boolean closed;
+          public OrtSession(SessionOptions options) {
+            if (options.closed) throw new AssertionError("created session with closed options");
+            this.options = options;
+            options.sessions++;
+          }
+          public Result run(Map<String, OnnxTensor> feed) {
+            if (closed || options.closed) throw new AssertionError("run after close");
+            if (runEntered != null) {
+              runEntered.countDown();
+              try {
+                if (!allowRun.await(5, TimeUnit.SECONDS)) throw new AssertionError("run latch timeout");
+              } catch (InterruptedException e) { throw new AssertionError(e); }
+            }
+            return new Result(feed.get("x"));
+          }
+          public Map<String,NodeInfo> getInputInfo() { return Map.of(); }
+          public Map<String,NodeInfo> getOutputInfo() { return Map.of(); }
+          public Result run(Map<String, OnnxTensor> feed, Map<String, OnnxTensor> outputs) { return run(feed); }
+          public void close() throws OrtException {
+            if (closed || options.closed) throw new AssertionError("session close order");
+            closed = true;
+            options.sessions--;
+          }
           public static class SessionOptions implements AutoCloseable {
+            public static int live;
+            public static boolean failCuda;
+            private int sessions;
+            private boolean closed;
+            public SessionOptions() { live++; }
             public enum OptLevel { EXTENDED_OPT, ALL_OPT } public String optimizedPath;
             public void setOptimizationLevel(OptLevel x) {} public void setOptimizedModelFilePath(String x) { optimizedPath=x; }
-            public void addCUDA(OrtCUDAProviderOptions x) {} public void addDirectML(int x) {}
-            public void addCoreML(java.util.EnumSet<CoreMLFlags> x) {} public void close() {}
+            public void addCUDA(OrtCUDAProviderOptions x) throws OrtException {
+              if (failCuda) throw new OrtException("planned provider failure");
+            }
+            public void addDirectML(int x) {}
+            public void addCoreML(java.util.EnumSet<CoreMLFlags> x) {}
+            public void close() {
+              if (closed || sessions != 0) throw new AssertionError("options close order");
+              closed = true;
+              live--;
+            }
           }
           public static class Result implements AutoCloseable { private final OnnxTensor out; Result(OnnxTensor x) { out=x; }
             public Object get(int i) { return out; } public void close() {}
@@ -97,7 +150,10 @@ SOURCES = {
     """,
     "ai/onnxruntime/providers/OrtCUDAProviderOptions.java": """
         package ai.onnxruntime.providers; public final class OrtCUDAProviderOptions implements AutoCloseable {
-          public OrtCUDAProviderOptions(int x) {} public void add(String k,String v) {} public void close() {}
+          public static int live;
+          public OrtCUDAProviderOptions(int x) { live++; }
+          public void add(String k,String v) {}
+          public void close() { live--; }
         }
     """,
     "Harness.java": """
@@ -126,7 +182,19 @@ SOURCES = {
             catch(RuntimeException expected) {}
             if(value(offloaded,"optimizedModelBytes")==null) throw new AssertionError("retry bytes lost");
             if(offloaded.run(new Object[][]{{"x",new float[]{9f},new long[]{1}}})[0]!=9f) throw new AssertionError("offload retry failed");
+            OrtEnvironment.failNext=1; // Optimization fallback must also release its options.
+            try (OnnxModel other=new OnnxModel(source,"other")) {
+              OrtSession.SessionOptions.failCuda=true;
+              for (int i=0; i<20; i++) {
+                OnnxModel current=(i%2==0) ? other : offloaded;
+                current.run(new Object[][]{{"x",new float[]{i},new long[]{1}}});
+                if (OrtSession.SessionOptions.live!=3) throw new AssertionError("slot or optimizer leaked options");
+              }
+            }
             offloaded.close(); persistent.close(); rebuilt.close();
+            offloaded.close();
+            if (OrtSession.SessionOptions.live!=0 || ai.onnxruntime.providers.OrtCUDAProviderOptions.live!=0)
+              throw new AssertionError("options retained after close");
             try { persistent.run(new Object[][]{{"x",new float[]{1f},new long[]{1}}}); throw new AssertionError("closed persistent model reopened"); }
             catch(IllegalStateException expected) {}
             System.out.println("model_retention_java_test: PASS");

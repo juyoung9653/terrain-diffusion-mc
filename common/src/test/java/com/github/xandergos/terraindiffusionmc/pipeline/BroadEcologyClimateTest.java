@@ -9,7 +9,20 @@ public final class BroadEcologyClimateTest {
         seamsHaveBoundedDerivative();
         physicalRadiusScalesWithTerrainScale();
         haloIsRequired();
+        windwardAndLeewardRidge();
         System.out.println("BroadEcologyClimateTest: PASS");
+    }
+    private static void windwardAndLeewardRidge() {
+        float[] mountain = {10, 10, 40, 10, 10, 10, -10};
+        float[] rain = {1000, 1000, 1000, 1000, 1000, 1000, 1000};
+        close(BroadEcologyClimate.rainShadow(mountain, rain, 3, 2), .88f);
+        close(BroadEcologyClimate.rainShadow(mountain, rain, 2, 2), 1f);
+        close(BroadEcologyClimate.rainShadow(mountain, rain, 5, 2), 1f);
+        close(BroadEcologyClimate.rainShadow(mountain, rain, 6, 2), 1f);
+        rain[3] = 800;
+        close(BroadEcologyClimate.rainShadow(mountain, rain, 3, 2), 1f);
+        rain[3] = 940;
+        close(BroadEcologyClimate.rainShadow(mountain, rain, 3, 2), .94f);
     }
     private static void constantsStayConstant() {
         BroadEcologyClimate field = make(-700, -900, 800, 600, 1, false, true);

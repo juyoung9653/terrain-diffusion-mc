@@ -63,6 +63,32 @@ public final class UnifiedVillageSets {
         return FILTERED.get(set);
     }
 
+    private static final TagKey<StructureSet> SCALED = TagKey.create(Registries.STRUCTURE_SET,
+            ResourceLocation.fromNamespaceAndPath("terrain-diffusion-mc", "scale_spacing"));
+
+    public static Holder<StructureSet> scaleSpacing(Holder<StructureSet> holder, int worldScale) {
+        var set = holder.value();
+        if (worldScale == 2 || !holder.is(SCALED) || set.placement().getClass()
+                != net.minecraft.world.level.levelgen.structure.placement.RandomSpreadStructurePlacement.class)
+            return holder;
+        for (var member : set.structures()) {
+            String id = member.structure().unwrapKey().map(key -> key.location().toString()).orElse("");
+            if (VillageDistributionGeometry.isVillage(id, member.structure().is(VILLAGE))) return holder;
+        }
+        var original = (net.minecraft.world.level.levelgen.structure.placement.RandomSpreadStructurePlacement) set.placement();
+        var fields = (com.github.xandergos.terraindiffusionmc.mixin.StructurePlacementAccess) (Object) original;
+        double factor = Math.sqrt(worldScale / 2.0);
+        int spacing = Math.clamp(Math.round(original.spacing() * factor), 1, 4096);
+        int separation = Math.clamp(Math.round(original.separation() * factor), 0, spacing - 1);
+        if (spacing == original.spacing() && separation == original.separation()) return holder;
+        var placement = new net.minecraft.world.level.levelgen.structure.placement.RandomSpreadStructurePlacement(
+                fields.terrainDiffusion$locateOffset(), fields.terrainDiffusion$frequencyMethod(), fields.terrainDiffusion$frequency(),
+                fields.terrainDiffusion$salt(), fields.terrainDiffusion$exclusionZone(), spacing, separation, original.spreadType());
+        var scaled = new StructureSet(set.structures(), placement);
+        holder.unwrapKey().ifPresent(key -> FILTERED.put(scaled, key.location().toString()));
+        return Holder.direct(scaled);
+    }
+
     private static List<Holder<StructureSet>> withoutAliases(List<Holder<StructureSet>> sets) {
         return sets.stream().filter(holder -> !holder.unwrapKey().map(key ->
                 key.location().toString().equals("terrain-diffusion-mc:basic_villages")).orElse(false)).toList();

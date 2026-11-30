@@ -17,6 +17,60 @@ from memory_probe import disk_libraries
 
 
 class ReviewContractTest(unittest.TestCase):
+    def test_outline_followup_legacy_baseline_is_losslessly_read(self):
+        facts = {"schema": 1, "kind": "scoped-biome-outline-followup-baseline-facts",
+                 "seed": 5, "scale": 1, "artifactSha256": "a", "sourceFingerprint": "b",
+                 "sites": [{"id": "s", "x": 1, "z": 2, "bounds": [0, 1, 2, 3],
+                            "metrics": {"outlineBounds": [1, 2, 3, 4], "run": 4}}]}
+        rows = contract._scope_fact_rows(facts, "baseline", allow_outline_followup_legacy=True)
+        self.assertEqual("[1,2,3,4]", rows["s"]["metrics"]["outlineBounds"])
+        self.assertEqual([1, 2, 3, 4], facts["sites"][0]["metrics"]["outlineBounds"])
+
+    def test_outline_followup_legacy_rejects_bad_coordinate_tuple(self):
+        facts = {"schema": 1, "kind": "scoped-biome-outline-followup-baseline-facts",
+                 "seed": 5, "scale": 1, "artifactSha256": "a", "sourceFingerprint": "b",
+                 "sites": [{"id": "s", "x": 1, "z": 2, "bounds": [0, 1, 2, 3],
+                            "metrics": {"outlineBounds": [1, 2, "3", 4]}}]}
+        with self.assertRaisesRegex(ValueError, "legacy outline bounds"):
+            contract._scope_fact_rows(facts, "baseline", allow_outline_followup_legacy=True)
+
+    def test_regular_facts_remain_strict_for_coordinate_list_metric(self):
+        facts = {"schema": 1, "kind": "scoped-biome-baseline-facts",
+                 "seed": 5, "scale": 1, "artifactSha256": "a", "sourceFingerprint": "b",
+                 "sites": [{"id": "s", "x": 1, "z": 2, "bounds": [0, 1, 2, 3],
+                            "metrics": {"outlineBounds": [1, 2, 3, 4]}}]}
+        with self.assertRaisesRegex(ValueError, "Malformed baseline scoped fact row"):
+            contract._scope_fact_rows(facts, "baseline")
+
+    def test_before_photograph_binds_native_file_world_and_location(self):
+        image = self.root / "original.png"
+        image.write_bytes(b"original view")
+        original = contract.file_ref(image)
+        identity = {"artifactSha256": "a" * 64, "sourceFingerprint": "b" * 64}
+        site = {"id": "shelf", "x": 1, "z": 2}
+        native = dict(identity, status="captured", coverageGaps=[], seed=7, scale=1,
+                      sites=[dict(site, images=[dict(original, view="aerial")])])
+        capture = self.write("before-capture.json", {"status": "success", "biomeVisualReview": native})
+        launch = self.write("before-launch.json", {"passed": True, "exit_code": 0})
+        bundle = self.write("before.json", dict(identity, kind="biome-review-bundle", capture=contract.file_ref(capture),
+            launch=contract.file_ref(launch), images=[dict(original, id="shelf:aerial", siteId="shelf",
+                                                          view="aerial", x=1, z=2)]))
+        ref = contract.file_ref(bundle)
+        scope = {"schema": 1, "id": "shelf", "roundLimit": 2,
+                 "criteria": [{"id": "trees", "siteIds": ["shelf"], "description": "view",
+                               "acceptance": "canopy at the same position"}],
+                 "baseline": dict(identity, bundleSha256=ref["sha256"], facts=ref)}
+        plan = {"reviewScope": scope, "seed": 7, "scale": 1, "explicitSites": [site]}
+        self.assertEqual([dict(original, id="before:shelf:aerial")],
+                         contract.baseline_views(ref, ["shelf:aerial"], plan, self.root))
+        for change, error in (({"seed": 8}, "world provenance"),
+                              ({"explicitSites": [dict(site, x=9)]}, "coordinates")):
+            with self.assertRaisesRegex(ValueError, error):
+                contract.baseline_views(ref, ["shelf:aerial"], dict(plan, **change), self.root)
+        image.write_bytes(b"different image")
+        with self.assertRaisesRegex(ValueError, "changed"):
+            contract.baseline_views(ref, ["shelf:aerial"], plan, self.root)
+
     def test_reported_pose_is_additional_and_cannot_be_replaced_by_another_view(self):
         pose = {"x": 555.342, "y": 73.461, "z": 227.11, "yaw": -12.3, "pitch": 30.3}
         poses = contract.fixed_camera_poses({"explicitSites": [
@@ -127,7 +181,8 @@ class ReviewContractTest(unittest.TestCase):
             "modSha256": self.sha, "sourceFingerprint": self.fp, "validations": [{"path": "unused"}]})
         # Enter the actual installer; old sidecars are deliberately not granted
         # realism approval by a generic successful probe.
-        with patch.object(disk_libraries, "verify_release",
+        with patch.object(disk_libraries, "ROOT", self.root), \
+                patch.object(disk_libraries, "verify_release",
                           side_effect=lambda _: build_evidence.check_biome_review(self.root, None, releasing=True)), \
                 patch.object(disk_libraries, "atomic_copy") as copy:
             with self.assertRaisesRegex(ValueError, "requires --biome-review"):

@@ -29,6 +29,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.level.TicketType;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.FluidTags;
@@ -84,7 +85,7 @@ public final class BiomeVisualReview {
         long reviewStarted = System.nanoTime();
         List<TracePoint> tracePoints = tracePositions();
         List<Map<String, Object>> wetlandTerrainTrace = tracePoints.isEmpty() ? List.of()
-                : server.submit(() -> traceWetlandTerrain(tracePoints)).get(120, TimeUnit.SECONDS);
+                : server.submit(() -> traceWetlandTerrain(level, tracePoints)).get(120, TimeUnit.SECONDS);
         long censusStarted = System.nanoTime();
         List<Column> columns = scanPlanWindows(server, level, plan);
         long censusFinished = System.nanoTime();
@@ -119,16 +120,27 @@ public final class BiomeVisualReview {
         }
         long captureStarted = System.nanoTime();
         List<Map<String, Object>> sites = new ArrayList<>();
-        for (Selected selected : selection.sites) sites.add(captureSite(server, level, selected, runId, plan.windows));
+        CaptureObserver observer = server.submit(() -> CaptureObserver.enter(server)).get(30, TimeUnit.SECONDS);
+        Map<String, Object> observerState;
+        try {
+            if (!awaitClientSpectator()) throw new IllegalStateException("Client did not enter spectator mode for biome capture");
+            for (Selected selected : selection.sites) {
+                sites.add(captureSite(server, level, selected, runId, plan.windows));
+            }
+        } finally {
+            observerState = server.submit(observer::restore).get(30, TimeUnit.SECONDS);
+        }
         // Root inspections resolve against settled blocks after their tickets have ticked.
         // Persist the mutable capture anchor, rather than the provisional census anchor.
         atomic(selectionPath, selection.toMap());
         List<Map<String, Object>> inspectionReceipts = selection.sites.stream().filter(site -> site.inspection != null)
                 .map(site -> site.inspection.toMap()).toList();
-        return result(plan, captureToolFingerprint, diagnosticJarSha256, lighting, reviewRoot,
+        Map<String, Object> captureResult = result(plan, captureToolFingerprint, diagnosticJarSha256, lighting, reviewRoot,
                 wetlandTerrainTrace, planPath, columnsPath, selectionPath, selection,
                 inspectionReceipts, sites, false, censusFinished - censusStarted,
                 System.nanoTime() - captureStarted);
+        captureResult.put("observer", observerState);
+        return captureResult;
         } finally {
             server.submit(() -> lighting.restore(level)).get(30, TimeUnit.SECONDS);
         }
@@ -185,7 +197,7 @@ public final class BiomeVisualReview {
     }
 
     /** Runs on the server thread before chunk tickets; fetchHeightmap delegates inference safely to its own worker. */
-    private static List<Map<String, Object>> traceWetlandTerrain(List<TracePoint> points) {
+    private static List<Map<String, Object>> traceWetlandTerrain(ServerLevel level, List<TracePoint> points) {
         try {
             Class<?> config = Class.forName("com.github.xandergos.terraindiffusionmc.config.TerrainDiffusionConfig");
             Class<?> providerType = Class.forName("com.github.xandergos.terraindiffusionmc.pipeline.LocalTerrainProvider");
@@ -215,6 +227,10 @@ public final class BiomeVisualReview {
                 Map<String, Object> row = new LinkedHashMap<>();
                 row.put("x", point.x); row.put("z", point.z); row.put("tile", List.of(x0, z0)); row.put("tileSize", size);
                 row.put("shapedHeight", shapedHeight); row.put("boundaryY", boundaryY); row.put("expectedGroundY", boundaryY - 1);
+                var chunks = level.getChunkSource();
+                var sourceBiome = chunks.getGenerator().getBiomeSource().getNoiseBiome(point.x >> 2, boundaryY >> 2,
+                        point.z >> 2, chunks.randomState().sampler());
+                row.put("directGeneratorBiome", sourceBiome.unwrapKey().orElseThrow().location().toString());
                 row.put("wetlandWaterLevel", water == null ? 0 : (int) water[localZ][localX]);
                 Object ecology = field(data, "ecology");
                 if (ecology != null) {
@@ -691,15 +707,9 @@ public final class BiomeVisualReview {
                 if (!currentProfile.isEmpty()) observations.put("profileSegments", currentProfile.stream().map(Column::toMap).toList());
             }
             Column captureActual = actual;
-            GameType priorGameMode = null;
             boolean underwaterDetail = captureActual.waterDepth > 0;
             boolean priorHud = setHudHidden(true);
             try {
-                if (underwaterDetail) {
-                    priorGameMode = server.submit(() -> server.getPlayerList().getPlayers().getFirst().gameMode.getGameModeForPlayer()).get(30, TimeUnit.SECONDS);
-                    server.submit(() -> server.getPlayerList().getPlayers().getFirst().setGameMode(GameType.SPECTATOR)).get(30, TimeUnit.SECONDS);
-                    if (!awaitClientSpectator()) throw new IllegalStateException("client did not confirm spectator mode for underwater detail");
-                }
                 if (selected.fixedCamera != null) {
                     FixedCamera camera = selected.fixedCamera;
                     images.add(capture(selected, runId, "reference", camera.x, camera.y, camera.z,
@@ -750,10 +760,6 @@ public final class BiomeVisualReview {
                 images.add(detailImage);
             } finally {
                 setHudHidden(priorHud);
-                if (priorGameMode != null) {
-                    GameType restoreGameMode = priorGameMode;
-                    server.submit(() -> server.getPlayerList().getPlayers().getFirst().setGameMode(restoreGameMode)).get(30, TimeUnit.SECONDS);
-                }
             }
             result.put("images", images); result.put("status", "captured");
         } catch (Throwable failure) { result.put("status", "failed"); result.put("error", failure.toString()); LOG.error("Biome visual capture failed at {}", selected.id, failure); }
@@ -1098,6 +1104,32 @@ public final class BiomeVisualReview {
         Map<String, Object> toMap(){ Map<String,Object> out=new LinkedHashMap<>(); out.put("complete",complete);out.put("grounded",grounded);out.put("reason",reason);out.put("unknownReason",complete ? null : reason);out.put("visitedCapReached",capped);out.put("path",path.stream().map(RootBlock::toMap).toList());out.put("endpoints",path.isEmpty()?List.of():List.of(path.get(0).toMap(),path.get(path.size()-1).toMap()));return out; }
     }
     private record TracePoint(int x, int z) { }
+    /** Teleporting a survival player above each site would apply fall damage between views. */
+    private record CaptureObserver(ServerPlayer player, ServerLevel level, Vec3 position,
+                                   float yaw, float pitch, GameType gameMode, float initialHealth) {
+        static CaptureObserver enter(MinecraftServer server) {
+            ServerPlayer player = server.getPlayerList().getPlayers().getFirst();
+            if (!player.isAlive()) throw new IllegalStateException("Biome capture requires a living observer");
+            CaptureObserver previous = new CaptureObserver(player, player.serverLevel(), player.position(),
+                    player.getYRot(), player.getXRot(), player.gameMode.getGameModeForPlayer(), player.getHealth());
+            player.setGameMode(GameType.SPECTATOR);
+            return previous;
+        }
+
+        Map<String, Object> restore() {
+            player.teleportTo(level, position.x, position.y, position.z, yaw, pitch);
+            player.setDeltaMovement(Vec3.ZERO);
+            player.fallDistance = 0;
+            player.setGameMode(gameMode);
+            if (!player.isAlive() || player.gameMode.getGameModeForPlayer() != gameMode
+                    || player.serverLevel() != level || player.position().distanceToSqr(position) > 1e-6) {
+                throw new IllegalStateException("Could not restore the biome capture observer");
+            }
+            return Map.of("restoredGameMode", player.gameMode.getGameModeForPlayer().getName(),
+                    "initialHealth", initialHealth, "restoredHealth", player.getHealth());
+        }
+    }
+
     /** Fixture-only deterministic light/weather state, restored before the diagnostic exits. */
     private record CaptureLighting(long dayTime, boolean daylightCycle, boolean weatherCycle,
                                    int clearWeatherTime, int rainTime, int thunderTime,

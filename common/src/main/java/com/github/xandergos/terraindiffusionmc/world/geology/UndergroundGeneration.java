@@ -71,16 +71,7 @@ public final class UndergroundGeneration {
         int startX = chunk.getPos().getMinBlockX(), startZ = chunk.getPos().getMinBlockZ();
         // Starts/references already exist at SURFACE. Protect each piece plus its support,
         // rather than masking an entire settlement's aggregate bounding box.
-        List<BoundingBox> protectedPieces = new ArrayList<>();
-        for (var start : structures.startsForStructure(chunk.getPos(), ignored -> true)) {
-            for (var piece : start.getPieces()) {
-                var b = piece.getBoundingBox();
-                if (b.maxX() + 4 < startX || b.minX() - 4 > startX + 15
-                        || b.maxZ() + 4 < startZ || b.minZ() - 4 > startZ + 15) continue;
-                protectedPieces.add(new BoundingBox(b.minX() - 4, b.minY() - 8, b.minZ() - 4,
-                        b.maxX() + 4, b.maxY() + 4, b.maxZ() + 4));
-            }
-        }
+        List<BoundingBox> protectedPieces = protectedPieces(structures, chunk);
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
         for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
             int worldX = startX + x, worldZ = startZ + z;
@@ -103,6 +94,21 @@ public final class UndergroundGeneration {
                 }
             }
         }
+    }
+
+    static List<BoundingBox> protectedPieces(StructureManager structures, ChunkAccess chunk) {
+        int startX = chunk.getPos().getMinBlockX(), startZ = chunk.getPos().getMinBlockZ();
+        List<BoundingBox> result = new ArrayList<>();
+        for (var start : structures.startsForStructure(chunk.getPos(), ignored -> true)) {
+            for (var piece : start.getPieces()) {
+                var b = piece.getBoundingBox();
+                if (b.maxX() + 4 < startX || b.minX() - 4 > startX + 15
+                        || b.maxZ() + 4 < startZ || b.minZ() - 4 > startZ + 15) continue;
+                result.add(new BoundingBox(b.minX() - 4, b.minY() - 8, b.minZ() - 4,
+                        b.maxX() + 4, b.maxY() + 4, b.maxZ() + 4));
+            }
+        }
+        return result;
     }
 
     private static boolean protectedAt(List<BoundingBox> boxes, int y) {

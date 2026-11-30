@@ -5,6 +5,7 @@ The integration validator supports --vanilla when the Gradle cache is elsewhere.
 """
 import argparse
 from functools import partial
+import locale
 import os
 from pathlib import Path
 import re
@@ -92,12 +93,16 @@ def run(*args, environment: dict[str, str] | None = None):
     if environment is None:
         raise RuntimeError("test environment has not passed preflight")
     completed = subprocess.run([str(arg) for arg in args], cwd=ROOT, env=environment,
-                               check=False, text=True, capture_output=True,
+                               check=False, capture_output=True,
                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    if completed.stdout:
-        print(completed.stdout, end="")
-    if completed.stderr:
-        print(completed.stderr, end="", file=sys.stderr)
+    for data, stream in ((completed.stdout, sys.stdout), (completed.stderr, sys.stderr)):
+        if data:
+            try:
+                message = data.decode("utf-8")
+            except UnicodeDecodeError:
+                # Native JDK launchers can print Windows ANSI paths even when Python uses UTF-8.
+                message = data.decode(locale.getencoding(), errors="replace")
+            print(message, end="", file=stream)
     completed.check_returncode()
 
 
@@ -130,6 +135,8 @@ def main(argv: list[str] | None = None):
     sources.append(ROOT / "common/src/test/java" / package / "EcologyClassifierTest.java")
     sources.append(ROOT / "common/src/test/java" / package / "WetlandEcologyTest.java")
     sources.append(ROOT / "common/src/test/java" / package / "WetlandTerrainTest.java")
+    sources.append(ROOT / "common/src/main/java" / package / "FreshwaterPlanOutline.java")
+    sources.append(ROOT / "common/src/test/java" / package / "FreshwaterPlanOutlineTest.java")
     sources.append(ROOT / "common/src/test/java" / package / "SnowPatchGeometryTest.java")
     sources.append(ROOT / "common/src/test/java" / package / "SnowTerrainRetentionTest.java")
     sources.append(ROOT / "common/src/test/java" / package / "EcologyShowcaseProfileTest.java")
@@ -162,6 +169,7 @@ def main(argv: list[str] | None = None):
     child(java, "-cp", classpath, "com.github.xandergos.terraindiffusionmc.pipeline.EcologyClassifierTest")
     child(java, "-cp", classpath, "com.github.xandergos.terraindiffusionmc.pipeline.WetlandEcologyTest")
     child(java, "-cp", classpath, "com.github.xandergos.terraindiffusionmc.pipeline.WetlandTerrainTest")
+    child(java, "-cp", classpath, "com.github.xandergos.terraindiffusionmc.pipeline.FreshwaterPlanOutlineTest")
     child(java, "-cp", classpath, "com.github.xandergos.terraindiffusionmc.pipeline.SnowPatchGeometryTest")
     child(java, "-cp", classpath, "com.github.xandergos.terraindiffusionmc.pipeline.SnowTerrainRetentionTest")
     child(java, "-cp", classpath, "com.github.xandergos.terraindiffusionmc.pipeline.EcologyShowcaseProfileTest")

@@ -83,7 +83,8 @@
       "minecraft:patch_pumpkin"
     ],
     [
-      "minecraft:freeze_top_layer"
+      "minecraft:freeze_top_layer",
+      "terrain-diffusion-mc:grove_snow_drifts"
     ]
   ],
   "has_precipitation": false,

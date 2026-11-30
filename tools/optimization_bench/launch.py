@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_INSTANCE = (Path(os.environ.get("APPDATA", "~")).expanduser() / "PrismLauncher" / "instances" / "1.21.1 neoforge rpg" / "minecraft")
 PRISM = DEFAULT_INSTANCE.parents[2]
 DEFAULT_LIBRARIES, DEFAULT_ASSETS = PRISM / "libraries", PRISM / "assets"
-DEFAULT_JAVA = Path(r"C:\Program Files\Java\jdk-21\bin\javaw.exe")
+DEFAULT_JAVA = Path(os.environ.get("JAVA_HOME") or r"C:\Program Files\Java\jdk-21") / "bin/javaw.exe"
 WORK = ROOT / "build" / "optimization-bench"; TEMPLATE = WORK / "template"; RUNS = WORK / "runs"
 MC, NEO, FML, NEOFORM, ASSET_INDEX = "1.21.1", "21.1.264", "4.0.45", "20240808.144430", "17"
 OFFLINE_NAME, OFFLINE_UUID = "OptBench", "00000000-0000-0000-0000-000000000001"

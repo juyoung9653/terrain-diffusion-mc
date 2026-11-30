@@ -3,6 +3,8 @@ package com.github.xandergos.terraindiffusionmc.world.structure;
 import com.github.xandergos.terraindiffusionmc.config.StructurePlacementConfig.Snapshot;
 import com.mojang.logging.LogUtils;
 import net.minecraft.nbt.*;
+import net.minecraft.nbt.visitors.CollectFields;
+import net.minecraft.nbt.visitors.FieldSelector;
 import net.minecraft.world.level.chunk.storage.RegionFileVersion;
 import java.io.*;
 import java.nio.ByteBuffer;
@@ -14,6 +16,17 @@ import java.util.regex.Pattern;
 /** Read-only startup index: generation never waits for a neighboring chunk to load. */
 public final class SavedStructureIndex {
     private static final Pattern REGION = Pattern.compile("r\\.(-?\\d+)\\.(-?\\d+)\\.mca");
+    // Both case conventions can occur at the root or inside pre-flattening Level data.
+    private static final FieldSelector[] STARTS = {
+            new FieldSelector("structures", CompoundTag.TYPE, "starts"),
+            new FieldSelector("structures", CompoundTag.TYPE, "Starts"),
+            new FieldSelector("Structures", CompoundTag.TYPE, "starts"),
+            new FieldSelector("Structures", CompoundTag.TYPE, "Starts"),
+            new FieldSelector("Level", "structures", CompoundTag.TYPE, "starts"),
+            new FieldSelector("Level", "structures", CompoundTag.TYPE, "Starts"),
+            new FieldSelector("Level", "Structures", CompoundTag.TYPE, "starts"),
+            new FieldSelector("Level", "Structures", CompoundTag.TYPE, "Starts")
+    };
     private static final Map<Object, SavedStructureIndex> WORLDS = Collections.synchronizedMap(new WeakHashMap<>());
     private record Entry(PlacementGeometry.Rect box, int gap) {}
     private final Map<Long, List<Entry>> cells = new HashMap<>();
@@ -129,7 +142,11 @@ public final class SavedStructureIndex {
                     payload=Files.newInputStream(file.resolveSibling("c."+x+"."+z+".mcc"));
                 } else payload=new ByteArrayInputStream(read(channel,offset+5,length-1).array());
                 try (payload; var input=new DataInputStream(version.wrap(payload))) {
-                    add(NbtIo.read(input,NbtAccounter.create(256L*1024*1024)),config);
+                    CollectFields fields = new CollectFields(STARTS);
+                    NbtIo.parse(input, fields, NbtAccounter.create(256L*1024*1024));
+                    if (!(fields.getResult() instanceof CompoundTag root))
+                        throw new IOException("Chunk NBT has no root compound in " + file);
+                    add(root,config);
                 }
             }
         }

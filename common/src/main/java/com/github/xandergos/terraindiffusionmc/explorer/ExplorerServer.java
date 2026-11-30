@@ -6,6 +6,8 @@ import com.github.xandergos.terraindiffusionmc.pipeline.LocalTerrainProvider;
 import com.github.xandergos.terraindiffusionmc.pipeline.WorldPipelineModelConfig;
 import com.github.xandergos.terraindiffusionmc.world.WorldScaleManager;
 import com.google.gson.Gson;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.slf4j.Logger;
@@ -28,8 +30,10 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.ThreadLocalRandom;
 
 /**
  * Embedded terrain explorer HTTP server. Java port of
@@ -46,11 +50,10 @@ public final class ExplorerServer {
     private static final String[] CHANNEL_NAMES = {"Elev", "p5", "Temp", "T std", "Precip", "Precip CV"};
     private static final float NATIVE_RESOLUTION = WorldPipelineModelConfig.nativeResolution();
 
-    private static volatile HttpServer SERVER;
-    private static volatile int SERVER_PORT = -1;
-    private static ExecutorService executor;
-
-    private ExplorerServer() {}
+    private static volatile ExplorerServer running;
+    private final HttpServer server;
+    private final ExecutorService requests;
+    private volatile LocalTerrainProvider.PreviewSession preview;
 
     // =========================================================================
     // Lifecycle
@@ -60,59 +63,83 @@ public final class ExplorerServer {
      * Start the server if not already running. Returns the port.
      */
     public static synchronized int startIfNotRunning() throws IOException {
-        if (SERVER != null) return SERVER_PORT;
-        int port = TerrainDiffusionConfig.explorerPort();
-        InetSocketAddress addr = new InetSocketAddress("127.0.0.1", port);
-        HttpServer server = HttpServer.create(addr, 0);
+        if (running == null) {
+            running = new ExplorerServer(TerrainDiffusionConfig.explorerPort(),
+                    LocalTerrainProvider.getSeed(), WorldScaleManager.getCurrentScale());
+            LOG.info("Terrain explorer started at http://127.0.0.1:{}", getPort());
+        }
+        return getPort();
+    }
+
+    private ExplorerServer(int port, long seed, int scale) throws IOException {
+        server = HttpServer.create();
         server.createContext("/", ExplorerServer::handleRoot);
         server.createContext("/api/status", ExplorerServer::handleStatus);
-        server.createContext("/api/seed", ExplorerServer::handleSeed);
-        server.createContext("/api/new_seed", ExplorerServer::handleNewSeed);
+        server.createContext("/api/seed", this::handleSeed);
+        server.createContext("/api/new_seed", this::handleNewSeed);
         server.createContext("/api/coarse.png", ExplorerServer::handleCoarsePng);
         server.createContext("/api/coarse_data.json", ExplorerServer::handleCoarseData);
         server.createContext("/api/coarse_stats", ExplorerServer::handleCoarseStats);
         server.createContext("/api/detail.png", ExplorerServer::handleDetailPng);
         server.createContext("/api/detail_raw", ExplorerServer::handleDetailRaw);
         // Single-thread executor matches Python's threaded=False
-        LocalTerrainProvider provider = LocalTerrainProvider.getInstance();
-        executor = Executors.newSingleThreadExecutor(r -> {
+        requests = Executors.newSingleThreadExecutor(r -> {
             Thread t = new Thread(r, "terrain-explorer-http");
             t.setDaemon(true);
             return t;
         });
-        ExecutorService requests = executor;
         server.setExecutor(command -> requests.execute(() -> {
-            try { provider.withBinding(() -> { command.run(); return null; }); }
-            catch (java.util.concurrent.CancellationException closed) {
+            LocalTerrainProvider.PreviewSession current = preview;
+            if (current == null) return;
+            try { current.run(command); }
+            catch (CancellationException closed) {
                 LOG.debug("Ignoring explorer request from a stopped world");
             } catch (Exception failure) {
                 LOG.warn("Explorer request failed", failure);
             }
         }));
-        server.start();
-        SERVER = server;
-        SERVER_PORT = port;
-        LOG.info("Terrain explorer started at http://127.0.0.1:{}", port);
-        return port;
+        preview = LocalTerrainProvider.createPreviewSession(seed, scale);
+        try {
+            server.bind(new InetSocketAddress("127.0.0.1", port), 0);
+            server.start();
+        } catch (IOException | RuntimeException failure) {
+            shutdown();
+            throw failure;
+        }
     }
 
     public static synchronized void stop() {
-        if (SERVER != null) {
-            SERVER.stop(0);
-            SERVER = null;
-            SERVER_PORT = -1;
-            executor.shutdown();
-            executor = null;
+        if (running != null) {
+            running.shutdown();
+            running = null;
             LOG.info("Terrain explorer stopped.");
         }
     }
 
+    private void shutdown() {
+        synchronized (this) {
+            preview.close();
+            preview = null;
+        }
+        server.stop(0);
+        requests.shutdownNow();
+    }
+
+    private synchronized void selectSeed(long seed) {
+        if (preview == null) throw new CancellationException("Explorer stopped");
+        if (preview.seed() == seed) return;
+        LocalTerrainProvider.PreviewSession old = preview;
+        preview = LocalTerrainProvider.createPreviewSession(seed, old.scale(), old.naturalTerrainProfile());
+        old.close();
+    }
+
     public static boolean isRunning() {
-        return SERVER != null;
+        return running != null;
     }
 
     public static int getPort() {
-        return SERVER_PORT;
+        ExplorerServer current = running;
+        return current == null ? -1 : current.server.getAddress().getPort();
     }
 
     // =========================================================================
@@ -152,32 +179,34 @@ public final class ExplorerServer {
         }
     }
 
-    /** POST /api/seed body={seed:int} → {seed} */
-    private static void handleSeed(HttpExchange ex) throws IOException {
+    /** Accept exact signed or unsigned decimal seeds, including the string returned by status. */
+    private void handleSeed(HttpExchange ex) throws IOException {
         if (!ex.getRequestMethod().equalsIgnoreCase("POST")) { send405(ex); return; }
         try {
-            String body = readBody(ex, 1024);
-            @SuppressWarnings("unchecked")
-            Map<String, Object> data = GSON.fromJson(body, Map.class);
-            if (!data.containsKey("seed")) { sendError(ex, 400, "seed required"); return; }
-            long newSeed = ((Number) data.get("seed")).longValue();
-            LocalTerrainProvider.changeSeedFromExplorer(newSeed);
-            Map<String, Object> resp = new LinkedHashMap<>();
-            resp.put("seed", Long.toUnsignedString(LocalTerrainProvider.getSeed()));
-            sendJson(ex, 200, resp);
+            JsonObject data = GSON.fromJson(readBody(ex, 1024), JsonObject.class);
+            JsonElement value = data == null ? null : data.get("seed");
+            if (value == null || !value.isJsonPrimitive() || !value.getAsString().matches("-?[0-9]+")) {
+                sendError(ex, 400, "Enter a decimal integer seed");
+                return;
+            }
+            String decimal = value.getAsString();
+            long seed = decimal.startsWith("-") ? Long.parseLong(decimal) : Long.parseUnsignedLong(decimal);
+            selectSeed(seed);
+            sendJson(ex, 200, Map.of("seed", Long.toUnsignedString(seed)));
+        } catch (NumberFormatException e) {
+            sendError(ex, 400, "Seed is outside the 64-bit range");
         } catch (Exception e) {
             sendError(ex, 400, e.getMessage());
         }
     }
 
     /** POST /api/new_seed → {seed} */
-    private static void handleNewSeed(HttpExchange ex) throws IOException {
+    private void handleNewSeed(HttpExchange ex) throws IOException {
         if (!ex.getRequestMethod().equalsIgnoreCase("POST")) { send405(ex); return; }
         try {
-            long newSeed = LocalTerrainProvider.generateRandomSeedFromExplorer();
-            Map<String, Object> resp = new LinkedHashMap<>();
-            resp.put("seed", Long.toUnsignedString(newSeed));
-            sendJson(ex, 200, resp);
+            long seed = ThreadLocalRandom.current().nextLong();
+            selectSeed(seed);
+            sendJson(ex, 200, Map.of("seed", Long.toUnsignedString(seed)));
         } catch (Exception e) {
             sendError(ex, 400, e.getMessage());
         }
@@ -512,7 +541,8 @@ public final class ExplorerServer {
 
     private static String readBody(HttpExchange ex, int maxBytes) throws IOException {
         try (InputStream in = ex.getRequestBody()) {
-            byte[] buf = in.readNBytes(maxBytes);
+            byte[] buf = in.readNBytes(maxBytes + 1);
+            if (buf.length > maxBytes) throw new IOException("Request body too large");
             return new String(buf, StandardCharsets.UTF_8);
         }
     }

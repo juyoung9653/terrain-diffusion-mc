@@ -1,6 +1,5 @@
 package com.github.xandergos.terraindiffusionmc.world;
 
-import com.github.xandergos.terraindiffusionmc.config.TerrainDiffusionConfig;
 import com.github.xandergos.terraindiffusionmc.pipeline.LocalTerrainProvider;
 import com.github.xandergos.terraindiffusionmc.pipeline.LocalTerrainProvider.HeightmapData;
 import com.mojang.serialization.MapCodec;
@@ -75,8 +74,7 @@ public class TerrainDiffusionDensityFunction implements DensityFunction {
         HeightmapData data;
 
         void update(int x, int z) {
-            if (x < blockStartX || x >= blockEndX) this.init(x, z);
-            if (z < blockStartZ || z >= blockEndZ) this.init(x, z);
+            if (x < blockStartX || x >= blockEndX || z < blockStartZ || z >= blockEndZ) init(x, z);
         }
 
         void init(int x, int z) {
@@ -101,30 +99,26 @@ public class TerrainDiffusionDensityFunction implements DensityFunction {
         if (densities.length == 0) return;
 
         FillContext ctx = new FillContext();
-        DensityFunction.FunctionContext pos = applier.forIndex(0);
-        int x = pos.blockX();
-        int z = pos.blockZ();
-        int y = pos.blockY();
-        ctx.init(x, z);
-
+        int previousX = 0, previousZ = 0, targetHeight = Integer.MIN_VALUE;
         for (int i = 0; i < densities.length; i++) {
-            pos = applier.forIndex(i);
-            x = pos.blockX();
-            z = pos.blockZ();
-            y = pos.blockY();
-            ctx.update(x, z);
-
-            HeightmapData data = ctx.data;
-            if (data == null || data.heightmap == null) {
-                densities[i] = -y;
-                continue;
+            var pos = applier.forIndex(i);
+            int x = pos.blockX(), z = pos.blockZ();
+            if (i == 0 || x != previousX || z != previousZ) {
+                previousX = x;
+                previousZ = z;
+                int meters = LocalTerrainProvider.scopedGroundHeight(x, z);
+                if (meters == Integer.MIN_VALUE) {
+                    ctx.update(x, z);
+                    HeightmapData data = ctx.data;
+                    if (data != null && data.heightmap != null) {
+                        int localX = Math.clamp(x - ctx.blockStartX, 0, data.width - 1);
+                        int localZ = Math.clamp(z - ctx.blockStartZ, 0, data.height - 1);
+                        meters = data.heightmap[localZ][localX];
+                    }
+                }
+                targetHeight = meters == Integer.MIN_VALUE ? Integer.MIN_VALUE : height((short) meters);
             }
-
-            int localX = Math.max(0, Math.min(data.width  - 1, x - ctx.blockStartX));
-            int localZ = Math.max(0, Math.min(data.height - 1, z - ctx.blockStartZ));
-
-            int targetHeight = height(data.heightmap[localZ][localX]);
-            densities[i] = targetHeight - y;
+            densities[i] = targetHeight == Integer.MIN_VALUE ? 0.0 : targetHeight - pos.blockY();
         }
     }
 
@@ -135,14 +129,14 @@ public class TerrainDiffusionDensityFunction implements DensityFunction {
 
     @Override
     public double minValue() {
-        // V2 can extend below vanilla Y bounds. Keep finite, conservative bounds
-        // for the integer height-minus-Y result across all supported world scales.
-        return terrainProfile == 1 ? -64 : Integer.MIN_VALUE;
+        // Both profiles return an integer height minus the sample Y. The legacy
+        // profile can also be sampled far above its surface in a tall dimension.
+        return Integer.MIN_VALUE;
     }
 
     @Override
     public double maxValue() {
-        return terrainProfile == 1 ? 1024 : Integer.MAX_VALUE;
+        return Integer.MAX_VALUE;
     }
 
     @Override

@@ -21,7 +21,24 @@ public final class PipelineModelsLifecycleHarness {
         }
         checkSuccessfulCloseReload();
         checkFailedLoadIsSharedAndSticky();
+        checkPartialLoad("base", List.of("coarse"));
+        checkPartialLoad("decoder", List.of("base", "coarse"));
         System.out.println("PipelineModelsLifecycleHarness: PASS");
+    }
+
+    private static void checkPartialLoad(String failingModel, List<String> expectedClosed) {
+        ModelAssetManager.failWith(null);
+        OnnxModel.closed.clear();
+        OnnxModel.failOn = failingModel;
+        try {
+            new PipelineModels();
+            throw new AssertionError("partial load succeeded");
+        } catch (UnsatisfiedLinkError expected) {
+            require(failingModel.equals(expected.getMessage()), "lost native error");
+            require(OnnxModel.closed.equals(expectedClosed), "incorrect cleanup " + OnnxModel.closed);
+        } finally {
+            OnnxModel.failOn = null;
+        }
     }
 
     private static void checkShutdownWaitsForNativeConstruction() throws Exception {

@@ -1,6 +1,7 @@
 {
   "replace": false,
   "values": [
+    "terrain-diffusion-mc:dry_grove",
     "terrain-diffusion-mc:taiga_sparse",
     "terrain-diffusion-mc:ecology/temperate_grassland",
     "terrain-diffusion-mc:ecology/boreal_forest",

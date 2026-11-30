@@ -22,9 +22,19 @@ public final class ExactTerrainSamplingTest {
                     subset[r * sw + c] = nativeData[si - ri + r][sj - rj + c];
                 float[] sparse = ExactTerrainSampling.resizeCrop(subset, si, sj, sh, sw, ri, rj, rh, rw,
                         scale, i - 1, j - 1, 18, 18);
+                float[] packedSource = new float[3 + subset.length];
+                System.arraycopy(subset, 0, packedSource, 3, subset.length);
+                float[] packedResult = new float[sparse.length + 2];
+                java.util.Arrays.fill(packedResult, Float.NaN);
+                ExactTerrainSampling.resizeCropInto(packedSource, 3, si, sj, sh, sw, ri, rj, rh, rw,
+                        scale, i - 1, j - 1, 18, 18, packedResult, 1);
+                if (!Float.isNaN(packedResult[0]) || !Float.isNaN(packedResult[packedResult.length - 1]))
+                    throw new AssertionError("resize overwrote an adjacent plane");
                 for (int r = 0; r < 18; r++) for (int c = 0; c < 18; c++) {
                     float expected = full[i - 1 - ri * scale + r][j - 1 - rj * scale + c];
-                    if (Float.floatToIntBits(expected) != Float.floatToIntBits(sparse[r * 18 + c]))
+                    int expectedBits = Float.floatToIntBits(expected);
+                    if (expectedBits != Float.floatToIntBits(sparse[r * 18 + c])
+                            || expectedBits != Float.floatToIntBits(packedResult[1 + r * 18 + c]))
                         throw new AssertionError("scale=" + scale + " base=" + base + " offset=" + offset);
                     compared++;
                 }

@@ -5,11 +5,13 @@ is read only; this tool copies its mods/config/resource packs and exactly one
 chosen shader ZIP into a fresh run directory, then starts an offline client.
 """
 from __future__ import annotations
-import argparse, copy, hashlib, json, math, os, re, shutil, subprocess, sys, time, zipfile
+import argparse, copy, hashlib, json, locale, math, os, re, shutil, subprocess, sys, time, zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[2]
+sys.path.insert(0,str(ROOT/'tools'))
+from runtime_inputs import finished_client, require_live_inputs
 sys.path.insert(0,str(ROOT/'tools/optimization_bench'))
 import launch
 sys.path.insert(0,str(ROOT))
@@ -62,8 +64,11 @@ def build():
     classes=WORK/f'classes-{time.time_ns()}'; classes.mkdir(parents=True)
     java=launch.DEFAULT_JAVA.with_name('javac.exe')
     classpath=launch.compile_classpath(launch.DEFAULT_LIBRARIES)+os.pathsep+str(iris_jars[0])
-    result=subprocess.run([str(java),'-encoding','UTF-8','--release','21','-proc:none','-cp',classpath,'-d',str(classes),*map(str,[p for p in sources if p.suffix=='.java'])],capture_output=True,text=True,creationflags=FLAGS)
-    (WORK/'compile.log').write_text(result.stdout+result.stderr,encoding='utf-8')
+    result=subprocess.run([str(java),'-encoding','UTF-8','--release','21','-proc:none','-cp',classpath,'-d',str(classes),*map(str,[p for p in sources if p.suffix=='.java'])],capture_output=True,creationflags=FLAGS)
+    raw=result.stdout+result.stderr
+    try: output=raw.decode('utf-8')
+    except UnicodeDecodeError: output=raw.decode(locale.getencoding(),errors='replace')
+    (WORK/'compile.log').write_text(output,encoding='utf-8')
     if result.returncode: fail('Java compilation failed; see '+str(WORK/'compile.log'))
     jar=WORK/f'photon-waving-probe-{time.time_ns()}.jar'
     with zipfile.ZipFile(jar,'w',zipfile.ZIP_DEFLATED) as z:
@@ -91,12 +96,15 @@ def prepare(args):
         camera=scene.get('camera',{})
         if set(camera)!={'x','y','z','yaw','pitch'} or not all(isinstance(v,(float,int)) and math.isfinite(v) for v in camera.values()):
             fail('Existing-world scene requires a finite complete camera pose')
+    if args.ticking_scene and (not scene or args.benchmark_seconds):
+        fail('A ticking camera comparison needs an existing saved scene outside a benchmark')
     if not 2<=args.render_distance<=32 or not 1<=args.max_fps<=260: fail('Invalid render distance or FPS limit')
     if args.benchmark_seconds and args.benchmark_seconds < 30: fail('Benchmark requires at least 30 seconds')
     if args.caster_mode != 'baseline' and not args.caster_metadata: fail('Caster mode needs exported registry metadata')
     name=safe(args.name); target=WORK/'runs'/name
     if target.exists(): fail('Fresh run directory already exists: '+str(target))
     instance=args.instance.resolve(); fixture=args.fixture.resolve()
+    require_live_inputs(instance)
     if not (fixture/'level.dat').is_file(): fail('Fixture world missing: '+str(fixture))
     pack=(args.pack.resolve() if args.pack else active_pack(instance).resolve())
     if pack.parent != (instance/'shaderpacks').resolve(): fail('--pack must be a file in this Prism instance shaderpacks directory')
@@ -106,9 +114,12 @@ def prepare(args):
     if args.settings and settings.parent != (instance/'shaderpacks').resolve(): fail('--settings must be in this Prism instance shaderpacks directory')
     target.mkdir(parents=True); target=(target.resolve())
     # Copy, never hardlink. Keep the fixture save immutable.
-    shutil.copy2(instance/'options.txt',target/'options.txt'); edit_options(target/'options.txt',args.width,args.height,args.render_distance,args.max_fps)
+    shutil.copy2(instance/'options.txt',target/'options.txt')
+    if not args.ticking_scene:
+        edit_options(target/'options.txt',args.width,args.height,args.render_distance,args.max_fps)
     if scene: write(target/'scene-config.json',scene)
-    for folder in ('mods','config','defaultconfigs','terrain-diffusion-models','purescale_natives'):
+    for folder in ('mods','config','defaultconfigs','terrain-diffusion-models','purescale_natives',
+                   'globalresources','datapacks','moonlight-global-datapacks'):
         source=instance/folder
         if source.exists(): shutil.copytree(source,target/folder)
     if args.purescale_off:
@@ -117,6 +128,18 @@ def prepare(args):
         if not isinstance(values.get('enabled'),bool): fail('Unexpected PureScale enabled setting')
         values['enabled']=False
         write(config,values)
+    snow_change = None
+    if args.block_model_snow_layers:
+        config=target/'config/physicsmod/physics_snow_client_config.json'
+        original=sha(config)
+        values=json.loads(config.read_text(encoding='utf-8'))
+        blocks=values['customizedSnowBlocks']
+        layers=[entry for entry in blocks if entry.get('blockID')=='minecraft:snow']
+        if len(layers)!=1: fail('Expected one Physics Mod rule for minecraft:snow in this comparison')
+        values['customizedSnowBlocks']=[entry for entry in blocks if entry!=layers[0]]
+        write(config,values)
+        snow_change={'path':str(config.relative_to(target)), 'before':original, 'after':sha(config),
+                     'removed':layers[0]}
     (target/'resourcepacks').mkdir()
     absent=[]
     for name in selected_packs(instance):
@@ -239,6 +262,8 @@ def prepare(args):
         write(target/'prepare-receipt.json',receipt)
     receipt=json.loads((target/'prepare-receipt.json').read_text(encoding='utf-8'))
     receipt['width']=args.width; receipt['height']=args.height
+    receipt['ticking_scene']=args.ticking_scene
+    if snow_change: receipt['physics_snow_layer_control']=snow_change
     receipt['source_shader_sha256']=sha(pack)
     receipt['shader_sha256']=sha(staged_pack)
     receipt['diagnostic_instrumentation']='fixed projection jitter only' if args.freeze_jitter else None
@@ -303,6 +328,10 @@ def refresh_probe(args):
     print(json.dumps({'refreshed':str(target),'probe_sha256':sha(staged)}))
 def run(args):
     target=(WORK/'runs'/safe(args.name)).resolve()
+    with finished_client(ROOT, target, 'launch-receipt.json', keep=getattr(args, 'keep_inputs', False)):
+        _run_client(args, target)
+
+def _run_client(args, target):
     if (target/'archived-evidence.json').exists(): fail('Archived evidence is not a writable game fixture; prepare a fresh run')
     ready=target/'prepare-receipt.json'
     if not ready.is_file(): fail('Run must be prepared first')
@@ -336,6 +365,12 @@ def run(args):
         runtime.property.extend(f'photonwaving.{key}={value}' for key,value in inputs['scene']['camera'].items())
     if inputs.get('benchmark_seconds'):
         runtime.property.extend(['photonwaving.benchmark=true',f'photonwaving.benchmarkSeconds={inputs["benchmark_seconds"]}'])
+    if inputs.get('ticking_scene'):
+        runtime.property.append('photonwaving.tickingScene=true')
+        samples=inputs['scene'].get('surfaceSamples',[])
+        if len(samples)>12 or any(not isinstance(p,list) or len(p)!=3 or any(type(v)!=int for v in p) for p in samples):
+            fail('Surface samples must be at most twelve integer block positions')
+        runtime.property.append('photonwaving.surfaceSamples='+';'.join(','.join(map(str,p)) for p in samples))
     if inputs.get('export_registry'): runtime.property.append('photonwaving.exportRegistry=true')
     if caster_verification.get('required'):
         runtime.property.extend(['photonwaving.verifyCaster=true',
@@ -385,6 +420,11 @@ def run(args):
                             for c in captures for key,value in expected_camera.items())
                     and all(captures[i]['elapsed_ms']-captures[i-1]['elapsed_ms']>=6000 for i in range(1,3)))
     if not detail.get('success') or not valid_captures or any(not p.is_file() for p in expected): raise SystemExit(1)
+    if inputs.get('ticking_scene'):
+        observed=detail['surfaceObservations']
+        if (detail['ticks_frozen'] or not (target/'screenshots/photon-waving-early.png').is_file()
+                or observed[-1]['gameTime']-observed[0]['gameTime']<100):
+            fail('Ticking-scene diagnostic needs both early and settled frames with advancing game time')
     if detail.get('window')!={'width':runtime.width,'height':runtime.height}: fail('Actual resolution differs from requested diagnostic resolution')
     if inputs.get('export_registry'):
         registry=target/'caster-registry.json'
@@ -432,6 +472,8 @@ def main():
     prep=sub.add_parser('prepare'); prep.add_argument('name'); prep.add_argument('--instance',type=Path,default=current_instance()); prep.add_argument('--fixture',type=Path,default=FIXTURE); prep.add_argument('--pack',type=Path); prep.add_argument('--settings',type=Path); prep.add_argument('--no-wind',action='store_true',help='Clone-only control: disable all plant and leaf waving'); prep.set_defaults(func=prepare)
     prep.add_argument('--shader-option',action='append',default=[],metavar='NAME=VALUE',help='Clone-only shader setting override; repeat for multiple options')
     prep.add_argument('--purescale-off',action='store_true',help='Clone-only control: disable the installed PureScale Modern upscaler')
+    prep.add_argument('--block-model-snow-layers',action='store_true',help='Clone-only control: render thin snow with its block model while retaining physics on full snow and powder snow')
+    prep.add_argument('--ticking-scene',action='store_true',help='Capture an existing world with live game ticks, the original display settings, and an early reference frame')
     prep.add_argument('--freeze-jitter',action='store_true',help='Clone-only diagnostic: fix the two Photon projection jitter expressions')
     prep.add_argument('--freeze-sampler',action='append',choices=sorted(SAMPLER_FREEZES),default=[],help='Clone-only diagnostic: fix one sampling seed without disabling its effect')
     prep.add_argument('--freeze-stochastic',action='store_true',help='Fix sample randomness while preserving cloud checkerboard and LPV update schedules')
@@ -448,6 +490,7 @@ def main():
     prep.add_argument('--render-distance',type=int,default=8)
     prep.add_argument('--max-fps',type=int,default=120)
     runp=sub.add_parser('run'); runp.add_argument('name'); runp.add_argument('--timeout',type=int,default=360); runp.add_argument('--heap-mib',type=int,default=12000); runp.set_defaults(func=run)
+    runp.add_argument('--keep-inputs',action='store_true',help='Keep this completed runtime copy')
     refresh=sub.add_parser('refresh-probe'); refresh.add_argument('name'); refresh.add_argument('--reason',required=True); refresh.add_argument('--width',type=int); refresh.add_argument('--height',type=int); refresh.set_defaults(func=refresh_probe)
     args=parser.parse_args()
     try: args.func(args)

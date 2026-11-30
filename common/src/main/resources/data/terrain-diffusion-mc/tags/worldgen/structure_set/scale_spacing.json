@@ -1,0 +1,6 @@
+{
+  "values": [
+    { "id": "minecraft:igloos", "required": false },
+    { "id": "minecraft:swamp_huts", "required": false }
+  ]
+}

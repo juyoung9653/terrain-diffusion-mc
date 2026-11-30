@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import time
@@ -79,6 +80,12 @@ def main() -> int:
         "stdout": completed.stdout,
         "stderr": completed.stderr,
     }
+    if os.name == "nt" and completed.returncode:
+        if __package__:
+            from .diagnose_windows_cuda import diagnose
+        else:
+            from diagnose_windows_cuda import diagnose
+        receipt["windows_loader"] = diagnose(os.environ.get("PATH", ""), completed.stdout + "\n" + completed.stderr)
     args.out.mkdir(parents=True, exist_ok=True)
     receipt_path = args.out / "receipt.json"
     receipt_path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")

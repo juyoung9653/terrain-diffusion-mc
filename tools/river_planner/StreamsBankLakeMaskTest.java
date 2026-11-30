@@ -22,6 +22,11 @@ public final class StreamsBankLakeMaskTest {
             @Override public Object lakeAt(int x, int z) { return null; }
         };
         require(!new StreamsBankLakeMask(absent, -16, -16).excludes(-1, -1, 8), "absent lake blocks bank");
+        // Installed Streams 2.17.3 has no lakeAt(int,int): its public mapped
+        // scalar API returns Integer.MIN_VALUE where there is no lake.
+        SurfaceEngine current = new SurfaceEngine();
+        require(StreamsBankLakeMask.nearColumn2173(current, -5, 1, 2), "2.17.3 neighbouring lake missed");
+        require(!StreamsBankLakeMask.nearColumn2173(current, 8, 8, 2), "2.17.3 no-lake sentinel accepted");
         System.out.println("StreamsBankLakeMaskTest: passed 9216 columns, negative boundaries, reverse order, absent lake");
     }
 
@@ -56,6 +61,13 @@ public final class StreamsBankLakeMaskTest {
     }
 
     public static class FakeConfig { public int gridSpacing() { return 32; } }
+
+    /** Matches the installed 2.17.3 RiverEngine public lake query exactly. */
+    public static class SurfaceEngine {
+        public int lakeSurfaceAt(int x, int z) {
+            return (x + 17) * (x + 17) + (z - 1) * (z - 1) < 121 ? 68 : Integer.MIN_VALUE;
+        }
+    }
 
     private static long key(int x, int z) { return ((long) x << 32) ^ (z & 0xffffffffL); }
     private static void require(boolean valid, String message) { if (!valid) throw new AssertionError(message); }

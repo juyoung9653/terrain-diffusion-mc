@@ -21,7 +21,7 @@ import net.minecraft.world.level.levelgen.Heightmap;
 
 import java.lang.reflect.Method;
 
-/** Final surface snow pass; only the current 16x16 footprint and cached ecology are read. */
+/** Surface snow placement and optional plant-preserving Snow! Real Magic! integration. */
 public final class NaturalSnowCover {
     private static final int MAX_DEPTH = 96;
     private static final Method CONVERT = optional("snownee.snow.Hooks", "convert", LevelAccessor.class,

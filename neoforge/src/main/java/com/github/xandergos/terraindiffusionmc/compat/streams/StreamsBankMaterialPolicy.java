@@ -80,6 +80,15 @@ public final class StreamsBankMaterialPolicy {
 
     /** Exposed-top writes only: the audited native helper and protected dry-soil refinement. */
     public static BlockState climateBankTop(WorldGenLevel level, int x, int y, int z, BlockState proposed) {
+        return climateBankTop(level, x, y, z, proposed, false);
+    }
+
+    public static BlockState climateBankTop2173(WorldGenLevel level, int x, int y, int z, BlockState proposed) {
+        return climateBankTop(level, x, y, z, proposed, true);
+    }
+
+    private static BlockState climateBankTop(WorldGenLevel level, int x, int y, int z, BlockState proposed,
+                                             boolean lakeTransitions) {
         if (proposed == null) return null;
         boolean mud = proposed.is(Blocks.MUD);
         int version = WorldNaturalRiverState.version(level.getLevel());
@@ -91,12 +100,20 @@ public final class StreamsBankMaterialPolicy {
         BankSample bank = bankSample(level, x, z);
         float waterDistance = bank == null ? (v9 ? Float.POSITIVE_INFINITY : nearbyWaterDistance(level, top))
                 : NaturalRiverBankMargin.moistureDistance(bank.distance, bank.width, x, z);
-        if (v9 && sediment && (bank == null || bank.channel
+        double lakeDistance = Double.POSITIVE_INFINITY;
+        if (lakeTransitions && (bank == null || !bank.channel)) {
+            try {
+                lakeDistance = StreamsWetlandHandoff2173.lakeBankDistance(BankAccess.ENGINE.invoke(null, level), x, y, z);
+            } catch (ReflectiveOperationException e) { throw new IllegalStateException("Could not query native lake", e); }
+            waterDistance = Math.min(waterDistance, (float) lakeDistance);
+        }
+        if (v9 && sediment && !Double.isFinite(lakeDistance) && (bank == null || bank.channel
                 || NaturalRiverBankMargin.drySediment(bank.distance, bank.width, y, bank.water, x, z)))
             return proposed;
         // Keep the channel and inner wet apron. Only the outer exposed mud top
         // fades through soil into the surrounding climate's grass or forest floor.
-        if (mud && (bank == null || bank.channel || waterDistance <= 2)) return proposed;
+        if (mud && ((bank == null && !Double.isFinite(lakeDistance)) || (bank != null && bank.channel) || waterDistance <= 2))
+            return proposed;
         var generator = level.getLevel().getChunkSource().getGenerator();
         var surface = NaturalEcology.surfaceSample(generator, x, z);
         if (surface == null) return proposed;

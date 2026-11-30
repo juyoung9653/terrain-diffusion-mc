@@ -61,7 +61,13 @@ public final class EcologyData {
         return new EcologyData(w, h, ids, terrain, trees, temp, moist, slopes, retention, openWater, wet, marine);
     }
 
-    void retainCold(EcologyDataCache cache) { cache.retain(this); }
+    void prepareCold() {
+        if (packed != null) return;
+        Snapshot current = snapshot();
+        pack(current, EcologyDataCache.pack(current, values));
+    }
+
+    void retainCold(EcologyDataCache cache) { prepareCold(); cache.retainPrepared(this); }
     void detach(EcologyDataCache cache) { if (owner == cache) owner = null; }
     boolean belongsTo(EcologyDataCache cache) { return owner == cache; }
     Snapshot currentSnapshot() { return hot; }

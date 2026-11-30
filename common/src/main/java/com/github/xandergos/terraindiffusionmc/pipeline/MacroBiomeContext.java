@@ -45,23 +45,38 @@ final class MacroBiomeContext {
                 scale, physicalPixelSize, i0, j0, height, width, worldSeed, false);
     }
 
+    static BiomeClassifier.TerralithContext build(float[] elevation, float[] climate,
+                                                   int nativeI0, int nativeJ0, int nativeH, int nativeW,
+                                                   int scale, float physicalPixelSize, int i0, int j0,
+                                                   int height, int width, long worldSeed, boolean inlandAlpine) {
+        return buildContext(elevation, climate, nativeI0, nativeJ0, nativeH, nativeW,
+                scale, physicalPixelSize, i0, j0, height, width, worldSeed, false, inlandAlpine);
+    }
+
     /** Ground requests need the same habitat geometry, without the Terralith climate planes. */
     static ShoreContext terrain(float[] elevation, int nativeI0, int nativeJ0, int nativeH, int nativeW,
                                 int scale, float physicalPixelSize, int i0, int j0, int height, int width) {
-        return build(elevation, null, nativeI0, nativeJ0, nativeH, nativeW,
-                scale, physicalPixelSize, i0, j0, height, width, 0L, true).shore();
+        return terrain(elevation, nativeI0, nativeJ0, nativeH, nativeW, scale,
+                physicalPixelSize, i0, j0, height, width, 0L);
     }
     static ShoreContext terrain(float[] elevation, int nativeI0, int nativeJ0, int nativeH, int nativeW,
                                 int scale, float physicalPixelSize, int i0, int j0, int height, int width,
                                 long worldSeed) {
-        return build(elevation, null, nativeI0, nativeJ0, nativeH, nativeW,
-                scale, physicalPixelSize, i0, j0, height, width, worldSeed, true).shore();
+        return terrain(elevation, nativeI0, nativeJ0, nativeH, nativeW, scale,
+                physicalPixelSize, i0, j0, height, width, worldSeed, false);
+    }
+    static ShoreContext terrain(float[] elevation, int nativeI0, int nativeJ0, int nativeH, int nativeW,
+                                int scale, float physicalPixelSize, int i0, int j0, int height, int width,
+                                long worldSeed, boolean inlandAlpine) {
+        return buildContext(elevation, null, nativeI0, nativeJ0, nativeH, nativeW,
+                scale, physicalPixelSize, i0, j0, height, width, worldSeed, true, inlandAlpine).shore();
     }
 
-    private static BiomeClassifier.TerralithContext build(float[] elevation, float[] climate,
+    private static BiomeClassifier.TerralithContext buildContext(float[] elevation, float[] climate,
                                                    int nativeI0, int nativeJ0, int nativeH, int nativeW,
                                                    int scale, float physicalPixelSize, int i0, int j0,
-                                                   int height, int width, long worldSeed, boolean terrainOnly) {
+                                                   int height, int width, long worldSeed, boolean terrainOnly,
+                                                   boolean inlandAlpine) {
         if (!terrainOnly && (climate == null || climate.length < 4 * nativeH * nativeW))
             throw new IllegalArgumentException("macro context needs four climate channels");
         int fieldI0 = i0 - CONTEXT_PAD, fieldJ0 = j0 - CONTEXT_PAD;
@@ -154,18 +169,61 @@ final class MacroBiomeContext {
             marine[out] = displaceMarineTransition(base, gradient, worldSeed, j0 + c, i0 + r);
         }
         // Shore/climate admission uses smooth terrain.  Water containment must
-        // instead see the exact post-detail density floor used at scale > 1.
+        // instead see the exact post-detail density floor at every scale.
         // The existing 288-block halo leaves one cell for Sobel detail and the
         // full warped wetland envelope plus its five-block dry-bank distance.
-        float[] wetlandGround = scale == 1 ? smooth : ElevationDetail.interior(smooth, fieldH, fieldW,
-                fieldI0, fieldJ0, physicalPixelSize, physicalPixelSize * scale);
-        int wetlandPad = scale == 1 ? CONTEXT_PAD : CONTEXT_PAD - 1;
-        int wetlandH = scale == 1 ? fieldH : fieldH - 2;
-        int wetlandW = scale == 1 ? fieldW : fieldW - 2;
+        boolean applyDetail = scale > 1 || ElevationDetail.atNativeResolution();
+        float[] wetlandGround = applyDetail ? ElevationDetail.interior(smooth, fieldH, fieldW,
+                fieldI0, fieldJ0, physicalPixelSize, physicalPixelSize * scale, worldSeed) : smooth;
+        int trim = applyDetail ? 1 : 0;
+        int wetlandPad = CONTEXT_PAD - trim, wetlandH = fieldH - 2 * trim, wetlandW = fieldW - 2 * trim;
         return new BiomeClassifier.TerralithContext(e, slope, temp, precip, cv, coast,
                 new ShoreContext(distance, open, relief, valley, marine,
+                        inlandAlpine ? alpineRelief(smooth, fieldW, i0, j0, height, width, scale, physicalPixelSize) : null,
                         WetlandTerrain.build(wetlandGround, wetlandH, wetlandW, physicalPixelSize,
                                 wetlandPad, height, width, worldSeed, j0, i0)));
+    }
+
+    /** Downhill rise/run to two surrounding directions. A cold valley floor or a single
+     * narrow ravine cannot make a sheltered stand alpine. Radius and anchor spacing
+     * stay fixed in model pixels across world scales, inside the existing terrain halo. */
+    private static float[] alpineRelief(float[] smooth, int stride, int i0, int j0, int height, int width,
+                                        int scale, float metersPerBlock) {
+        int step = 8 * scale, radius = 32 * scale, diagonal = 23 * scale;
+        int row0 = Math.floorDiv(i0, step), col0 = Math.floorDiv(j0, step);
+        int rows = Math.floorDiv(i0 + height - 1, step) - row0 + 2;
+        int cols = Math.floorDiv(j0 + width - 1, step) - col0 + 2;
+        float[] anchors = new float[rows * cols];
+        int[] offsets = {-radius * stride, radius * stride, -radius, radius,
+                -diagonal * stride - diagonal, -diagonal * stride + diagonal,
+                diagonal * stride - diagonal, diagonal * stride + diagonal};
+        float cardinalMeters = radius * metersPerBlock;
+        float diagonalMeters = (float) (Math.sqrt(2) * diagonal * metersPerBlock);
+        for (int r = 0; r < rows; r++) for (int c = 0; c < cols; c++) {
+            int index = ((row0 + r) * step - i0 + CONTEXT_PAD) * stride
+                    + (col0 + c) * step - j0 + CONTEXT_PAD;
+            float high = 0, second = 0;
+            for (int k = 0; k < offsets.length; k++) {
+                float drop = smooth[index] - Math.max(0f, smooth[index + offsets[k]]);
+                float slope = drop / (k < 4 ? cardinalMeters : diagonalMeters);
+                second = Math.max(second, Math.min(high, slope));
+                high = Math.max(high, slope);
+            }
+            anchors[r * cols + c] = second;
+        }
+        float[] result = new float[height * width];
+        for (int r = 0; r < height; r++) {
+            int worldR = i0 + r, baseRow = (Math.floorDiv(worldR, step) - row0) * cols;
+            float fr = (float) Math.floorMod(worldR, step) / step;
+            for (int c = 0; c < width; c++) {
+                int worldC = j0 + c, base = baseRow + Math.floorDiv(worldC, step) - col0;
+                float fc = (float) Math.floorMod(worldC, step) / step;
+                float north = anchors[base] + fc * (anchors[base + 1] - anchors[base]);
+                float south = anchors[base + cols] + fc * (anchors[base + cols + 1] - anchors[base + cols]);
+                result[r * width + c] = north + fr * (south - north);
+            }
+        }
+        return result;
     }
 
     private static float marinePotential(float[] habitat, int width, int center,

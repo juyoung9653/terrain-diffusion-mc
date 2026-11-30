@@ -159,6 +159,11 @@ Launch the game. Done.
 
 **LoadLibrary failed with error 126**
 
+Run `python -B tools/inference_bench/diagnose_windows_cuda.py --log "path/to/minecraft/logs/latest.log"`
+to list missing DLLs and duplicate copies in Windows PATH order. If Prism overrides
+PATH, supply its effective value with `--path`. The report also shows the
+inference provider recorded by Terrain Diffusion for that launch.
+
 This is typically due to an improper CUDA or cuDNN installation. Things to check:
 
 - The appropriate CUDA folder is in PATH, and the folder contains `cudart64_12.dll`

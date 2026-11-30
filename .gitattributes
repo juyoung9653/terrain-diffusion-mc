@@ -10,7 +10,10 @@
 *.jar binary
 *.lzma binary
 *.zip binary
+*.gz binary
+*.xlsx binary
 *.pyd binary
 *.cfg text eol=lf
 *.jks binary
 *.ogg binary
+*.nbt binary

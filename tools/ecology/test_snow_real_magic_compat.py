@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import unittest
 import zipfile
@@ -32,11 +33,15 @@ def installed_jar() -> Path:
 
 
 def javap() -> Path:
-    for home in (Path(r"C:\Program Files\Java\jdk-21"),
-                 Path(r"C:\Program Files\Android\Android Studio\jbr")):
-        tool = home / "bin/javap.exe"
+    homes = [Path(os.environ["JAVA_HOME"])] if os.environ.get("JAVA_HOME") else []
+    homes.extend((Path(r"C:\Program Files\Java\jdk-21"),
+                  Path(r"C:\Program Files\Android\Android Studio\jbr")))
+    for home in homes:
+        tool = home / "bin" / ("javap.exe" if os.name == "nt" else "javap")
         if tool.is_file():
             return tool
+    if tool := shutil.which("javap"):
+        return Path(tool)
     raise AssertionError("JDK 21 javap is required")
 
 

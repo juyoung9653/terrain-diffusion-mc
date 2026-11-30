@@ -2,6 +2,7 @@ package com.terrain.photonwavingprobe;
 
 import com.mojang.blaze3d.platform.Window;
 import com.mojang.logging.LogUtils;
+import com.google.gson.Gson;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -10,6 +11,8 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
 import net.minecraft.client.gui.screens.TitleScreen;
@@ -36,6 +39,7 @@ public final class PhotonWavingProbeClient {
     private static final Path OUTPUT = Path.of(System.getProperty("photonwaving.output", "photon-waving-receipt.json"));
     /** Existing mode never writes scene blocks; it is only for a copied world. */
     private static final boolean EXISTING_SCENE = "existing".equals(System.getProperty("photonwaving.scene", "synthetic"));
+    private static final boolean TICKING_SCENE = EXISTING_SCENE && Boolean.getBoolean("photonwaving.tickingScene");
     // Player chunk=(2,-36); lime inner=(3,-37), orange outer=(4,-36), two chunks east.
     private static final double X = propertyDouble("photonwaving.x", 40.5);
     private static final double Y = propertyDouble("photonwaving.y", 166.0);
@@ -64,6 +68,7 @@ public final class PhotonWavingProbeClient {
     private int shots, stableFrames, renderedFrames;
     private String failure = "";
     private final List<Capture> captures = new ArrayList<>();
+    private final List<Map<String, Object>> surfaceObservations = new ArrayList<>();
 
     static void install() {
         if (instance != null) return;
@@ -81,8 +86,8 @@ public final class PhotonWavingProbeClient {
         ServerLevel level = server.overworld();
         prepareRules(level);
         if (!EXISTING_SCENE) buildScene(level);
-        server.tickRateManager().setFrozen(true);
-        frozen = true;
+        server.tickRateManager().setFrozen(!TICKING_SCENE);
+        frozen = server.tickRateManager().isFrozen();
     }
 
     private void tick() {
@@ -97,6 +102,7 @@ public final class PhotonWavingProbeClient {
         if (mc.level == null || mc.player == null || mc.getSingleplayerServer() == null
                 || mc.getCameraEntity() == null) return;
         mc.options.hideGui = true;
+        if (TICKING_SCENE && mc.screen instanceof net.minecraft.client.gui.screens.PauseScreen) mc.setScreen(null);
         // Wait for normal level/camera initialization; do not dismiss loading screens.
         if (mc.screen != null) return;
         if (!configured) {
@@ -115,25 +121,28 @@ public final class PhotonWavingProbeClient {
         prepareRules(level);
         if (!EXISTING_SCENE) buildScene(level);
         if (player != null) {
+            if (TICKING_SCENE) player.setGameMode(net.minecraft.world.level.GameType.SPECTATOR);
             player.teleportTo(level, X, Y, Z, YAW, PITCH);
             player.getAbilities().mayfly = true;
             player.getAbilities().flying = true;
             player.onUpdateAbilities();
         }
-        level.getServer().tickRateManager().setFrozen(true);
-        frozen = true;
+        level.getServer().tickRateManager().setFrozen(!TICKING_SCENE);
+        frozen = level.getServer().tickRateManager().isFrozen();
         sceneStartedNs = System.nanoTime();
         phaseStartedNs = sceneStartedNs;
         // Publish this last: the render thread must never observe a zero start time.
         sceneReady = true;
-        LOG.info("Photon waving probe scene ready: fixed camera, frozen time/weather/server, GUI hidden");
+        LOG.info("Photon waving probe scene ready with fixed lighting and camera, frozen ticks={}", frozen);
     }
 
     private static void prepareRules(ServerLevel level) {
         level.getGameRules().getRule(GameRules.RULE_DAYLIGHT).set(false, null);
         level.getGameRules().getRule(GameRules.RULE_WEATHER_CYCLE).set(false, null);
-        level.getGameRules().getRule(GameRules.RULE_DOMOBSPAWNING).set(false, null);
-        level.getGameRules().getRule(GameRules.RULE_RANDOMTICKING).set(0, null);
+        if (!TICKING_SCENE) {
+            level.getGameRules().getRule(GameRules.RULE_DOMOBSPAWNING).set(false, null);
+            level.getGameRules().getRule(GameRules.RULE_RANDOMTICKING).set(0, null);
+        }
         level.setDayTime(6000L);
         level.setWeatherParameters(0, 0, false, false);
     }
@@ -165,10 +174,15 @@ public final class PhotonWavingProbeClient {
     }
 
     private void frame() {
-        if (finished || !sceneReady || !frozen) return;
+        if (finished || !sceneReady || frozen == TICKING_SCENE) return;
         Minecraft mc = Minecraft.getInstance();
         long now = System.nanoTime();
         renderedFrames++;
+        if (TICKING_SCENE && surfaceObservations.isEmpty() && now-sceneStartedNs >= 3_000_000_000L
+                && mc.screen == null && mc.getOverlay() == null && mc.level.hasChunkAt(BlockPos.containing(X,Y,Z))) {
+            surfaceObservations.add(observeSurfaces(mc, now));
+            Screenshot.grab(mc.gameDirectory, "photon-waving-early.png", mc.getMainRenderTarget(), msg -> LOG.info("Early camera frame: {}",msg.getString()));
+        }
         if (!captureStarted && now - phaseStartedNs >= RENDER_TIMEOUT_NS) {
             fail(BENCHMARK && focusRequested && !glfwFocused(mc)
                 ? "window_focus_timeout" : "render_sections_unsettled_timeout");
@@ -234,6 +248,7 @@ public final class PhotonWavingProbeClient {
     }
 
     private void capture(Minecraft mc, long now) {
+        if (TICKING_SCENE) surfaceObservations.add(observeSurfaces(mc, now));
         String name = "photon-waving-" + shots + ".png";
         captures.add(new Capture(name, (now - captureStartedNs) / 1_000_000L, mc.level.getDayTime(), mc.player.getX(), mc.player.getY(), mc.player.getZ(), mc.player.getYRot(), mc.player.getXRot(), (now - sceneStartedNs) / 1_000_000L, renderedFrames, stableFrames, mc.isWindowActive()));
         Screenshot.grab(mc.gameDirectory, name, mc.getMainRenderTarget(), message -> LOG.info("Photon waving screenshot: {}", message.getString()));
@@ -242,6 +257,39 @@ public final class PhotonWavingProbeClient {
     }
 
     private void fail(String reason) { failure = reason; finish(); }
+
+    private Map<String, Object> observeSurfaces(Minecraft mc, long now) {
+        Map<String,Object> observation = new LinkedHashMap<>();
+        observation.put("gameTime", mc.level.getGameTime());
+        observation.put("sceneMillis", (now-sceneStartedNs)/1_000_000L);
+        observation.put("spectator", mc.player.isSpectator());
+        List<Map<String,Object>> samples = new ArrayList<>();
+        for (String sample : System.getProperty("photonwaving.surfaceSamples", "").split(";")) {
+            if (sample.isBlank()) continue;
+            String[] coords = sample.split(",");
+            BlockPos pos = new BlockPos(Integer.parseInt(coords[0]),Integer.parseInt(coords[1]),Integer.parseInt(coords[2]));
+            var state = mc.level.getBlockState(pos);
+            var support = mc.level.getBlockState(pos.below());
+            Map<String,Object> row = new LinkedHashMap<>();
+            row.put("pos", sample); row.put("state",state.toString()); row.put("support",support.toString());
+            row.put("blockModelOffsetY",state.getOffset(mc.level,pos).y);
+            var shape = support.getShape(mc.level,pos.below());
+            if (!shape.isEmpty()) row.put("supportTop",shape.max(net.minecraft.core.Direction.Axis.Y));
+            try {
+                Class<?> config = Class.forName("net.diebuddies.config.ConfigClient");
+                Class<?> search = Class.forName("net.diebuddies.physics.snow.SnowSearcher");
+                row.put("physicsEnabled",config.getMethod("areSnowPhysicsEnabled").invoke(null));
+                row.put("physicsProperty",String.valueOf(search.getMethod("getSnowProperty",BlockState.class).invoke(null,state)));
+            } catch (ClassNotFoundException ignored) {
+                row.put("physicsPresent",false);
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalStateException("Could not read the installed snow renderer",e);
+            }
+            samples.add(row);
+        }
+        observation.put("samples", samples);
+        return observation;
+    }
     private void finish() {
         if (finished) return;
         finished = true;
@@ -260,10 +308,11 @@ public final class PhotonWavingProbeClient {
             capturesJson.append(captures.get(i).json());
         }
         capturesJson.append(']');
-        String json = "{\n" + field("success", failure.isEmpty() && shots == 3 && sceneReady && frozen) +
+        String json = "{\n" + field("success", failure.isEmpty() && shots == 3 && sceneReady && frozen != TICKING_SCENE) +
             field("failure", quote(failure)) + field("created_utc", quote(Instant.now().toString())) +
             field("world", quote(WORLD)) +
-            field("scope", quote("clone-only fixed-camera visual diagnostic; time/weather/server ticks frozen")) +
+            field("scope", quote(TICKING_SCENE ? "clone-only fixed-camera visual diagnostic with live game ticks" : "clone-only fixed-camera visual diagnostic; time/weather/server ticks frozen")) +
+            field("ticks_frozen", frozen) + field("surfaceObservations", new Gson().toJson(surfaceObservations)) +
             field("world", quote(WORLD)) + field("scene_kind", quote(EXISTING_SCENE ? "existing" : "synthetic")) +
             field("world", quote(WORLD)) +
             field("benchmark", BENCHMARK) + field("benchmark_seconds", BENCHMARK_NS / 1_000_000_000L) +

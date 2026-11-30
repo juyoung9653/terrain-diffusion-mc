@@ -243,6 +243,35 @@ class RunnerTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "already reviewed"):
             runner.run(repackaged, self.root / "out-repackaged", codex=self.exe, timeout=30)
 
+    def test_explicit_extension_keeps_prior_scope_and_allows_only_one_additional_slot(self):
+        plan = {"reviewTask": "same-slope", "reviewScope": {
+            "schema": 1, "id": "slope", "roundLimit": 1,
+            "criteria": [{"id": "edge", "siteIds": ["bank"], "description": "Inspect bank", "acceptance": "Visible edge"}],
+            "baseline": {"bundleSha256": "a"*64, "artifactSha256": "b"*64, "sourceFingerprint": "c"*64,
+                         "facts": {"path": "frozen", "sha256": "d"*64}}}}
+        history = runner.HISTORY_ROOT
+        number, slot = runner.budget.claim_round(plan, history, "first")
+        marker = history / "first.json"
+        review = self.root / "prior-review.json"
+        marker.write_text(json.dumps({"reviewTask": "same-slope", "reviewRound": number,
+                                      "semanticEvidenceIdentity": "first", "outputPath": str(review.parent)}))
+        review.write_text(json.dumps({"kind": "independent-biome-review", "reviewTask": "same-slope",
+                        "reviewRound": number, "completion": "complete", "processExit": 0, "interrupted": False,
+                        "semanticEvidenceIdentity": "first", "historyPath": str(marker), "historySha256": digest(marker)}))
+        original = slot.read_bytes()
+        with self.assertRaisesRegex(ValueError, "1 total rounds"):
+            runner.budget.check_budget(plan, history)
+        runner.budget.authorize_one_more(plan, review, "User approved one additional round", history)
+        with self.assertRaises(FileExistsError):
+            runner.budget.authorize_one_more(plan, review, "Repeat", history)
+        self.assertEqual(2, runner.budget.claim_round(plan, history, "different-candidate")[0])
+        self.assertEqual(original, slot.read_bytes())
+        with self.assertRaisesRegex(ValueError, "2 total rounds"):
+            runner.budget.check_budget(plan, history)
+        review.write_text("{}")
+        with self.assertRaisesRegex(ValueError, "Invalid authorization"):
+            runner.budget.limit(plan, history)
+
     def test_fourth_changed_candidate_blocked_before_codex_even_after_failed_reviews(self):
         with patch.object(runner.subprocess, "run", side_effect=subprocess.TimeoutExpired("codex", 1)) as calls:
             for number in range(1, 5):

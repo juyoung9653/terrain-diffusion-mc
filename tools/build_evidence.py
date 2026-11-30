@@ -162,12 +162,15 @@ def check_biome_review(root: Path, path: Path | None, *, releasing: bool,
                        artifact: str | None = None, baseline_review: Path | None = None,
                        baseline_jar: Path | None = None, candidate_jar: Path | None = None) -> dict | None:
     from biome_review.contract import required, validate_review
+    from biome_review.presets import registered
     if path is not None and (baseline_review is not None or baseline_jar is not None):
         raise ValueError("supply --biome-review or both baseline review/JAR arguments, not both")
     if (baseline_review is None) != (baseline_jar is None):
         raise ValueError("biome review exemption requires both --biome-review-baseline and --biome-review-baseline-jar")
     if path is not None:
         return validate_review(path, root, artifact)
+    if releasing and registered(root, artifact):
+        raise ValueError("release requires --biome-review for the complete registered preset review set")
     if releasing and required(root):
         if baseline_review is None:
             raise ValueError("release requires --biome-review from an independent realism review")
@@ -232,6 +235,9 @@ def verify_release(mod: Path, root: Path = ROOT) -> dict:
     require_streams_coverage(row["validations"], root=root)
     independent = row.get("biomeReview")
     if isinstance(independent, dict) and "exemption" in independent:
+        from biome_review.presets import registered
+        if registered(root, sha256(mod)):
+            raise ValueError("installation requires the complete registered preset review set")
         exemption = independent["exemption"]
         review_path, jar_path = Path(exemption.get("reviewPath", "")), Path(exemption.get("jarPath", ""))
         if not review_path.is_file() or sha256(review_path) != exemption.get("reviewSha256"):

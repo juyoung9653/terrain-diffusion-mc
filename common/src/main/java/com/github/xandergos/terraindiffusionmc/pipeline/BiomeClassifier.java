@@ -107,6 +107,14 @@ public final class BiomeClassifier {
     private static short[] classifyInternal(float[] elev, float[] climate, int i0, int j0,
                                              float[] elevPadded, int H, int W, float pixelSizeM,
                                              short[] terralithOut, TerralithContext terralithContext) {
+        float[] slopes = climate == null || climate.length < 4 * H * W ? null
+                : computeSlopeRatio(elevPadded, H, W, pixelSizeM);
+        return classifyWithSlopes(elev, climate, i0, j0, slopes, H, W, pixelSizeM, terralithOut, terralithContext);
+    }
+
+    static short[] classifyWithSlopes(float[] elev, float[] climate, int i0, int j0,
+                                      float[] slopeRatio, int H, int W, float pixelSizeM,
+                                      short[] terralithOut, TerralithContext terralithContext) {
         short[] out = new short[H * W];
         for (int i = 0; i < H * W; i++) out[i] = PLAINS;
 
@@ -143,9 +151,6 @@ public final class BiomeClassifier {
                 snowNoise[idx] = 3.0f * snc + 2.0f * snf;
             }
         }
-
-        // Compute slope from padded elevation using Sobel (divide by pixelSizeM for ratio)
-        float[] slopeRatio = computeSlopeRatio(elevPadded, H, W, pixelSizeM);
 
         // Process per-pixel
         for (int r = 0; r < H; r++) {
@@ -303,7 +308,7 @@ public final class BiomeClassifier {
         return out;
     }
 
-    private static float[] computeSlopeRatio(float[] elevPadded, int H, int W, float pixelSizeM) {
+    static float[] computeSlopeRatio(float[] elevPadded, int H, int W, float pixelSizeM) {
         // Sobel kernels / 8 applied to (H+2, W+2) padded array → (H, W) output
         float[] slope = new float[H * W];
         int PW = W + 2;

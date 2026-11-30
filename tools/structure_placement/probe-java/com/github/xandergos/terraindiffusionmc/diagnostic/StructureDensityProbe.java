@@ -253,6 +253,11 @@ public final class StructureDensityProbe {
             report.put("attempted",attempted);report.put("accepted",accepted);report.put("starts",rows);
             phaseSeconds.put("chunkCensus",DensityProbeTelemetry.seconds(System.nanoTime()-phaseBegan));
             report.put("totalStarts",actual.size());report.put("diagnostics",StructurePlacementRuntime.diagnostics());
+            if (Boolean.getBoolean("td.villages.auditWork")) {
+                report.put("censusBothVillageGroups", Boolean.getBoolean("td.villages.censusBothGroups"));
+                report.put("villageWorkAtCensus", StructurePlacementRuntime.villageWork(state));
+                report.put("orderedCandidateOwners", ordered.stream().map(p -> List.of(p.x, p.z)).toList());
+            }
             if (Boolean.getBoolean("td.density.choiceTrace")
                     || Files.exists(server.getServerDirectory().resolve("trace-village-choices.txt"))) {
                 report.put("unifiedVillageChoiceCache",villageChoiceCache(registry));
@@ -328,8 +333,15 @@ public final class StructureDensityProbe {
             phaseBegan=System.nanoTime();
             int policyRoundTrips=0;
             var serialization=net.minecraft.world.level.levelgen.structure.pieces.StructurePieceSerializationContext.fromLevel(level);
+            Map<String,String> nativeStartBytes = new TreeMap<>();
             for(var start:actual) {
                 var tag=start.createTag(serialization,start.getChunkPos());
+                if (Boolean.getBoolean("td.villages.auditWork")) {
+                    var bytes = new java.io.ByteArrayOutputStream();
+                    net.minecraft.nbt.NbtIo.write(tag, new java.io.DataOutputStream(bytes));
+                    nativeStartBytes.put(registry.getKey(start.getStructure()) + "@" + start.getChunkPos().x + "," + start.getChunkPos().z,
+                            java.util.Base64.getEncoder().encodeToString(bytes.toByteArray()));
+                }
                 int stored=((com.github.xandergos.terraindiffusionmc.world.structure.PolicyStructureStart)(Object)start).terrainDiffusion$policyVersion();
                 if(stored!=StructurePlacementRuntime.CURRENT_TERRAIN_POLICY) throw new AssertionError("Expected new/reloaded policy "+StructurePlacementRuntime.CURRENT_TERRAIN_POLICY+", got "+stored);
                 for(int version=1;version<=StructurePlacementRuntime.CURRENT_TERRAIN_POLICY;version++) {
@@ -353,6 +365,7 @@ public final class StructureDensityProbe {
             if (Files.exists(server.getServerDirectory().resolve("verify-structure-sites.txt")))
                 report.put("chapelTerrain", ChapelTerrainChecks.run(level));
             phaseSeconds.put("serialization",DensityProbeTelemetry.seconds(System.nanoTime()-phaseBegan));
+            if (Boolean.getBoolean("td.villages.auditWork")) report.put("nativeStartNbtBase64", nativeStartBytes);
             if(repeatNative) {
                 nativeRepeats.add(nativeSnapshot(server));
                 nativeRepeats.add(nativeSnapshot(server));

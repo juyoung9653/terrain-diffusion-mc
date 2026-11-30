@@ -18,11 +18,11 @@ final class EcologyDataCache {
 
     EcologyDataCache(int maxHot) { this.maxHot = Math.max(0, maxHot); }
 
-    void retain(EcologyData data) {
+    void retainPrepared(EcologyData data) {
         synchronized (this) {
+            if (data.packed() == null) throw new IllegalStateException("Ecology tile was not prepared for retention");
             EcologyData.Snapshot snapshot = data.currentSnapshot();
             if (snapshot == null) snapshot = data.inflate();
-            if (data.packed() == null) data.pack(snapshot, pack(snapshot, data.values()));
             data.install(this, snapshot);
             known.add(data); hot.put(data, snapshot); trim();
         }

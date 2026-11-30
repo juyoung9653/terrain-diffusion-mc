@@ -20,17 +20,20 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools/optimization_bench'))
 sys.path.insert(0, str(ROOT / 'tools'))
 from probe_suite import exclusive_lock, atomic_json
+from runtime_inputs import finished_client, require_live_inputs
 import launch
 from build_evidence import source_fingerprint
 from biome_review.contract import changed_biome_resource_ids, capture_tool_fingerprint
 from biome_review.contract import fixed_camera_poses, matches_site_views
 from biome_review.budget import check_budget, scope as review_scope
+from biome_review.presets import verify_plan as verify_preset_plan
 import psutil
 
 WORK = ROOT / 'build/chunk-profile'
 FLAGS = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 FP16_DECODER_SHA256 = 'af32fdd6955f15611c5fe4696f5a6c96dd008657b361f391db1c948739d125ee'
 FP16_DECODER_BYTES = 56077790
+PACK_AND_RENDER_INPUTS = ('globalresources', 'datapacks', 'moonlight-global-datapacks', 'purescale_natives')
 
 
 def save(path, obj):
@@ -226,6 +229,7 @@ def prepare(args):
         check_budget(plan)
         _validate_native_biome_plan(plan)
     source = launch.DEFAULT_INSTANCE
+    require_live_inputs(source)
     if args.decoder_fp16 and args.decoder_precision:
         raise RuntimeError('--decoder-fp16 cannot be combined with --decoder-precision')
     if getattr(args, 'copy_streams_cache', False) and args.without_streams:
@@ -283,7 +287,7 @@ def prepare(args):
         relative = destination.relative_to(target).as_posix()
         files[relative] = {'sha256': candidate['sha256'], 'bytes': candidate['bytes']}
         selected_td = {'kind': 'replacement', 'source_filename': td_sources[0].name, **candidate}
-    for folder in ('config', 'defaultconfigs', 'terrain-diffusion-models'):
+    for folder in ('config', 'defaultconfigs', 'terrain-diffusion-models', *PACK_AND_RENDER_INPUTS):
         if (source / folder).exists():
             copy_started = time.monotonic()
             copy_checked(source / folder, target / folder, files)
@@ -694,7 +698,7 @@ def _freeze_restart_inputs(target):
     snapshot = {
         'version': 1,
         'mutable': {name: _tree_hashes(target / name)
-                    for name in ('config', 'terrain-diffusion-models', 'saves/chunk-profile')},
+                    for name in ('config', 'terrain-diffusion-models', 'saves/chunk-profile', *PACK_AND_RENDER_INPUTS)},
         'mods': _tree_hashes(target / 'mods'),
     }
     save(target / 'restart-input-manifest.json', snapshot)
@@ -815,9 +819,10 @@ def _biome_review_plan(args, manifest, target, restart):
         raise RuntimeError('Biome review plan seed/scale differs from the prepared fixture')
     if not isinstance(plan.get('requiredBiomes'), list) or not plan['requiredBiomes']:
         raise RuntimeError('Biome review plan requires nonempty requiredBiomes')
-    omitted = changed_biome_resource_ids(ROOT) - set(plan['requiredBiomes'])
-    if omitted:
-        raise RuntimeError(f'Biome review plan omits changed biome resources: {sorted(omitted)}')
+    try:
+        verify_preset_plan(plan, manifest, target, ROOT, changed_biome_resource_ids(ROOT), stage=True)
+    except (ValueError, OSError) as failure:
+        raise RuntimeError(str(failure)) from failure
     if not isinstance(plan.get('windows'), list) or not plan['windows']:
         raise RuntimeError('Biome review plan requires windows')
     for field in ('regressionSites', 'explicitSites'):
@@ -996,9 +1001,19 @@ def _biome_visual_review_captured(receipt, target, plan):
 
 def run(args, restart=False):
     target = WORK / launch.safe_name(args.name)
+    result = 'restart-launch-result.json' if restart else 'launch-result.json'
+    with finished_client(ROOT, target, result, keep=getattr(args, 'keep_inputs', False),
+                         locked=True, restart=restart):
+        _run_client(args, target, restart)
+
+
+def _run_client(args, target, restart):
     manifest = json.loads((target / 'input-manifest.json').read_text(encoding='utf-8'))
     if not manifest['complete'] or (not restart and (target / 'process.json').exists()):
         raise RuntimeError('Run requires a prepared, unrun fixture')
+    trace_only = getattr(args, 'generation_trace_only', False)
+    if trace_only and any((target / 'saves/chunk-profile' / kind).exists() for kind in ('region', 'entities', 'poi')):
+        raise RuntimeError('Generation-stage evidence requires a fixture with no saved chunks before launch')
     wetland_sites, wetland_baseline = _wetland_inputs(args, manifest, restart)
     biome_review = _biome_review_plan(args, manifest, target, restart)
     if args.streams_settle_seconds and not args.request_telemetry:
@@ -1154,12 +1169,19 @@ def run(args, restart=False):
             runtime.property.append('td.wetland.shapeTracePositions='
                                     + ';'.join(f"{s['x']},{s['z']}" for s in generation_trace_sites))
     standalone_trace_sites = _generation_trace_sites(getattr(args, 'generation_trace_sites', None))
+    if trace_only:
+        runtime.property.append('chunkprofile.generationTraceOnly=true')
     if standalone_trace_sites and biome_review is not None and biome_review['data'].get('generationTraceSites'):
         raise RuntimeError('--generation-trace-sites conflicts with biome review generationTraceSites')
     if standalone_trace_sites:
         positions = ';'.join(f'{x},{z}' for x, z in standalone_trace_sites)
         runtime.property.extend(('td.generation.tracePositions=' + positions,
                                  'td.wetland.shapeTracePositions=' + positions))
+    trace_min_y = getattr(args, 'generation_trace_min_y', None)
+    if trace_min_y is not None:
+        if not standalone_trace_sites and not (biome_review and biome_review['data'].get('generationTraceSites')):
+            raise RuntimeError('--generation-trace-min-y requires generation trace sites')
+        runtime.property.append(f'td.generation.traceMinY={trace_min_y}')
     if wetland_sites is not None and not restart:
         runtime.property.append(f'chunkprofile.wetlandSites={wetland_sites}')
     if restart:
@@ -1208,7 +1230,8 @@ def run(args, restart=False):
         'restart': restart,
         'streams_ablation': streams_ablation,
         'copied_streams_cache': manifest.get('streams_cache', {'enabled': False}),
-        'generation_trace_sites': standalone_trace_sites,
+        'generation_trace_sites': standalone_trace_sites, 'generation_trace_only': trace_only,
+        'generation_trace_min_y': trace_min_y,
         'heap_min_mib':runtime.heap_min_mib, 'heap_max_mib':runtime.heap_max_mib})
     print(f'Launched isolated chunk profile PID {process.pid}', flush=True)
     gpu = None
@@ -1306,6 +1329,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('action',choices=['prepare','run','restart'])
     p.add_argument('name')
+    p.add_argument('--keep-inputs', action='store_true', help='keep the completed fixture runtime files for an active comparison')
     p.add_argument('--world')
     p.add_argument('--no-shaders', action='store_true', help='disable only Iris shaders in the prepared private clone')
     p.add_argument('--td-jar', help='built Terrain Diffusion NeoForge JAR to use only in this new clone')
@@ -1332,8 +1356,11 @@ def main():
                    help='prepare a clone-only StreamsReflowing removal ablation; source instance is unchanged')
     p.add_argument('--copy-streams-cache', action='store_true',
                    help='copy and hash-verify source world Streams cache into this fresh clone; incompatible with --without-streams')
+    p.add_argument('--generation-trace-min-y', type=int, help='bottom Y of the 21-block generation trace window (default 54)')
     p.add_argument('--generation-trace-sites',
                    help='fixture-only normal-generation trace: 1..8 x,z pairs separated by semicolons')
+    p.add_argument('--generation-trace-only', action='store_true',
+                   help='measure noise and surface stages at every trace site in a fresh world, without benchmarking phase timings')
     p.add_argument('--streams-ground-marine', choices=('true', 'false'),
                    help='clone-launch-only td.streams.groundMarine setting')
     p.add_argument('--streams-batch-sampling', choices=('true', 'false'),
@@ -1351,8 +1378,14 @@ def main():
     p.add_argument('--settle',type=int,choices=range(0,301),default=45)
     p.add_argument('--timeout',type=int,default=1500)
     args=p.parse_args()
+    if args.action == 'prepare' and args.keep_inputs:
+        p.error('--keep-inputs belongs to run or restart')
+    if args.generation_trace_only and (args.action != 'run' or not args.generation_trace_sites):
+        p.error('--generation-trace-only requires run with --generation-trace-sites')
     if args.action != 'run' and args.generation_trace_sites is not None:
         p.error('--generation-trace-sites is only valid with run')
+    if args.generation_trace_min_y is not None and (args.action != 'run' or not -2032 <= args.generation_trace_min_y <= 2011):
+        p.error('--generation-trace-min-y requires run and a 21-block window within -2032..2031')
     if args.action != 'prepare' and args.copy_streams_cache:
         p.error('--copy-streams-cache is only valid with prepare')
     if not 0 <= args.streams_settle_seconds <= 900:

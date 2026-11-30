@@ -48,8 +48,8 @@ public final class WorldPreviewScheduler {
     public static boolean queueRange(Object manager, BlockPos first, BlockPos second) {
         try {
             Adapter adapter = Adapter.forManager(manager);
-            if (!(adapter.biomeSource(manager) instanceof TerrainDiffusionBiomeSource)) return false;
-            stateFor(manager, adapter).queue(first, second);
+            if (!(adapter.biomeSource(manager) instanceof TerrainDiffusionBiomeSource source)) return false;
+            stateFor(manager, adapter).queue(first, second, source.naturalTerrainProfile());
             return true;
         } catch (Throwable failure) {
             LOG.error("World Preview 1.3.1 bridge disabled for this request; using its normal queue", failure);
@@ -116,7 +116,7 @@ public final class WorldPreviewScheduler {
             this.worker = Executors.newSingleThreadExecutor(factory);
         }
 
-        private void queue(BlockPos first, BlockPos second) throws ReflectiveOperationException {
+        private void queue(BlockPos first, BlockPos second, int naturalTerrainProfile) throws ReflectiveOperationException {
             long seed = adapter.seed(manager);
             int scale = adapter.hasActualServer(manager) ? WorldScaleManager.getCurrentScale()
                     : WorldScaleSelectionState.getPendingScaleOrDefault();
@@ -133,9 +133,10 @@ public final class WorldPreviewScheduler {
                 long requestToken = token;
                 pending.clear();
                 cancelActiveLocked();
-                if (session == null || sessionSeed != seed || sessionScale != scale) {
+                if (session == null || sessionSeed != seed || sessionScale != scale
+                        || session.naturalTerrainProfile() != naturalTerrainProfile) {
                     closeSessionLocked();
-                    session = LocalTerrainProvider.createPreviewSession(seed, scale);
+                    session = LocalTerrainProvider.createPreviewSession(seed, scale, naturalTerrainProfile);
                     sessionSeed = seed;
                     sessionScale = scale;
                 }

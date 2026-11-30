@@ -167,6 +167,14 @@ public final class EcologyClassifier {
                                    float regionalTemperature, float regionalRainfall, float regionalElevation,
                                    float waterDistance, float openWater, float relief, float valleyPotential,
                                    float marineTerrainPotential) {
+        return select(x, z, elevation, slope, regionalTemperature, regionalRainfall, regionalElevation,
+                waterDistance, openWater, relief, valleyPotential, marineTerrainPotential, relief);
+    }
+
+    static Selection select(int x, int z, float elevation, float slope,
+                            float regionalTemperature, float regionalRainfall, float regionalElevation,
+                            float waterDistance, float openWater, float relief, float valleyPotential,
+                            float marineTerrainPotential, float alpineRelief) {
         // The model temperature already reflects its coarse altitude. Correct only the local difference.
         float temperature = localTemperature(elevation, regionalTemperature, regionalElevation);
         float regionalMoisture = clamp(regionalRainfall / (500f + 20f * Math.max(0, regionalTemperature)), 0, 2);
@@ -194,7 +202,7 @@ public final class EcologyClassifier {
         if (shore != 0 && marine < .15f) return terrain(shore, temperature, moisture, slope);
         if (shore != 0) wetness *= smooth(.15f, .45f, marine);
         float cold = coldState(temperature);
-        float alpine = alpineExposure(temperature, slope, relief);
+        float alpine = alpineExposure(temperature, slope, alpineRelief);
 
         float regionalCover = smooth(.38f, 1.22f, regionalMoisture);
         float localCover = smooth(.38f, 1.22f, moisture);

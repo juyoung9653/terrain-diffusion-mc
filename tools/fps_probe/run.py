@@ -18,6 +18,8 @@ import time
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tools'))
+from runtime_inputs import copy_fps_template, finish_template, finished_client, require_live_inputs
 sys.path.insert(0, str(ROOT / 'tools/optimization_bench'))
 import launch
 
@@ -34,7 +36,8 @@ def digest(path):
     return launch.sha256(path)
 
 
-def snapshot(source, world):
+def snapshot(source, world, keep_inputs=False):
+    require_live_inputs(source)
     if TEMPLATE.exists():
         raise RuntimeError('Immutable template already exists')
     import psutil
@@ -76,6 +79,7 @@ def snapshot(source, world):
     save(TEMPLATE / 'manifest.json', {'source': str(source), 'world': world,
                                      'files_sha256': entries, 'complete': True,
                                      'already_missing_selected_packs': missing_packs})
+    finish_template(ROOT, TEMPLATE, keep=keep_inputs)
     print('Snapshot complete', flush=True)
 
 
@@ -133,11 +137,16 @@ def record_driver(target, phase):
 
 
 def trial(args):
+    target = WORK / 'runs' / launch.safe_name(args.name)
+    with finished_client(ROOT, target, 'launch-result.json', keep=getattr(args, 'keep_inputs', False)):
+        _trial(args, target)
+
+
+def _trial(args, target):
     import psutil
     if any((p.info['name'] or '').lower() in ('java.exe', 'javaw.exe')
            for p in psutil.process_iter(['name'])):
         raise RuntimeError('A Java process is active; inspect it before starting another trial')
-    target = WORK / 'runs' / launch.safe_name(args.name)
     if target.exists():
         raise RuntimeError('Trial already exists; use a fresh name')
     manifest = json.loads((TEMPLATE / 'manifest.json').read_text())
@@ -148,7 +157,7 @@ def trial(args):
     if cfg.get('JvmArgs') != '-XX:+UseZGC -XX:+ZGenerational':
         raise RuntimeError('Unrecognized JVM arguments; do not silently replace them')
     jar = build()
-    shutil.copytree(TEMPLATE, target)
+    copy_fps_template(ROOT, TEMPLATE, target)
     backups = target / 'settings-before'
     backups.mkdir()
     if args.no_recap:
@@ -336,8 +345,10 @@ if __name__ == '__main__':
     snap = sub.add_parser('snapshot')
     snap.add_argument('--source', type=Path, default=launch.DEFAULT_INSTANCE)
     snap.add_argument('--world', required=True)
+    snap.add_argument('--keep-inputs', action='store_true', help='keep the template runtime files expanded')
     run = sub.add_parser('run')
     run.add_argument('name')
+    run.add_argument('--keep-inputs', action='store_true', help='keep this completed runtime copy')
     run.add_argument('--vsync', action=argparse.BooleanOptionalAction, default=True)
     run.add_argument('--cap', type=int, choices=(60, 70, 260), default=70)
     run.add_argument('--gecko', choices=('ENABLED', 'DISABLED'), default='DISABLED')
@@ -355,6 +366,6 @@ if __name__ == '__main__':
     run.add_argument('--jfr-root', default='C:/Users/Public/td-fps-profile')
     args = parser.parse_args()
     if args.command == 'snapshot':
-        snapshot(args.source, args.world)
+        snapshot(args.source, args.world, args.keep_inputs)
     else:
         trial(args)

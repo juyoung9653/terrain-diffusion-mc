@@ -1,6 +1,7 @@
 package com.github.xandergos.terraindiffusionmc.mixin;
 
 import com.github.xandergos.terraindiffusionmc.world.geology.UndergroundGeneration;
+import com.github.xandergos.terraindiffusionmc.world.geology.RegionalLandformGeneration;
 import net.minecraft.server.level.WorldGenRegion;
 import net.minecraft.world.level.StructureManager;
 import net.minecraft.world.level.chunk.ChunkAccess;
@@ -17,6 +18,8 @@ public abstract class UndergroundGenerationMixin {
             at = @At("TAIL"))
     private void terrainDiffusion$geology(WorldGenRegion region, StructureManager structures,
                                           RandomState random, ChunkAccess chunk, CallbackInfo ci) {
-        UndergroundGeneration.apply(region, structures, (NoiseBasedChunkGenerator) (Object) this, chunk);
+        var generator = (NoiseBasedChunkGenerator) (Object) this;
+        UndergroundGeneration.apply(region, structures, generator, chunk);
+        RegionalLandformGeneration.surface(region, structures, generator, random, chunk);
     }
 }

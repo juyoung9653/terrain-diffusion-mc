@@ -11,6 +11,8 @@ public final class FeatureEcologyMathTest {
         checkWetlandContinuity();
         checkCoastalSedimentField();
         checkPlannedWetlandMargins();
+        checkFreshwaterWetlandShoreProfile();
+        checkColdMargins(seed);
         checkNativeWetlandGroundcover();
         for (int x = -192; x <= 192; x++) {
             float value = FeatureEcologyMath.broadPatch(seed, x, x * 3, 48);
@@ -41,6 +43,55 @@ public final class FeatureEcologyMathTest {
         FeatureEcologyMath.SpeciesWeights jungleAbove = FeatureEcologyMath.speciesWeights(20.1F, 1.4F);
         require(Math.abs(jungleBelow.jungle() - jungleAbove.jungle()) < 0.04F, "jungle eligibility must taper smoothly");
         System.out.println("FeatureEcologyMathTest: PASS");
+    }
+
+    private static void checkColdMargins(long seed) {
+        require(FeatureEcologyMath.alpineTreeEstablishment(3200, -4.1F, .013F) == 0,
+                "a sparse exposed high shelf cannot establish a full-sized spruce");
+        require(FeatureEcologyMath.alpineTreeEstablishment(3200, -4.1F, .41F) == 1
+                        && FeatureEcologyMath.alpineTreeEstablishment(1200, -5, .013F) == 1
+                        && FeatureEcologyMath.alpineTreeEstablishment(3200, 3, .013F) == 1,
+                "dense upland woodland, cold lowland and warm mountain stands retain their placement chance");
+        float open = FeatureEcologyMath.alpineTreeEstablishment(3200, -4.1F, .06F);
+        float sheltered = FeatureEcologyMath.alpineTreeEstablishment(3200, -4.1F, .12F);
+        require(open > 0 && open < sheltered && sheltered < 1, "establishment must taper through the ecotone");
+        boolean gap = false, deep = false, intermediate = false, ledgeOnly = false, shifted = false;
+        for (int x = -64; x <= 64; x++) for (int z = -64; z <= 64; z++) {
+            int reach = FeatureEcologyMath.dryGroveSnowReach(seed, x, z);
+            int ledge = FeatureEcologyMath.dryGroveLedgeReach(seed, x, 168, z);
+            require(reach >= 0 && reach <= 7, "snow drift must stay at the dry margin");
+            require(ledge >= 0 && ledge <= 7, "ledge tongues must stay at the dry margin");
+            gap |= reach == 0 && ledge == 0;
+            ledgeOnly |= reach == 0 && ledge >= 4;
+            shifted |= ledge != FeatureEcologyMath.dryGroveLedgeReach(seed, x, 169, z);
+            deep |= reach == 7;
+            intermediate |= reach > 0 && reach < 7;
+        }
+        require(gap && deep && intermediate, "the same landscape must retain dry pockets and variable snow margins");
+        require(ledgeOnly && shifted, "local tongues must cross the horizontal margin and shift on successive shelves");
+    }
+
+    private static void checkFreshwaterWetlandShoreProfile() {
+        require(FeatureEcologyMath.freshwaterWetlandShoreTop(69, 68, 1, 0, .1F, 1F) == 67,
+                "even the steep end of the profile starts flush with the visible water");
+        require(FeatureEcologyMath.freshwaterWetlandShoreTop(69, 68, 1, 0, .1F, .2F) == 67,
+                "a low shoulder may sit flush with the water without excavating below it");
+        require(FeatureEcologyMath.freshwaterWetlandShoreTop(72, 68, 2, 0, .1F, .5F) == 67,
+                "the shallow side can carry a second exposed bench cell");
+        require(FeatureEcologyMath.freshwaterWetlandShoreTop(72, 68, 3, 0, .1F, .2F) == 68,
+                "outer shoulder must allow the low variation branch");
+        require(FeatureEcologyMath.freshwaterWetlandShoreTop(72, 68, 3, 0, .1F, .8F) == 69,
+                "outer shoulder must allow the high variation branch");
+        require(FeatureEcologyMath.freshwaterWetlandShoreTop(67, 68, 1, 0, .1F, .5F) == 67,
+                "already low bank must be retained");
+        require(FeatureEcologyMath.freshwaterWetlandShoreTop(73, 68, 1, 0, .1F, .5F) == 73,
+                "five-block bank must remain outside the narrow shore rule");
+        require(FeatureEcologyMath.freshwaterWetlandShoreTop(70, 68, 0, 0, .1F, .5F) == 70,
+                "noncontact pool must not gain a shore shelf");
+        require(FeatureEcologyMath.freshwaterWetlandShoreTop(70, 68, 1, .4F, .1F, .5F) == 70,
+                "marine plan must retain the coastal profile");
+        require(FeatureEcologyMath.freshwaterWetlandShoreTop(70, 68, 1, 0, .36F, .5F) == 70,
+                "steep bank must remain untouched");
     }
 
     private static void checkConnectedSoils() {

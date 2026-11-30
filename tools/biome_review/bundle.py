@@ -11,7 +11,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
-from biome_review.contract import (bundle_tool_fingerprint, capture_tool_fingerprint, digest, file_ref, load,
+from biome_review.contract import (baseline_views, bundle_tool_fingerprint, capture_tool_fingerprint, digest, file_ref, load,
                                    source_fingerprint, validate_bundle)
 
 
@@ -132,7 +132,8 @@ def make_map(columns: list[dict], plan: dict, sites: list[dict], output: Path) -
     return path
 
 
-def build(fixture: Path, output: Path, *, restart: bool = False, scope_facts: Path | None = None) -> Path:
+def build(fixture: Path, output: Path, *, restart: bool = False, scope_facts: Path | None = None,
+          baseline_bundle: Path | None = None, baseline_view_ids: list[str] | None = None) -> Path:
     fixture, output = fixture.resolve(), output.resolve()
     if not fixture.is_relative_to(ROOT) or not output.is_relative_to(ROOT):
         raise ValueError("Use workspace fixture and output paths")
@@ -154,6 +155,10 @@ def build(fixture: Path, output: Path, *, restart: bool = False, scope_facts: Pa
     scoped = budget.scope(plan)
     if scoped and scope_facts is None:
         raise ValueError("Scoped review requires --scope-facts candidate measurements")
+    if bool(baseline_bundle) != bool(baseline_view_ids):
+        raise ValueError("Supply --baseline-bundle together with the original --baseline-view IDs")
+    before_ref = file_ref(baseline_bundle) if baseline_bundle else None
+    before = baseline_views(before_ref, baseline_view_ids, plan, ROOT) if before_ref else []
     if scope_facts is not None:
         scope_facts = scope_facts.resolve()
         if not scope_facts.is_relative_to(ROOT) or not scope_facts.is_file():
@@ -207,6 +212,9 @@ def build(fixture: Path, output: Path, *, restart: bool = False, scope_facts: Pa
                                                  diff_path, untracked_path]]}
     if scope_facts is not None:
         bundle["scopeFacts"] = file_ref(scope_facts)
+    if before:
+        bundle["baselineBundle"] = before_ref
+        bundle["overviewImages"].extend(before)
     path = output / "bundle.json"
     save(path, bundle)
     validate_bundle(path, ROOT)
@@ -219,5 +227,8 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--restart", action="store_true")
     parser.add_argument("--scope-facts", type=Path)
+    parser.add_argument("--baseline-bundle", type=Path, help="original native bundle bound to a scoped review")
+    parser.add_argument("--baseline-view", action="append", help="original site:view ID to attach for comparison")
     args = parser.parse_args()
-    print(build(args.fixture, args.output, restart=args.restart, scope_facts=args.scope_facts))
+    print(build(args.fixture, args.output, restart=args.restart, scope_facts=args.scope_facts,
+                baseline_bundle=args.baseline_bundle, baseline_view_ids=args.baseline_view))

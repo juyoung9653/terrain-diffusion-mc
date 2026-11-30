@@ -307,6 +307,23 @@ class PreflightTest(unittest.TestCase):
         self.assertIn("-PtdProbe.settleWater=true", command)
         self.assertNotIn("-PtdProbe.naturalPlanOnly=true", command)
 
+    def test_structure_spacing_site_runs_after_fixed_chunk_settlement(self):
+        base = ["test", "--gradle-user-home", str(self.root), "--chunks=0,0"]
+        site = "--structure-spacing-site=minecraft:igloo@-42,7"
+        with (mock.patch.object(cli, "ROOT", self.root),
+              mock.patch.object(cli, "run_suite", return_value=0) as launch,
+              mock.patch.object(cli, "gradle_command",
+                                side_effect=lambda root, command, daemon, **kwargs: command)):
+            with self.assertRaises(SystemExit):
+                cli.main(base + [site])
+            with self.assertRaises(SystemExit):
+                cli.main(base + ["--settle-water", "--structure-spacing-site=minecraft:igloo@bad"])
+            launch.assert_not_called()
+            self.assertEqual(cli.main(base + ["--settle-water", site]), 0)
+        command = launch.call_args.args[2][0].command
+        self.assertIn("-PtdProbe.structureSpacingSite=minecraft:igloo@-42,7", command)
+        self.assertIn("-PtdProbe.settleWater=true", command)
+
     def test_manifest_traversal_rejected(self):
         self.manifest["mods"] = [{"file": "../../secret", "sha256": "f" * 64}]
         self.write_manifest()

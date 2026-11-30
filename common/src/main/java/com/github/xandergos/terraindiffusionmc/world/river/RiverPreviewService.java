@@ -55,6 +55,27 @@ public final class RiverPreviewService {
 
     public static void clear() { PLANS.clear(); }
 
+    public static void prepare(ServerLevel level) {
+        if (WorldRiverPreviewState.settings(level).enabled()) preview(level);
+    }
+
+    /** Reads completed finite geometry. Coordinates outside its frozen DEM never query terrain. */
+    public static int preparedBedY(ServerLevel level, int x, int z) {
+        FutureTask<Preview> task = PLANS.get(level);
+        if (task == null || !task.isDone()) return Integer.MIN_VALUE;
+        Preview plan = task.resultNow();
+        var settings = plan.settings;
+        if (x < settings.originX() || (long) x > (long) settings.originX() + settings.size()
+                || z < settings.originZ() || (long) z > (long) settings.originZ() + settings.size())
+            return Integer.MIN_VALUE;
+        var column = plan.geometry.column(x, z);
+        return column.active() && column.waterY() > column.groundY() ? column.groundY() : Integer.MIN_VALUE;
+    }
+
+    public static boolean protectsBed(int bedY, int y) {
+        return bedY != Integer.MIN_VALUE && y <= bedY && y > bedY - 6;
+    }
+
     private static Preview preview(ServerLevel level) {
         RiverPreviewSettings settings = WorldRiverPreviewState.settings(level);
         if (!settings.enabled()) throw new IllegalStateException("River preview is disabled for this world");

@@ -87,6 +87,22 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
                 NaturalEcology.SurfaceSample surfaceSample = NaturalEcology.surfaceSample(generator, x, z);
                 if (surfaceSample == null) continue;
                 EcologyClassifier.Sample sample = surfaceSample.climate();
+                int localWaterLevel = plannedWater == null ? 0 : plannedWater.levelAt(x, z);
+                FreshwaterWetlandShoulder shoulder = !waterCover && localWaterLevel == 0
+                        && plannedWater != null && sample.marineInfluence() < .35F && sample.slope() <= .35F
+                        && isNaturalWetlandSedimentSoil(level.getBlockState(top))
+                        ? freshwaterWetlandShoulder(plannedWater, x, z) : FreshwaterWetlandShoulder.NONE;
+                int shoreTop = FeatureEcologyMath.freshwaterWetlandShoreTop(topY, shoulder.level(),
+                        shoulder.distance(), sample.marineInfluence(), sample.slope(),
+                        FeatureEcologyMath.broadPatch(level.getSeed(), x, z, 5));
+                if (shoreTop < topY && lowerFreshwaterWetlandShore(level, x, z, shoreTop, topY,
+                        level.getBlockState(top), protectedStructurePieces)) {
+                    changed = true;
+                    topY = shoreTop;
+                    surfaceY = level.getHeight(Heightmap.Types.WORLD_SURFACE_WG, x, z) - 1;
+                    top = new BlockPos(x, topY, z);
+                    waterCover = surfaceWaterCover(level, top, surfaceY);
+                }
                 boolean dryShore = surfaceSample.terrainBiomeId() == ShoreClassifier.BEACH
                         && FeatureEcologyMath.dryMineralShore(sample.temperature(), sample.moisture());
                 boolean dryGravelShore = com.github.xandergos.terraindiffusionmc.world.river.WorldNaturalRiverState.version(level.getLevel()) >= 10
@@ -94,7 +110,6 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
                         && FeatureEcologyMath.dryMineralShore(sample.temperature(), sample.moisture());
                 ResourceLocation currentBiome = biomeId(level, top);
                 boolean wetlandBiome = isWetlandBiomeId(currentBiome);
-                int localWaterLevel = plannedWater == null ? 0 : plannedWater.levelAt(x, z);
                 boolean modeledWetlandWater = localWaterLevel > 0
                         && modeledWetlandWater(level, top, localWaterLevel);
                 // Quart biome assignment and boundary dithering can select a beach
@@ -284,6 +299,59 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
         return id != null && id.getNamespace().equals(TerrainDiffusionLifecycle.MOD_ID)
                 && (id.getPath().equals("ecology/freshwater_swamp")
                 || id.getPath().equals("ecology/mangrove_swamp"));
+    }
+
+    /**
+     * Finds the closest planned freshwater cells in a bounded dry-side band.
+     * The plan and climate samples are canonical provider data, not live blocks,
+     * so the result is invariant to feature and neighbouring-chunk generation order.
+     */
+    private static FreshwaterWetlandShoulder freshwaterWetlandShoulder(
+            NaturalEcology.PlannedWaterLevels plannedWater, int x, int z) {
+        for (int distance = 1; distance <= 4; distance++) {
+            int level = 0;
+            for (int dx = -distance; dx <= distance; dx++) {
+                int dz = distance - Math.abs(dx);
+                for (int side = 1; side >= (dz == 0 ? 1 : -1); side -= 2) {
+                    int next = plannedWater.levelAt(x + dx, z + side * dz);
+                    if (next == 0) continue;
+                    // Tidal plans use sea level (63). Never cut the divide
+                    // between competing water planes at the same distance.
+                    if (next <= 63 || (level != 0 && level != next)) return FreshwaterWetlandShoulder.NONE;
+                    level = next;
+                }
+            }
+            if (level != 0) return new FreshwaterWetlandShoulder(level, distance);
+        }
+        return FreshwaterWetlandShoulder.NONE;
+    }
+
+    private record FreshwaterWetlandShoulder(int level, int distance) {
+        private static final FreshwaterWetlandShoulder NONE = new FreshwaterWetlandShoulder(0, 0);
+    }
+
+    /** Removes only a short exposed natural-soil wall above the dry rim. */
+    private static boolean lowerFreshwaterWetlandShore(WorldGenLevel level, int x, int z,
+                                                        int shoreTop, int oldTop, BlockState originalCap, List<StructureProtection> protectedPieces) {
+        BlockPos rim = new BlockPos(x, shoreTop, z);
+        if (!isNaturalWetlandSedimentSoil(level.getBlockState(rim)) || !level.getFluidState(rim).isEmpty()
+                || !level.getBlockState(rim.below()).isFaceSturdy(level, rim.below(), net.minecraft.core.Direction.UP)
+                || intersectsStructureEnvelope(protectedPieces, rim)) return false;
+        for (int y = shoreTop + 1; y <= oldTop; y++) {
+            BlockPos pos = new BlockPos(x, y, z);
+            if (!isNaturalWetlandSedimentSoil(level.getBlockState(pos)) || !level.getFluidState(pos).isEmpty()
+                    || intersectsStructureEnvelope(protectedPieces, pos)) return false;
+        }
+        BlockPos cover = new BlockPos(x, oldTop + 1, z);
+        if (!level.getFluidState(cover).isEmpty() || intersectsStructureEnvelope(protectedPieces, cover)) return false;
+        BlockState above = level.getBlockState(cover);
+        if (!above.isAir() && !removeUnsupportedGrass(level, cover)) return false;
+        boolean changed = false;
+        for (int y = oldTop; y > shoreTop; y--)
+            changed |= level.setBlock(new BlockPos(x, y, z), Blocks.AIR.defaultBlockState(), 2);
+        if (changed) level.setBlock(rim, originalCap, 2);
+        removeUnsupportedGrass(level, rim.above());
+        return changed;
     }
 
     /** True for a continuous surface-connected water column over the target bed.

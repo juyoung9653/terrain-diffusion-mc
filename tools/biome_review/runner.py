@@ -753,7 +753,7 @@ def run(bundle_path: Path, output: Path, *, codex: Path | None = None, timeout: 
                   "bundlePath": str(bundle_path.resolve()), "bundleSha256": sha256(bundle_path),
                   "semanticEvidenceIdentity": semantic_identity, "toolFingerprint": tool_fingerprint,
                   "historyPath": str(history), "historySha256": sha256(history),
-                  "reviewTask": task, "reviewRound": review_round, "reviewRoundLimit": budget.limit(plan),
+                  "reviewTask": task, "reviewRound": review_round, "reviewRoundLimit": budget.limit(plan, HISTORY_ROOT),
                   "processExit": 0 if exits and all(exit_code == 0 for exit_code in exits) else 1,
                   "batchProcessExit": exits,
                   "reviewer": {"executable": str(executable), "mode": "fresh-read-only-codex-exec",

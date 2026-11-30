@@ -29,6 +29,12 @@ public final class StreamsBankTop2173Policy {
             Object config = Access.CONFIG.invoke(engine);
             if (!StreamsNaturalRiverAdapter.active(config)
                     || StreamsNaturalRiverAdapter.version(config) != 14) return false;
+            // RiverCarverFeature's cap helper is also used for grass recap
+            // writes. Preserve every candidate cap below TD's exclusive
+            // wetland level, including the modelled water surface and bed;
+            // vegetation at y >= level remains available to Streams.
+            if (StreamsWetlandHandoff2173.preserveWetlandLakeColumn(
+                    level.getLevel().getChunkSource().getGenerator(), x, y, z)) return true;
             Object plan = Access.PLAN.invoke(engine, x, z);
             boolean inCorridor = (Boolean) Access.IN_CORRIDOR.invoke(plan);
             boolean inChannel = (Boolean) Access.IN_CHANNEL.invoke(plan);
@@ -46,7 +52,7 @@ public final class StreamsBankTop2173Policy {
     }
 
     private static boolean soilCap(BlockState state) {
-        return state.is(BlockTags.DIRT) || state.is(Blocks.SAND) || state.is(Blocks.RED_SAND)
+        return state.is(BlockTags.DIRT) || state.is(Blocks.GRASS_BLOCK) || state.is(Blocks.SAND) || state.is(Blocks.RED_SAND)
                 || state.is(Blocks.GRAVEL) || state.is(Blocks.MUD);
     }
 

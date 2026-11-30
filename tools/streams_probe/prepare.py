@@ -38,19 +38,21 @@ def write_fresh_scale_marker(path: Path, scale: int) -> None:
 
 def write_world_preset(pack: Path, *, scale: int, fixed_biome: str | None) -> Path:
     """Override only the fresh fixture's TD preset, never the source instance."""
-    target = pack / "data/terrain-diffusion-mc/worldgen/world_preset/terrain_diffusion.json"
-    target.parent.mkdir(parents=True)
-    preset = json.loads((ROOT / "common/src/main/resources/data/terrain-diffusion-mc/"
-                         "worldgen/world_preset/terrain_diffusion.json").read_text())
+    relative = Path("data/terrain-diffusion-mc/worldgen/world_preset/terrain_diffusion.json")
+    target = pack / relative
+    source = target if target.is_file() else ROOT / "common/src/main/resources" / relative
+    preset = json.loads(source.read_text(encoding="utf-8"))
+    target.parent.mkdir(parents=True, exist_ok=True)
     preset["dimensions"]["minecraft:overworld"]["type"] = (
             f"terrain-diffusion-mc:terrain_diffusion_scale_{scale}")
     if fixed_biome:
         preset["dimensions"]["minecraft:overworld"]["generator"]["biome_source"] = {
             "type": "minecraft:fixed", "biome": fixed_biome}
     target.write_text(json.dumps(preset, indent=2) + "\n", encoding="utf-8")
-    (pack / "pack.mcmeta").write_text(json.dumps({"pack": {"pack_format": 48,
-            "description": "TD Streams probe only: selected terrain scale"}}) + "\n",
-            encoding="utf-8")
+    metadata = pack / "pack.mcmeta"
+    if not metadata.exists():
+        metadata.write_text(json.dumps({"pack": {"pack_format": 48,
+                "description": "TD Streams probe only: selected terrain scale"}}) + "\n", encoding="utf-8")
     return target
 
 
@@ -164,20 +166,21 @@ def main() -> None:
         "spawn-protection=0\nspawn-animals=false\nspawn-monsters=false\nspawn-npcs=false\n"
         "generate-structures=false\nallow-nether=false\nsync-chunk-writes=false\n",
         encoding="ascii")
+    preset_pack = run / "world/datapacks/td-probe-world-preset"
     if args.terralith:
         pack = ROOT / "compat/terralith/terrain-diffusion-terralith-surface"
         if not (pack / "pack.mcmeta").is_file():
             raise ValueError("missing generated Terralith compatibility pack")
-        target = run / "world/datapacks" / pack.name
-        shutil.copytree(pack, target)
-        manifest["compatPack"] = {str(p.relative_to(pack)): digest(p)
-                                  for p in sorted(pack.rglob("*")) if p.is_file()}
+        preset_pack = run / "world/datapacks" / pack.name
+        shutil.copytree(pack, preset_pack)
     if args.scale != 2 or args.fixed_biome:
-        target = write_world_preset(run / "world/datapacks/td-probe-world-preset",
-                                    scale=args.scale, fixed_biome=args.fixed_biome)
+        target = write_world_preset(preset_pack, scale=args.scale, fixed_biome=args.fixed_biome)
         manifest["worldPresetSha256"] = digest(target)
         if args.fixed_biome:
             manifest["fixedBiomePresetSha256"] = manifest["worldPresetSha256"]
+    if args.terralith:
+        manifest["compatPack"] = {str(p.relative_to(preset_pack)): digest(p)
+                                  for p in sorted(preset_pack.rglob("*")) if p.is_file()}
     (run / "input-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({"run": str(run), "mods": manifest["mods"], "seed": args.seed}))
 

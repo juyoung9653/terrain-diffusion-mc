@@ -70,6 +70,27 @@ public final class FeatureEcologyMath {
         return Math.max(0.0F, Math.min(1.0F, value));
     }
 
+    /**
+     * Lowest safe dry surface beside an already planned freshwater column.
+     * {@code waterLevel} is exclusive: water occupies {@code waterLevel - 1},
+     * so a returned surface at {@code waterLevel} remains dry. This does not
+     * admit water; it only removes a vertical natural-soil wall immediately
+     * beside an immutable wetland plan.
+     */
+    public static int freshwaterWetlandShoreTop(int topY, int waterLevel, int wetDistance,
+                                                 float localMarine, float localSlope,
+                                                 float profileNoise) {
+        if (wetDistance < 1 || wetDistance > 4 || waterLevel <= 0 || localMarine >= .35F
+                || localSlope > .35F || topY < waterLevel || topY > waterLevel + 4)
+            return topY;
+        // Water levels are exclusive. Leaving the first soil block at waterLevel
+        // makes a full dirt face above the water even on a perfectly level shore.
+        // Start flush, then vary the width of the exposed bench continuously.
+        float grade = .50F + .50F * profileNoise;
+        int rise = (int) Math.floor((wetDistance - 1) * grade + .40F * profileNoise);
+        return Math.min(topY, waterLevel - 1 + rise);
+    }
+
     /** Smooth value noise whose cells are deliberately much larger than biome quart samples. */
     public static float broadPatch(long seed, int blockX, int blockZ, int cellSize) {
         int cellX = Math.floorDiv(blockX, cellSize);
@@ -441,6 +462,25 @@ public final class FeatureEcologyMath {
         if (chance >= 1.0F) return true;
         float roll = (decorationSeed(seed, x, z, salt) >>> 40) * 0x1.0p-24F;
         return roll < chance;
+    }
+
+    /** Reach in blocks from a snow-bearing neighbour. Two spatial scales leave sheltered dry gaps. */
+    public static int dryGroveSnowReach(long seed, int x, int z) {
+        float patch = .55F * broadPatch(seed ^ 0x4452494654L, x, z, 10)
+                + .45F * broadPatch(seed ^ 0x45444745L, x, z, 4);
+        return Math.round(7 * smoothRange(.38F, .78F, patch));
+    }
+
+    /** Offset the local melt pattern across successive ledges so snow can interrupt several parallel grass rows. */
+    public static int dryGroveLedgeReach(long seed, int x, int groundY, int z) {
+        float retention = broadPatch(seed ^ 0x4C45444745L, x, z + groundY, 6);
+        return Math.round(7 * smoothRange(.40F, .72F, retention));
+    }
+
+    /** Sparse cold highlands lack shelter for a new full-sized tree. Elevation is in model metres. */
+    public static float alpineTreeEstablishment(float elevation, float temperature, float treeCover) {
+        float exposed = smoothRange(2300F, 2850F, elevation) * EcologyClassifier.coldState(temperature);
+        return 1F - exposed * (1F - smoothRange(.04F, .15F, treeCover));
     }
 
     /** Per-attempt probability, not achieved canopy coverage; tree survival is checked separately. */

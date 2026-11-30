@@ -513,7 +513,7 @@
       <div class="section-title">Seed</div>
       <div class="seed-display" id="seed-display">—</div>
       <div class="seed-row">
-        <input type="number" id="seed-input" placeholder="Enter seed…">
+        <input type="text" inputmode="numeric" id="seed-input" placeholder="Enter seed…">
         <button id="btn-set-seed" class="primary">Set</button>
       </div>
       <button id="btn-new-seed">Random</button>
@@ -1004,32 +1004,32 @@
   });
 
   // ── Seed ──
-  btnSetSeed.addEventListener('click', async () => {
-    const v = seedInput.value.trim();
-    if (!/^-?\d+$/.test(v)) return;
-    const res = await fetch('/api/seed', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ seed: v }),
-    });
-    const data = await res.json();
-    state.seed = data.seed;
-    seedDisplay.textContent = data.seed;
-    seedInput.value = '';
-    resetDetail();
-    loadCoarse();
-    statusBar.textContent = `Seed set to ${data.seed}`;
-  });
-
-  btnNewSeed.addEventListener('click', async () => {
-    const res = await fetch('/api/new_seed', { method: 'POST' });
-    const data = await res.json();
-    state.seed = data.seed;
-    seedDisplay.textContent = data.seed;
-    resetDetail();
-    loadCoarse();
-    statusBar.textContent = `New seed: ${data.seed}`;
-  });
+  async function changePreviewSeed(seed) {
+    btnSetSeed.disabled = btnNewSeed.disabled = true;
+    try {
+      const res = seed === undefined
+        ? await fetch('/api/new_seed', { method: 'POST' })
+        : await fetch('/api/seed', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ seed }),
+          });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not change the preview seed');
+      state.seed = data.seed;
+      seedDisplay.textContent = data.seed;
+      if (seed !== undefined) seedInput.value = '';
+      resetDetail();
+      loadCoarse();
+      statusBar.textContent = `Preview seed set to ${data.seed}`;
+    } catch (error) {
+      statusBar.textContent = error.message;
+    } finally {
+      btnSetSeed.disabled = btnNewSeed.disabled = false;
+    }
+  }
+  btnSetSeed.addEventListener('click', () => changePreviewSeed(seedInput.value.trim()));
+  btnNewSeed.addEventListener('click', () => changePreviewSeed());
 
   function resetDetail() {
     state.detailCI = state.detailCJ = null;

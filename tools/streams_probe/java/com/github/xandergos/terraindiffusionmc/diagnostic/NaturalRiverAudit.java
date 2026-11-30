@@ -54,6 +54,13 @@ final class NaturalRiverAudit {
         profile.append("coverageMethod=engine.platesNear\nplateCount=").append(plates.length).append('\n');
         profile.append("coastTerminalMeaning=marine-adjacent planned terminals; not proven physical outlets\n");
         Files.writeString(root.resolve("td-natural-river-profile.txt"), profile);
+        if (Boolean.getBoolean("td.streamsProbe.exportSettlementPlan")) {
+            String header = String.format(Locale.ROOT, "TD_SETTLEMENT_RIVERS_V1,%d,%d,%d,%d,%d,%d%n",
+                    level.getSeed(), com.github.xandergos.terraindiffusionmc.world.WorldScaleManager.getCurrentScale(),
+                    x - radius, z - radius, x + radius, z + radius);
+            var output = root.resolve("data").resolve(com.github.xandergos.terraindiffusionmc.world.structure.SettlementRiverPlan.FILE);
+            Files.writeString(output, header + csv, java.nio.file.StandardOpenOption.CREATE_NEW);
+        }
         if (Boolean.getBoolean("td.streamsProbe.naturalCoastAudit")) {
             exportMarineAdjacentTerminals(level, ordered, x, z, radius, root);
         }

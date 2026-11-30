@@ -30,6 +30,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.screens.PauseScreen;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ChunkLevel;
@@ -57,7 +58,8 @@ public final class ChunkProfileClient {
     private final boolean wetlandTerrainReview = Boolean.getBoolean("chunkprofile.wetlandTerrainReview");
     private final boolean biomeVisualReview = Boolean.getBoolean("chunkprofile.biomeVisualReview");
     private final String biomeReviewPlan = System.getProperty("chunkprofile.biomeReviewPlan", "");
-    private final boolean correctnessAudit = fastnoiseBiomeAudit || wetlandSpatialAudit || wetlandTerrainReview || biomeVisualReview;
+    private final boolean generationTraceOnly = Boolean.getBoolean("chunkprofile.generationTraceOnly");
+    private final boolean correctnessAudit = fastnoiseBiomeAudit || wetlandSpatialAudit || wetlandTerrainReview || biomeVisualReview || generationTraceOnly;
     private final boolean verifyRestart = Boolean.getBoolean("chunkprofile.verifyRestart");
     private final Map<String,String> priorBiomeFingerprints = new LinkedHashMap<>();
     private final int firstX = integer("chunkprofile.chunkX", 1024, -1875000, 1875000);
@@ -91,6 +93,14 @@ public final class ChunkProfileClient {
     private void tick() {
         Minecraft mc = Minecraft.getInstance();
         if (finished) return;
+        if (biomeVisualReview && requested && mc.level != null && mc.getSingleplayerServer() != null) {
+            // Modpacks can reopen the pause menu between camera sites in an unattended clone.
+            mc.options.pauseOnLostFocus = false;
+            if (mc.screen instanceof PauseScreen) {
+                LOG.info("Resuming the private biome capture from the pause menu");
+                mc.setScreen(null);
+            }
+        }
         if (mc.screen instanceof net.neoforged.neoforge.client.gui.LoadingErrorScreen && !warningHandled) {
             warningHandled = true;
             var issues = net.neoforged.fml.ModLoader.getLoadingIssues();
@@ -213,6 +223,15 @@ public final class ChunkProfileClient {
                 if (!"success".equals(phases.getLast().get("status"))) break;
             }
             root.put("status", phases.size()==requested.size() && phases.stream().allMatch(p -> "success".equals(p.get("status"))) ? "success" : "failed");
+            if (generationTraceOnly && "success".equals(root.get("status"))) {
+                var missingNoise = GenerationStageTrace.missing("noise-complete");
+                var missingSurface = GenerationStageTrace.missing("surface-complete");
+                int sites = GenerationStageTrace.siteCount();
+                root.put("generationStages", Map.of("requestedSites", sites, "missingNoise", missingNoise, "missingSurface", missingSurface));
+                if (sites == 0 || !missingNoise.isEmpty() || !missingSurface.isEmpty())
+                    throw new IllegalStateException("Generation-stage traces are incomplete at the requested sites");
+                server.submit(() -> server.saveEverything(false, true, true)).get(180, TimeUnit.SECONDS);
+            }
             if (fastnoiseBiomeAudit && "success".equals(root.get("status"))) {
                 root.put("fastnoiseClientDelivery", verifyClientDelivery(server, requested.getFirst()));
                 server.submit(() -> server.saveEverything(false, true, true)).get(180, TimeUnit.SECONDS);
@@ -338,10 +357,10 @@ public final class ChunkProfileClient {
             // startup.  It has no timing claim, so spawn-loaded target chunks are valid
             // same-fixture evidence.  Performance and existing audit modes retain their
             // fresh-target rejection below.
-            boolean visualEvidenceOnly = biomeVisualReview && !fastnoiseBiomeAudit && !wetlandSpatialAudit
+            boolean sameFixtureEvidence = (biomeVisualReview || generationTraceOnly) && !fastnoiseBiomeAudit && !wetlandSpatialAudit
                     && !wetlandTerrainReview && !streamsGroundMarineAudit;
-            report.put("preloadedTargetPolicy", visualEvidenceOnly
-                    ? "accepted_same_fresh_fixture_for_visual_evidence"
+            report.put("preloadedTargetPolicy", sameFixtureEvidence
+                    ? (biomeVisualReview ? "accepted_same_fresh_fixture_for_visual_evidence" : "accepted_with_current_generation_traces")
                     : "rejected_for_fresh_timing_or_existing_audit");
             report.put("timingScope", "loaded-chunk precheck through all FULL futures and ticket cleanup; baseline and cache-key snapshots are outside this interval; normal integrated-server activity continues");
             report.put("processCpuScope", "whole JVM process CPU delta, including all mod and native work during the measurement window");
@@ -362,7 +381,7 @@ public final class ChunkProfileClient {
                 return result;
             }).get(180, TimeUnit.SECONDS);
             report.put("alreadyLoadedBefore", alreadyFull);
-            if (!verifyRestart && !visualEvidenceOnly && !alreadyFull.isEmpty())
+            if (!verifyRestart && !sameFixtureEvidence && !alreadyFull.isEmpty())
                 throw new IllegalStateException("fresh target violation: chunks already loaded " + alreadyFull);
             atomic(progress, Map.of("status","running","phaseIndex",phaseIndex,"phaseCount",phaseCount,"completed",0,"total",chunks.size(),"startedUtc",Instant.now().toString()));
             sampler.start();

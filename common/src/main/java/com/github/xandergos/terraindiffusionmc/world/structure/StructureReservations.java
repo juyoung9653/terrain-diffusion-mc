@@ -65,6 +65,12 @@ public final class StructureReservations {
     private final Set<String> preflightFailures=java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final Registry<Structure> registry;
     private final Snapshot config;
+    private final boolean censusBothGroups = Boolean.getBoolean("td.villages.censusBothGroups");
+    private final boolean auditVillageWork = Boolean.getBoolean("td.villages.auditWork");
+    public record VillageWork(long members, long threadCpuNanos, long attempts) {}
+    private final Map<String, VillageWork> villageWork = new java.util.concurrent.ConcurrentHashMap<>();
+
+    public Map<String, VillageWork> villageWork() { return Map.copyOf(villageWork); }
 
     public StructureReservations(ChunkGeneratorStructureState state, Registry<Structure> registry, Snapshot config) {
         this.state = state;
@@ -176,9 +182,26 @@ public final class StructureReservations {
             // Only this synchronous choice shares raw heights. Cached descriptors and
             // concurrent/deferred attempts never retain or share this mutable cache.
             var heights=new StructureHeightCache();
+            int[] members = auditVillageWork ? new int[1] : null;
+            var cpu = auditVillageWork ? java.lang.management.ManagementFactory.getThreadMXBean() : null;
+            long began = cpu != null && cpu.isCurrentThreadCpuTimeSupported() ? cpu.getCurrentThreadCpuTime() : -1;
             try {
-                var basic=firstVillage(set,placement,owner,VillageDistributionGeometry.Group.BASIC,assembly,heights);
-                var distinctive=firstVillage(set,placement,owner,VillageDistributionGeometry.Group.DISTINCTIVE,assembly,heights);
+                if (!censusBothGroups) {
+                    int share = placement.settings().basicSharePercent();
+                    var preferred = VillageDistributionGeometry.choose(state.getLevelSeed(), cellX, cellZ, share, true, true);
+                    var choice = firstVillage(set, placement, owner, preferred, assembly, heights, members);
+                    if (choice == null && share > 0 && share < 100) {
+                        StructurePlacementRuntime.count(VillageDistributionGeometry.SET_ID, "availability fallback");
+                        preferred = preferred == VillageDistributionGeometry.Group.BASIC
+                                ? VillageDistributionGeometry.Group.DISTINCTIVE : VillageDistributionGeometry.Group.BASIC;
+                        choice = firstVillage(set, placement, owner, preferred, assembly, heights, members);
+                    }
+                    if (choice != null) StructurePlacementRuntime.count(VillageDistributionGeometry.SET_ID,
+                            "selected " + preferred.name().toLowerCase(java.util.Locale.ROOT));
+                    return Optional.ofNullable(choice);
+                }
+                var basic=firstVillage(set,placement,owner,VillageDistributionGeometry.Group.BASIC,assembly,heights,members);
+                var distinctive=firstVillage(set,placement,owner,VillageDistributionGeometry.Group.DISTINCTIVE,assembly,heights,members);
                 String availability=basic!=null && distinctive!=null ? "both groups eligible"
                         : basic!=null ? "basic only eligible" : distinctive!=null ? "distinctive only eligible" : "no group eligible";
                 StructurePlacementRuntime.count(VillageDistributionGeometry.SET_ID,availability);
@@ -189,17 +212,32 @@ public final class StructureReservations {
                 StructurePlacementRuntime.count(VillageDistributionGeometry.SET_ID,"selected "+chosen.name().toLowerCase(java.util.Locale.ROOT));
                 return Optional.of(chosen==VillageDistributionGeometry.Group.BASIC ? basic : distinctive);
             } finally {
+                if (members != null) {
+                    long elapsed = began < 0 ? -1 : cpu.getCurrentThreadCpuTime() - began;
+                    villageWork.merge(cellX + "," + cellZ, new VillageWork(members[0], elapsed, 1),
+                            (a, b) -> new VillageWork(a.members + b.members,
+                                    a.threadCpuNanos < 0 || b.threadCpuNanos < 0 ? -1 : a.threadCpuNanos + b.threadCpuNanos,
+                                    a.attempts + b.attempts));
+                }
                 StructurePlacementRuntime.recordHeightCache(heights.snapshot());
             }
         }).orElse(null);
     }
 
     private VillageChoice firstVillage(SetPlan set,UnifiedVillagePlacement placement,ChunkPos owner,
-            VillageDistributionGeometry.Group group,Preflight assembly,StructureHeightCache heights) {
+            VillageDistributionGeometry.Group group,Preflight assembly,StructureHeightCache heights,int[] work) {
         List<StructureSet.StructureSelectionEntry> members=set.set.structures().stream().filter(entry ->
                 VillageDistributionGeometry.group(String.valueOf(registry.getKey(entry.structure().value())),placement.epicLoaded())==group).toList();
         if (members.isEmpty()) return null;
-        for (ChunkPos hop:placement.candidates(state.getLevelSeed(),owner)) {
+        var hops = placement.candidates(state.getLevelSeed(), owner);
+        var rivers = ((ScaledStructureState) (Object) state).terrainDiffusion$riverPlan();
+        if (rivers != SettlementRiverPlan.EMPTY && hops.stream()
+                .allMatch(pos -> rivers.covers(pos.getMiddleBlockX(), pos.getMiddleBlockZ()))) {
+            // List.sort is stable. Equal bands retain the original seeded hop priority.
+            hops = new ArrayList<>(hops);
+            hops.sort(Comparator.comparingInt(pos -> rivers.band(pos.getMiddleBlockX(), pos.getMiddleBlockZ())));
+        }
+        for (ChunkPos hop:hops) {
             var ordered=new ArrayList<>(members);
             ordered.sort(Comparator.comparingLong(entry -> PlacementGeometry.priority(state.getLevelSeed(),
                     String.valueOf(registry.getKey(entry.structure().value())),hop.x,hop.z)));
@@ -213,6 +251,7 @@ public final class StructureReservations {
                     continue;
                 }
                 StructurePlacementRuntime.count(VillageDistributionGeometry.SET_ID,"member preflights");
+                if (work != null) work[0]++;
                 Descriptor descriptor=assembly.assemble(structure,hop,heights);
                 if (descriptor!=null) return new VillageChoice(hop,descriptor);
             }

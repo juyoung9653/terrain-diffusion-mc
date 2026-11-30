@@ -3,8 +3,9 @@
 ``snapshot`` makes one immutable copy. ``run`` copies that template again and
 only changes explicitly requested test controls. The default freezes the
 integrated server; --live-world leaves simulation running. Both modes keep a
-fixed position and can sweep the camera, so neither measures travel or new
-chunk generation.
+fixed position by default and can sweep the camera. A live trial can move
+along a straight path with --camera-travel DX DZ. With --inference-offload and
+--terrain-chunk the live trial requests one fresh FULL chunk during sampling.
 """
 from __future__ import annotations
 
@@ -23,6 +24,8 @@ import time
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+from runtime_inputs import copy_fps_template, finish_template, finished_client, require_live_inputs
 sys.path.insert(0, str(ROOT / "tools/optimization_bench"))
 import launch
 import run as legacy
@@ -115,6 +118,7 @@ def verify_staged_hashes(target: Path, manifest: dict, allowed_drift: set[str]) 
 def snapshot(args: argparse.Namespace) -> None:
     import psutil
     source, work = args.source.resolve(), args.work.resolve()
+    require_live_inputs(source)
     template = work / "template"
     if template.exists():
         raise RuntimeError(f"immutable template already exists: {template}")
@@ -161,6 +165,7 @@ def snapshot(args: argparse.Namespace) -> None:
         "files_sha256": files,
         "note": "Live instance was only read; this template contains no accounts or logs."
     })
+    finish_template(ROOT, template, keep=getattr(args, "keep_inputs", False))
     print(f"Snapshot complete: {template}")
 
 
@@ -199,6 +204,31 @@ def enable_fast_leaves(path: Path) -> dict[str, str]:
     if json.loads(path.read_text(encoding="utf-8")) != expected:
         raise RuntimeError("Sodium fast-leaves write changed fields beyond quality.leaves_quality")
     return {"path": "config/sodium-options.json", "from": "FANCY", "to": "FAST"}
+
+
+def stage_model_residency(target: Path, backups: Path, mode: str, chunk: list[int]) -> dict:
+    """Change only the copied TD switch and require an ungenerated Anvil slot."""
+    relative = "config/terrain-diffusion-mc.properties"
+    cfg = target / relative
+    before = cfg.read_bytes()
+    pattern = rb"(?m)^([ \t]*inference\.offload_models[ \t]*=[ \t]*)(true|false)([ \t]*\r?)$"
+    matches = list(re.finditer(pattern, before))
+    if len(matches) != 1 or mode not in ("true", "false"):
+        raise ValueError("expected one explicit TD inference.offload_models switch")
+    x, z = chunk
+    region = target / "saves/fps-scene/region" / f"r.{x // 32}.{z // 32}.mca"
+    if region.is_file() and region.stat().st_size:
+        with region.open("rb") as stream:
+            stream.seek(4 * ((x % 32) + 32 * (z % 32)))
+            if stream.read(4) != bytes(4):
+                raise ValueError(f"terrain workload chunk {chunk} already exists or its region is unreadable")
+    backup = backups / relative
+    backup.parent.mkdir(exist_ok=True, parents=True)
+    shutil.copy2(cfg, backup)
+    match = matches[0]
+    cfg.write_bytes(before[:match.start(2)] + mode.encode("ascii") + before[match.end(2):])
+    return {"path": relative, "original_sha256": sha(backup), "staged_sha256": sha(cfg),
+            "offload": mode == "true", "fresh_chunk": chunk}
 
 
 def stage_extra_mods(specifications: list[Path], target: Path) -> list[dict[str, str]]:
@@ -264,9 +294,16 @@ def stage_shader_override(specification: Path, target: Path, manifest: dict, bac
 
 
 def run_trial(args: argparse.Namespace) -> None:
-    import psutil
-    work, template = args.work.resolve(), args.work.resolve() / "template"
+    work = args.work.resolve()
     target = (args.staging_root.resolve() if args.staging_root else work / "runs") / launch.safe_name(args.name)
+    with finished_client(ROOT, target, "launch-result.json", keep=getattr(args, "keep_inputs", False),
+                         enabled=target.parent == work / "runs"):
+        _run_trial(args, work, target)
+
+
+def _run_trial(args, work, target):
+    import psutil
+    template = work / "template"
     if java_active(): raise RuntimeError("a Java process is active; inspect it before starting")
     if target.exists(): raise RuntimeError(f"trial already exists: {target}")
     manifest = json.loads((template / "manifest.json").read_text(encoding="utf-8"))
@@ -281,21 +318,27 @@ def run_trial(args: argparse.Namespace) -> None:
         camera = manifest.get("saved_player_camera")
         if not camera: raise RuntimeError("snapshot has no player camera; supply all five camera arguments")
     for key, value in camera.items(): setattr(args, key, value)
-    if not all(math.isfinite(value) for value in [*camera.values(), args.yaw_sweep]):
+    if not all(math.isfinite(value) for value in [*camera.values(), args.yaw_sweep, *args.camera_travel]):
         raise RuntimeError("camera and yaw sweep values must be finite")
+    if any(args.camera_travel) and not args.live_world:
+        raise RuntimeError("--camera-travel requires --live-world")
+    if args.scene_fov is not None and not 1 <= args.scene_fov < 180:
+        raise RuntimeError("--scene-fov must be at least 1 and below 180 degrees")
     if cfg.get("JvmArgs") != "-XX:+UseZGC -XX:+ZGenerational":
         raise RuntimeError("unrecognized source JVM arguments; refusing replacement")
     source_options = dict(line.split(":", 1) for line in (template / "options.txt").read_text(encoding="utf-8").splitlines() if ":" in line)
     cap = args.cap if args.cap is not None else int(source_options["maxFps"])
     if not 10 <= cap <= 260: raise RuntimeError("--cap must be between 10 and 260")
     if args.seconds <= 0 or args.warmup <= 0: raise RuntimeError("--seconds and --warmup must be positive")
-    shutil.copytree(template, target)
+    copy_fps_template(ROOT, template, target)
     # Every subsequent test control must start from the immutable copied input.
     verify_staged_hashes(target, manifest, set())
     backups = target / "settings-before"; backups.mkdir()
     shutil.copy2(target / "options.txt", backups / "options.txt")
     declared = {"cap": cap, "spark_off": args.spark_off, "collector": args.collector,
                 "live_world": args.live_world, "yaw_sweep_degrees": args.yaw_sweep}
+    if any(args.camera_travel):
+        declared["camera_travel_blocks"] = list(args.camera_travel)
     if args.render_stages: declared["render_stages"] = True
     if args.pipeline_state: declared["pipeline_state"] = True
     if args.prepare_only: declared["external_profiler_preparation"] = True
@@ -318,16 +361,30 @@ def run_trial(args: argparse.Namespace) -> None:
         if not sodium_path.is_file(): raise RuntimeError("Sodium config is absent")
         shutil.copy2(sodium_path, backups / "sodium-options.json")
         declared["fast_leaves"] = enable_fast_leaves(sodium_path)
+    if args.inference_offload is not None:
+        declared["model_residency"] = stage_model_residency(target, backups, args.inference_offload, args.terrain_chunk)
     if args.shader_override is not None:
         declared["shader_override"] = stage_shader_override(args.shader_override, target, manifest, backups)
     jar = legacy.build()
     if (target / "mods" / jar.name).exists(): raise RuntimeError("probe filename collides with an active mod")
     shutil.copy2(jar, target / "mods" / jar.name)
     allowed_drift = set()
+    for name in args.omit_mod:
+        relative = f"mods/{name}"
+        if (Path(name).name != name or not name.endswith(".jar")
+                or relative not in manifest["files_sha256"] or not (target / relative).is_file()):
+            raise RuntimeError(f"Expected an active snapshotted mod filename: {name}")
+        (target / relative).rename(backups / name)
+        allowed_drift.add(relative)
+    if args.omit_mod:
+        declared["omitted_mods"] = args.omit_mod
+    if args.scene_fov is not None:
+        declared["scene_fov_degrees"] = args.scene_fov
     if args.cap is not None: allowed_drift.add("options.txt")
     if args.spark_off: allowed_drift.add("config/spark/config.json")
     if args.block_culling: allowed_drift.add("config/moreculling.toml")
     if args.fast_leaves: allowed_drift.add("config/sodium-options.json")
+    if "model_residency" in declared: allowed_drift.add(declared["model_residency"]["path"])
     if args.shader_override is not None: allowed_drift.add(f"shaderpacks/{manifest['selected_shader']}")
     verify_staged_hashes(target, manifest, allowed_drift)
     extras = stage_extra_mods(args.extra_mod, target)
@@ -354,8 +411,15 @@ def run_trial(args: argparse.Namespace) -> None:
                   f"fpsprobe.liveWorld={str(args.live_world).lower()}", f"fpsprobe.yawSweep={args.yaw_sweep}",
                   f"fpsprobe.renderStages={str(args.render_stages).lower()}",
                   f"fpsprobe.pipelineState={str(args.pipeline_state).lower()}",
+                  *([f"fpsprobe.sceneFov={args.scene_fov}"] if args.scene_fov is not None else []),
                   *[f"fpsprobe.{key}={getattr(args, key)}" for key in ("x", "y", "z", "yaw", "pitch")],
                   "fpsprobe.entities=true"])
+    if args.inference_offload is not None:
+        x, z = args.terrain_chunk
+        runtime.property.extend(("td.inference.metrics=true", f"fpsprobe.terrainChunk={x},{z}"))
+    if any(args.camera_travel):
+        dx, dz = args.camera_travel
+        runtime.property.extend((f"fpsprobe.travelX={dx}", f"fpsprobe.travelZ={dz}"))
     _, native_jars, _ = launch.production_libraries(runtime.libraries)
     launch.extract_natives(native_jars, target / "natives")
     command = launch.make_command(runtime, target, target / "natives")
@@ -402,30 +466,47 @@ def run_trial(args: argparse.Namespace) -> None:
         save(target / "launch-result.json", {"timeout": True, "pid": process.pid, "note": "task-owned process retained for inspection"})
         raise RuntimeError("launch timed out; inspect retained PID before retry")
     save(target / "launch-result.json", {"exit_code": process.returncode, "external_java_during_sample": sorted(external)})
-    if process.returncode or not (target / "receipt.json").is_file() or not json.loads((target / "receipt.json").read_text(encoding="utf-8")).get("success"):
-        raise RuntimeError("probe failed; inspect trial launcher/latest logs")
+    receipt_path = target / "receipt.json"
+    if process.returncode or not receipt_path.is_file():
+        raise RuntimeError(f"client exited with {process.returncode}, receipt present={receipt_path.is_file()}: {target}")
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    if not receipt.get("success"):
+        raise RuntimeError(f"frame sample rejected: failure={receipt.get('failure')!r}, "
+                           f"invalid frames={receipt.get('invalid_frames')}, inactive frames={receipt.get('inactive_frames')}. "
+                           f"See {receipt_path}")
     if external: raise RuntimeError("other Java work overlapped sampling")
     legacy.record_driver(target, "after")
     if json.loads((target / "driver-settings-before.json").read_text(encoding="utf-8")) != json.loads((target / "driver-settings-after.json").read_text(encoding="utf-8")):
         raise RuntimeError("driver settings changed during trial")
-    print((target / "receipt.json").read_text(encoding="utf-8"))
+    print(receipt_path.read_text(encoding="utf-8"))
 
 
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description=__doc__)
     sub = result.add_subparsers(dest="command", required=True)
     snap = sub.add_parser("snapshot"); snap.add_argument("--source", type=Path, default=launch.DEFAULT_INSTANCE); snap.add_argument("--world", required=True); snap.add_argument("--work", type=Path, required=True); snap.set_defaults(func=snapshot)
+    snap.add_argument("--keep-inputs", action="store_true", help="keep the template runtime files expanded")
     run = sub.add_parser("run"); run.add_argument("name"); run.add_argument("--work", type=Path, required=True); run.add_argument("--cap", type=int); run.add_argument("--spark-off", action="store_true"); run.add_argument("--collector", choices=("zgc", "g1"), default="zgc"); run.add_argument("--seconds", type=int, default=90); run.add_argument("--warmup", type=int, default=60); run.add_argument("--rebuild-voxy-cache", action="store_true"); run.add_argument("--live-world", action="store_true"); run.add_argument("--yaw-sweep", type=float, default=0); run.add_argument("--block-culling", action="store_true"); run.add_argument("--fast-leaves", action="store_true"); run.add_argument("--extra-mod", type=Path, action="append", default=[])
     for key in ("x", "y", "z", "yaw", "pitch"): run.add_argument(f"--{key}", type=float)
     run.add_argument("--render-stages", action="store_true", help="Diagnostic render-stage timings; not an uninstrumented FPS result")
+    run.add_argument("--camera-travel", type=float, nargs=2, default=(0., 0.), metavar=("DX", "DZ"),
+                     help="Translate the live camera by this many horizontal blocks over the sample")
+    run.add_argument("--inference-offload", choices=("false", "true"), help="select GPU residency in this clone")
+    run.add_argument("--terrain-chunk", type=int, nargs=2, metavar=("X", "Z"), help="request this fresh FULL chunk when frame sampling starts")
     run.add_argument("--pipeline-state", action="store_true", help="Read effective SR/FG state once per second without stage timing queries")
     run.add_argument("--shader-override", type=Path, help="Validated shader ZIP copied over the selected shader only in this disposable trial")
+    run.add_argument("--omit-mod", action="append", default=[], help="Exact active JAR filename to omit from this trial copy")
+    run.add_argument("--scene-fov", type=float, help="Fixed vertical world FOV in degrees for matching a zoomed screenshot")
     run.add_argument("--prepare-only", action="store_true", help="Prepare a fresh clone and launch command for an external diagnostic profiler; do not start Java")
+    run.add_argument("--keep-inputs", action="store_true", help="keep this completed runtime copy")
     run.add_argument("--staging-root", type=Path, help="Optional parent of fresh trial copies, for profilers requiring an ASCII physical path")
     run.set_defaults(func=run_trial); return result
 
 
 if __name__ == "__main__":
     args = parser().parse_args()
+    if args.command == "run" and ((args.inference_offload is None) != (args.terrain_chunk is None)
+                                  or args.terrain_chunk is not None and not args.live_world):
+        raise SystemExit("--inference-offload and --terrain-chunk require each other and --live-world")
     try: args.func(args)
     except RuntimeError as error: print(f"error: {error}", file=sys.stderr); raise SystemExit(2)

@@ -7,8 +7,12 @@ import com.github.xandergos.terraindiffusionmc.config.TerrainDiffusionConfig;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
@@ -40,6 +44,7 @@ public final class OnnxModel implements AutoCloseable {
     private static final Logger LOG = LoggerFactory.getLogger(OnnxModel.class);
     private static final String OPTIMIZED_MODELS_DIR_NAME = "onnx-cache";
     private static final boolean METRICS = Boolean.getBoolean("td.inference.metrics");
+    private static final boolean REUSE_DECODER_BUFFERS = !Boolean.getBoolean("td.inference.disableDecoderBufferReuse");
     private static final LongAdder SESSION_ATTEMPTS = new LongAdder();
     private static final LongAdder SESSION_NANOS = new LongAdder();
     private static final LongAdder RUN_ATTEMPTS = new LongAdder();
@@ -89,7 +94,7 @@ public final class OnnxModel implements AutoCloseable {
     // GPU slot: when offload_models=true, only one session is alive at a time.
     private static final Object GPU_SLOT_LOCK = new Object();
     private static OnnxModel gpuSlotHolder = null;
-    private static OrtSession activeGpuSession = null;
+    private static ModelSession activeGpuSession = null;
     private static final Set<OnnxModel> GPU_MODELS = Collections.newSetFromMap(new WeakHashMap<>());
     private static final long GPU_IDLE_NANOS = TimeUnit.MINUTES.toNanos(5);
     private static long lastGpuActivityNanos = System.nanoTime();
@@ -106,25 +111,15 @@ public final class OnnxModel implements AutoCloseable {
         synchronized (GPU_SLOT_LOCK) {
             if (System.nanoTime() - lastGpuActivityNanos < GPU_IDLE_NANOS) return;
             for (OnnxModel model : GPU_MODELS) {
-                try {
-                    if (model.gpuSession != null) {
-                        model.gpuSession.close();
-                        model.gpuSession = null;
-                        LOG.info("Unloaded idle GPU model '{}' after 5 minutes", model.name);
-                    }
-                } catch (Exception e) {
-                    LOG.warn("Could not unload idle GPU model '{}'", model.name, e);
+                if (model.gpuSession != null) {
+                    model.gpuSession.close();
+                    model.gpuSession = null;
+                    LOG.info("Unloaded idle GPU model '{}' after 5 minutes", model.name);
                 }
             }
             if (activeGpuSession != null) {
-                try {
-                    activeGpuSession.close();
-                    activeGpuSession = null;
-                    gpuSlotHolder = null;
-                    LOG.info("Unloaded idle GPU model slot after 5 minutes");
-                } catch (Exception e) {
-                    LOG.warn("Could not unload idle GPU model slot", e);
-                }
+                releaseGpuSlot();
+                LOG.info("Unloaded idle GPU model slot after 5 minutes");
             }
         }
     }
@@ -137,11 +132,113 @@ public final class OnnxModel implements AutoCloseable {
      */
     private byte[] optimizedModelBytes;
     private final String name;
-    private OrtSession cpuSession;    // non-null in CPU-only mode
-    private OrtSession gpuSession;    // non-null when offload_models=false
+    private final Path sourceModelPath;
+    private final String sourceDigest;
+    private String preparedDigest;
+    private ModelSession cpuSession;    // non-null in CPU-only mode
+    private ModelSession gpuSession;    // non-null when offload_models=false and resident
     private boolean persistentGpu;
     private Path sessionModelPath;
+    private boolean untestedCachedBytes;
     private volatile boolean closed;
+
+    private enum SessionMode { CPU, RESIDENT_GPU, OFFLOADED_GPU }
+
+    /** ORT requires options to outlive every session created with them. */
+    private static final class ModelSession {
+        final OrtSession session;
+        final OrtSession.SessionOptions options;
+        DecoderBuffers decoder;
+        boolean checkedDecoder;
+
+        ModelSession(OrtSession session, OrtSession.SessionOptions options) {
+            this.session = session;
+            this.options = options;
+        }
+
+        void close() {
+            try {
+                try {
+                    if (decoder != null) decoder.close();
+                } finally {
+                    session.close();
+                }
+            } catch (OrtException e) {
+                LOG.warn("Could not close ONNX session", e);
+            } finally {
+                options.close();
+            }
+        }
+    }
+
+    /** Host-side buffers for the fixed N=1 decoder call. Calls and retirement share GPU_SLOT_LOCK. */
+    private static final class DecoderBuffers implements AutoCloseable {
+        private static final int SIDE = 256;
+        private static final long[] INPUT_SHAPE = {1, 5, SIDE, SIDE};
+        private static final long[] OUTPUT_SHAPE = {1, 1, SIDE, SIDE};
+        private final FloatBuffer image = direct(5 * SIDE * SIDE), label = direct(1), output = direct(SIDE * SIDE);
+        final Map<String, OnnxTensor> feed = new LinkedHashMap<>(), outputs = new LinkedHashMap<>();
+
+        private DecoderBuffers(OrtEnvironment env, String outputName) throws OrtException {
+            try {
+                feed.put("x", OnnxTensor.createTensor(env, image, INPUT_SHAPE));
+                feed.put("noise_labels", OnnxTensor.createTensor(env, label, new long[]{1}));
+                outputs.put(outputName, OnnxTensor.createTensor(env, output, OUTPUT_SHAPE));
+            } catch (OrtException | RuntimeException | Error failure) {
+                close(); throw failure;
+            }
+        }
+
+        private static FloatBuffer direct(int count) {
+            return ByteBuffer.allocateDirect(count * Float.BYTES).order(ByteOrder.nativeOrder()).asFloatBuffer();
+        }
+
+        static boolean accepts(Object[][] inputs) {
+            return inputs.length == 2 && "x".equals(inputs[0][0]) && "noise_labels".equals(inputs[1][0])
+                    && java.util.Arrays.equals((long[]) inputs[0][2], INPUT_SHAPE)
+                    && ((float[]) inputs[0][1]).length == 5 * SIDE * SIDE
+                    && ((long[]) inputs[1][2]).length == 1 && ((long[]) inputs[1][2])[0] == 1
+                    && ((float[]) inputs[1][1]).length == 1;
+        }
+
+        static DecoderBuffers forSession(OrtSession session, OrtEnvironment env) throws OrtException {
+            var inputs = session.getInputInfo();
+            var outputs = session.getOutputInfo();
+            if (inputs.size() != 2 || !inputs.containsKey("x") || !inputs.containsKey("noise_labels") || outputs.size() != 1) return null;
+            var out = outputs.entrySet().iterator().next();
+            if (!(inputs.get("x").getInfo() instanceof TensorInfo x)
+                    || !(inputs.get("noise_labels").getInfo() instanceof TensorInfo noise)
+                    || !(out.getValue().getInfo() instanceof TensorInfo y)
+                    || x.type != OnnxJavaType.FLOAT || noise.type != OnnxJavaType.FLOAT || y.type != OnnxJavaType.FLOAT
+                    || noise.getShape().length != 1 || noise.getShape()[0] > 1) return null;
+            long[] xs = x.getShape(), ys = y.getShape();
+            if (xs.length != 4 || ys.length != 4 || xs[1] != 5 || ys[1] != 1) return null;
+            String[] xNames = x.getDimensionNames(), yNames = y.getDimensionNames();
+            for (int axis : new int[]{0, 2, 3}) {
+                if (xs[axis] >= 0 && xs[axis] != INPUT_SHAPE[axis]) return null;
+                if (ys[axis] == OUTPUT_SHAPE[axis]) continue;
+                if (ys[axis] >= 0 || xs[axis] >= 0 || xNames[axis] == null || xNames[axis].isEmpty()
+                        || !xNames[axis].equals(yNames[axis])) return null;
+            }
+            return new DecoderBuffers(env, out.getKey());
+        }
+
+        void fill(Object[][] inputs) {
+            image.put(0, (float[]) inputs[0][1]);
+            label.put(0, ((float[]) inputs[1][1])[0]);
+        }
+
+        float[] copyOutput() {
+            float[] values = new float[output.capacity()];
+            output.get(0, values);
+            return values;
+        }
+
+        @Override public void close() {
+            feed.values().forEach(OnnxTensor::close);
+            outputs.values().forEach(OnnxTensor::close);
+        }
+    }
 
     private static final class OptimizedModelLoadResult {
         private final byte[] modelBytes;
@@ -162,10 +259,12 @@ public final class OnnxModel implements AutoCloseable {
     /** FP16 derivatives must go directly to GPU optimization: CPU optimization promotes Conv back to FP32. */
     public OnnxModel(Path modelFilePath, String name, boolean preoptimizedGpuGraph) {
         this.name = name;
+        this.sourceModelPath = modelFilePath.toAbsolutePath().normalize();
         try {
             long start = System.currentTimeMillis();
             this.env = OrtEnvironment.getEnvironment(OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR);
             byte[] sourceModelBytes = Files.readAllBytes(modelFilePath);
+            sourceDigest = sha256Hex(sourceModelBytes);
             OptimizedModelLoadResult initialOptimizedModelLoadResult;
             if (preoptimizedGpuGraph) {
                 if (!"gpu".equals(TerrainDiffusionConfig.inferenceDevice())) {
@@ -176,27 +275,8 @@ public final class OnnxModel implements AutoCloseable {
             } else {
                 initialOptimizedModelLoadResult = optimizeModelAtRuntime(sourceModelBytes, false);
             }
-            byte[] loadedModelBytes;
-            OptimizedModelLoadResult loadedModel = initialOptimizedModelLoadResult;
-            try {
-                initializeModelSession(initialOptimizedModelLoadResult.modelBytes, start);
-                loadedModelBytes = initialOptimizedModelLoadResult.modelBytes;
-            } catch (Exception initialLoadException) {
-                if (!initialOptimizedModelLoadResult.loadedFromCache) {
-                    throw initialLoadException;
-                }
-                closeLoadedSessions();
-                LOG.warn("Cached optimized ONNX model '{}' failed to load. Rebuilding cache: {}",
-                        name, initialLoadException.getMessage());
-                deleteOptimizedCacheFile(initialOptimizedModelLoadResult.optimizedModelPath);
-                OptimizedModelLoadResult rebuiltOptimizedModelLoadResult = optimizeModelAtRuntime(sourceModelBytes, true);
-                initializeModelSession(rebuiltOptimizedModelLoadResult.modelBytes, start);
-                loadedModelBytes = rebuiltOptimizedModelLoadResult.modelBytes;
-                loadedModel = rebuiltOptimizedModelLoadResult;
-            }
-            sessionModelPath = loadedModel.optimizedModelPath != null
-                    ? loadedModel.optimizedModelPath : modelFilePath.toAbsolutePath();
-            this.optimizedModelBytes = loadedModelBytes;
+            usePreparedModel(initialOptimizedModelLoadResult);
+            initializeModelSession(start);
             releaseOptimizedModelBytesAfterPersistentSession();
             synchronized (GPU_SLOT_LOCK) {
                 if (cpuSession == null) {
@@ -206,7 +286,11 @@ public final class OnnxModel implements AutoCloseable {
                 }
             }
         } catch (Exception e) {
+            close();
             throw new RuntimeException("Failed to load ONNX model: " + modelFilePath, e);
+        } catch (Error failure) {
+            close();
+            throw failure;
         }
     }
 
@@ -228,7 +312,8 @@ public final class OnnxModel implements AutoCloseable {
      * Falls back to the source model bytes if optimization or cache I/O fails.
      */
     private OptimizedModelLoadResult optimizeModelAtRuntime(byte[] sourceModelBytes, boolean forceRebuildFromSource) {
-        Path optimizedModelPath = resolveOptimizedModelPath(sourceModelBytes);
+        Path optimizedModelPath = resolveOptimizedModelPath();
+        Path temporaryOptimizedModelPath = null;
         try {
             if (!forceRebuildFromSource && Files.exists(optimizedModelPath)) {
                 byte[] cachedOptimizedModelBytes = Files.readAllBytes(optimizedModelPath);
@@ -236,13 +321,13 @@ public final class OnnxModel implements AutoCloseable {
             }
 
             Files.createDirectories(optimizedModelPath.getParent());
-            Path temporaryOptimizedModelPath = optimizedModelPath.resolveSibling(optimizedModelPath.getFileName() + ".tmp");
-            Files.deleteIfExists(temporaryOptimizedModelPath);
-            OrtSession.SessionOptions optimizationOptions = new OrtSession.SessionOptions();
-            optimizationOptions.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.EXTENDED_OPT);
-            optimizationOptions.setOptimizedModelFilePath(temporaryOptimizedModelPath.toAbsolutePath().toString());
-            try (OrtSession ignored = createMeasuredSession(sourceModelBytes, optimizationOptions)) {
-                // Session creation materializes the optimized model on disk.
+            temporaryOptimizedModelPath = Files.createTempFile(optimizedModelPath.getParent(), name + "-", ".onnx");
+            try (var optimizationOptions = new OrtSession.SessionOptions()) {
+                optimizationOptions.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.EXTENDED_OPT);
+                optimizationOptions.setOptimizedModelFilePath(temporaryOptimizedModelPath.toAbsolutePath().toString());
+                try (OrtSession ignored = createMeasuredSession(sourceModelBytes, optimizationOptions)) {
+                    // Session creation materializes the optimized model on disk.
+                }
             }
             byte[] optimizedModelBytesFromDisk = Files.readAllBytes(temporaryOptimizedModelPath);
             Files.move(
@@ -258,6 +343,14 @@ public final class OnnxModel implements AutoCloseable {
             LOG.warn("Runtime ONNX optimization failed for '{}', using source model bytes: {}",
                     name, optimizationException.getMessage());
             return new OptimizedModelLoadResult(sourceModelBytes, null, false);
+        } finally {
+            if (temporaryOptimizedModelPath != null) {
+                try {
+                    Files.deleteIfExists(temporaryOptimizedModelPath);
+                } catch (IOException cleanupError) {
+                    LOG.warn("Could not remove temporary ONNX graph {}", temporaryOptimizedModelPath, cleanupError);
+                }
+            }
         }
     }
 
@@ -279,67 +372,101 @@ public final class OnnxModel implements AutoCloseable {
     /**
      * Loads model sessions for the active inference device configuration.
      */
-    private void initializeModelSession(byte[] modelBytes, long startMillis) throws OrtException {
+    private void initializeModelSession(long startMillis) throws OrtException, IOException {
         if ("cpu".equals(TerrainDiffusionConfig.inferenceDevice())) {
-            OrtSession.SessionOptions sessionOptions = new OrtSession.SessionOptions();
-            sessionOptions.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT);
-            this.cpuSession = createMeasuredSession(modelBytes, sessionOptions);
-            this.gpuSession = null;
+            cpuSession = openPreparedSession(SessionMode.CPU);
             setResolvedProviderOnce("CPU");
             LOG.info("ONNX model '{}' loaded on CPU ({} KB) in {} ms",
-                    name, modelBytes.length / 1024, System.currentTimeMillis() - startMillis);
+                    name, optimizedModelBytes.length / 1024, System.currentTimeMillis() - startMillis);
             return;
         }
         if (!TerrainDiffusionConfig.offloadModels()) {
-            OrtSession.SessionOptions sessionOptions = new OrtSession.SessionOptions();
-            sessionOptions.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT);
-            addGpuProvider(sessionOptions);
-            if ("CoreML".equals(resolvedInferenceProvider)) {
-                throw new OrtException(
-                        "inference.offload_models=false is not supported with CoreML. " +
-                        "Set inference.offload_models=true in terrain-diffusion-mc.properties.");
-            }
-            this.gpuSession = createMeasuredSession(modelBytes, sessionOptions);
-            this.cpuSession = null;
+            gpuSession = openPreparedSession(SessionMode.RESIDENT_GPU);
             LOG.info("ONNX model '{}' loaded on GPU ({} KB) in {} ms",
-                    name, modelBytes.length / 1024, System.currentTimeMillis() - startMillis);
+                    name, optimizedModelBytes.length / 1024, System.currentTimeMillis() - startMillis);
             return;
         }
-        this.cpuSession = null;
-        this.gpuSession = null;
         LOG.info("ONNX model '{}' bytes cached in CPU RAM ({} KB) in {} ms",
-                name, modelBytes.length / 1024, System.currentTimeMillis() - startMillis);
+                name, optimizedModelBytes.length / 1024, System.currentTimeMillis() - startMillis);
+    }
+
+    private void usePreparedModel(OptimizedModelLoadResult model) {
+        optimizedModelBytes = model.modelBytes;
+        if (Integer.getInteger("td.inference.decoderDiskMiB", 0) > 0) {
+            preparedDigest = model.optimizedModelPath == null ? sourceDigest : sha256Hex(model.modelBytes);
+        }
+        sessionModelPath = model.optimizedModelPath == null ? sourceModelPath : model.optimizedModelPath;
+        untestedCachedBytes = model.loadedFromCache;
+    }
+
+    /** Recover an absent or unreadable derived graph at first use, including lazy GPU acquisition. */
+    private ModelSession openPreparedSession(SessionMode mode) throws OrtException, IOException {
+        boolean readingDisk = optimizedModelBytes == null;
+        try {
+            byte[] bytes = readingDisk ? Files.readAllBytes(sessionModelPath) : optimizedModelBytes;
+            ModelSession session = openSession(bytes, mode);
+            untestedCachedBytes = false;
+            return session;
+        } catch (NoSuchFileException missing) {
+            if (!readingDisk || sessionModelPath.equals(sourceModelPath)) throw missing;
+        } catch (OrtException failure) {
+            boolean invalidGraph = switch (failure.getCode()) {
+                case ORT_INVALID_PROTOBUF, ORT_INVALID_GRAPH, ORT_NO_MODEL -> true;
+                default -> false;
+            };
+            if (!invalidGraph || sessionModelPath.equals(sourceModelPath) || !(untestedCachedBytes || readingDisk))
+                throw failure;
+        }
+        byte[] source = Files.readAllBytes(sourceModelPath);
+        if (!sha256Hex(source).equals(sourceDigest))
+            throw new IOException("Source ONNX model changed since it was loaded: " + sourceModelPath);
+        LOG.warn("Rebuilding the cached ONNX graph for '{}' from {}", name, sourceModelPath);
+        OptimizedModelLoadResult rebuilt = optimizeModelAtRuntime(source, true);
+        ModelSession session = openSession(rebuilt.modelBytes, mode);
+        usePreparedModel(rebuilt);
+        if (readingDisk && mode == SessionMode.RESIDENT_GPU) optimizedModelBytes = null;
+        return session;
+    }
+
+    private ModelSession openSession(byte[] modelBytes, SessionMode mode) throws OrtException {
+        var options = new OrtSession.SessionOptions();
+        try {
+            options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT);
+            if (mode != SessionMode.CPU) {
+                addGpuProvider(options);
+                if (mode == SessionMode.RESIDENT_GPU && "CoreML".equals(resolvedInferenceProvider)) {
+                    throw new OrtException("CoreML requires inference.offload_models=true");
+                }
+            }
+            return new ModelSession(createMeasuredSession(modelBytes, options), options);
+        } catch (OrtException | RuntimeException | Error failure) {
+            options.close();
+            throw failure;
+        }
     }
 
     private void closeLoadedSessions() {
         if (cpuSession != null) {
-            try { cpuSession.close(); } catch (OrtException ignored) {}
+            cpuSession.close();
             cpuSession = null;
         }
         if (gpuSession != null) {
-            try { gpuSession.close(); } catch (OrtException ignored) {}
+            gpuSession.close();
             gpuSession = null;
-        }
-    }
-
-    private void deleteOptimizedCacheFile(Path optimizedModelPath) {
-        try {
-            Files.deleteIfExists(optimizedModelPath);
-        } catch (Exception deleteException) {
-            LOG.warn("Failed to delete optimized cache '{}' for '{}': {}",
-                    optimizedModelPath, name, deleteException.getMessage());
         }
     }
 
     /**
      * Resolves a deterministic cache file path for an optimized model.
      */
-    private Path resolveOptimizedModelPath(byte[] sourceModelBytes) {
-        String sourceModelHashPrefix = sha256Hex(sourceModelBytes).substring(0, 16);
+    String sourceFingerprint() { return sourceDigest + "/" + preparedDigest + "/" + resolveOnnxRuntimeVersionTag(); }
+
+    private Path resolveOptimizedModelPath() {
+        String sourceModelHashPrefix = sourceDigest.substring(0, 16);
         String runtimeVersionTag = resolveOnnxRuntimeVersionTag();
         String optimizedFileName = name + "-" + runtimeVersionTag + "-" + sourceModelHashPrefix + ".onnx";
         return ModelAssetManager.resolveAssetPath(OPTIMIZED_MODELS_DIR_NAME)
-                .resolve(optimizedFileName);
+                .resolve(optimizedFileName).toAbsolutePath().normalize();
     }
 
     /**
@@ -385,10 +512,8 @@ public final class OnnxModel implements AutoCloseable {
             try {
                 if (persistentGpu) {
                     if (gpuSession == null) {
-                        try (OrtSession.SessionOptions options = new OrtSession.SessionOptions()) {
-                            options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT);
-                            addGpuProvider(options);
-                            gpuSession = createMeasuredSession(Files.readAllBytes(sessionModelPath), options);
+                        try {
+                            gpuSession = openPreparedSession(SessionMode.RESIDENT_GPU);
                             LOG.info("Reloaded GPU model '{}' after idle unload", name);
                         } catch (Exception e) {
                             throw new RuntimeException("Failed to reload GPU model: " + name, e);
@@ -425,8 +550,7 @@ public final class OnnxModel implements AutoCloseable {
     private void claimGpuSlot() {
         if (gpuSlotHolder == this) return;
 
-        byte[] modelBytes = optimizedModelBytes;
-        if (modelBytes == null) {
+        if (optimizedModelBytes == null) {
             throw new IllegalStateException(
                     "ONNX model '" + name + "' has no recreatable session bytes after close");
         }
@@ -434,36 +558,35 @@ public final class OnnxModel implements AutoCloseable {
         if (activeGpuSession != null) {
             LOG.debug("Evicting '{}' from GPU, loading '{}'",
                     gpuSlotHolder != null ? gpuSlotHolder.name : "?", name);
-            try { activeGpuSession.close(); } catch (OrtException ignored) {}
-            activeGpuSession = null;
-            gpuSlotHolder = null;
+            releaseGpuSlot();
         }
 
         try {
-            OrtSession.SessionOptions opts = new OrtSession.SessionOptions();
-            opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT);
-            addGpuProvider(opts);
-            activeGpuSession = createMeasuredSession(modelBytes, opts);
+            activeGpuSession = openPreparedSession(SessionMode.OFFLOADED_GPU);
             gpuSlotHolder = this;
             LOG.debug("GPU session ready for '{}'", name);
-        } catch (OrtException e) {
+        } catch (OrtException | IOException e) {
             throw new RuntimeException("Failed to create GPU session for: " + name, e);
         }
     }
 
-    private static void addGpuProvider(OrtSession.SessionOptions opts) throws OrtException {
+    private static void releaseGpuSlot() {
+        activeGpuSession.close();
+        activeGpuSession = null;
+        gpuSlotHolder = null;
+    }
+
+    private void addGpuProvider(OrtSession.SessionOptions opts) throws OrtException {
         boolean gpuRequired = "gpu".equals(TerrainDiffusionConfig.inferenceDevice());
         boolean added = false;
 
-        try {
-            OrtCUDAProviderOptions cudaOpts = new OrtCUDAProviderOptions(0);
+        try (var cudaOpts = new OrtCUDAProviderOptions(0)) {
             // Only grow the BFC arena by exactly what is needed, never pre-allocate.
             cudaOpts.add("arena_extend_strategy", "kSameAsRequested");
             // Heuristic: fast startup, no exhaustive benchmarking, workspace-efficient.
             cudaOpts.add("cudnn_conv_algo_search", "HEURISTIC");
             cudaOpts.add("do_copy_in_default_stream", "1");
             opts.addCUDA(cudaOpts);
-            cudaOpts.close();
             added = true;
             setResolvedProviderOnce("CUDA");
         } catch (Throwable t) {
@@ -513,14 +636,26 @@ public final class OnnxModel implements AutoCloseable {
         }
     }
 
-    private float[] runWithSession(OrtSession session, Object[][] inputs) {
-        Map<String, OnnxTensor> feed = new LinkedHashMap<>();
-        OrtEnvironment env = OrtEnvironment.getEnvironment();
+    private float[] runWithSession(ModelSession modelSession, Object[][] inputs) {
+        DecoderBuffers reusable = null;
+        Map<String, OnnxTensor> feed = null;
         try {
             long inputStarted = METRICS ? System.nanoTime() : 0;
-            for (Object[] inp : inputs) {
-                feed.put((String) inp[0],
-                        OnnxTensor.createTensor(env, FloatBuffer.wrap((float[]) inp[1]), (long[]) inp[2]));
+            if (REUSE_DECODER_BUFFERS && "decoder".equals(name) && DecoderBuffers.accepts(inputs)) {
+                if (!modelSession.checkedDecoder) {
+                    modelSession.decoder = DecoderBuffers.forSession(modelSession.session, env);
+                    modelSession.checkedDecoder = true;
+                }
+                reusable = modelSession.decoder;
+            }
+            if (reusable != null) {
+                reusable.fill(inputs);
+                feed = reusable.feed;
+            } else {
+                feed = new LinkedHashMap<>();
+                for (Object[] inp : inputs) {
+                    feed.put((String) inp[0], OnnxTensor.createTensor(env, FloatBuffer.wrap((float[]) inp[1]), (long[]) inp[2]));
+                }
             }
             if (METRICS) INPUT_NANOS.add(System.nanoTime() - inputStarted);
             RunCounters modelRuns = null;
@@ -532,7 +667,7 @@ public final class OnnxModel implements AutoCloseable {
             OrtSession.Result rawResult;
             if (METRICS) RUN_ATTEMPTS.increment();
             long runStarted = METRICS ? System.nanoTime() : 0;
-            try { rawResult = session.run(feed); }
+            try { rawResult = reusable == null ? modelSession.session.run(feed) : modelSession.session.run(feed, reusable.outputs); }
             finally {
                 if (METRICS) {
                     long elapsed = System.nanoTime() - runStarted;
@@ -543,17 +678,28 @@ public final class OnnxModel implements AutoCloseable {
             }
             try (OrtSession.Result result = rawResult) {
                 long outputStarted = METRICS ? System.nanoTime() : 0;
+                if (reusable != null) {
+                    float[] out = reusable.copyOutput();
+                    if (METRICS) OUTPUT_NANOS.add(System.nanoTime() - outputStarted);
+                    return out;
+                }
                 OnnxTensor output = (OnnxTensor) result.get(0);
                 FloatBuffer buf = output.getFloatBuffer();
-                float[] out = new float[buf.remaining()];
-                buf.get(out);
+                // ORT copies tensor data into a fresh FloatBuffer. Reuse its whole heap array when available.
+                float[] out;
+                if (buf.hasArray() && buf.arrayOffset() + buf.position() == 0 && buf.remaining() == buf.array().length) {
+                    out = buf.array();
+                } else {
+                    out = new float[buf.remaining()];
+                    buf.get(out);
+                }
                 if (METRICS) OUTPUT_NANOS.add(System.nanoTime() - outputStarted);
                 return out;
             }
         } catch (OrtException e) {
             throw new RuntimeException("ONNX inference failed", e);
         } finally {
-            for (OnnxTensor t : feed.values()) t.close();
+            if (reusable == null && feed != null) for (OnnxTensor t : feed.values()) t.close();
         }
     }
 
@@ -562,19 +708,8 @@ public final class OnnxModel implements AutoCloseable {
         synchronized (GPU_SLOT_LOCK) {
             closed = true;
             GPU_MODELS.remove(this);
-            if (gpuSlotHolder == this && activeGpuSession != null) {
-                try { activeGpuSession.close(); } catch (OrtException ignored) {}
-                activeGpuSession = null;
-                gpuSlotHolder = null;
-            }
-            if (cpuSession != null) {
-                try { cpuSession.close(); } catch (OrtException ignored) {}
-                cpuSession = null;
-            }
-            if (gpuSession != null) {
-                try { gpuSession.close(); } catch (OrtException ignored) {}
-                gpuSession = null;
-            }
+            if (gpuSlotHolder == this) releaseGpuSlot();
+            closeLoadedSessions();
             optimizedModelBytes = null;
         }
     }

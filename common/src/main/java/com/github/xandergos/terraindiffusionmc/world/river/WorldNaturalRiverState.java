@@ -17,6 +17,10 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.nio.file.Files;
 import java.io.IOException;
+import java.nio.file.DirectoryIteratorException;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.AtomicMoveNotSupportedException;
 
@@ -128,16 +132,11 @@ public final class WorldNaturalRiverState extends SavedData {
 
         var worldPath = level.getServer().getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT);
         var marker = worldPath.resolve("data").resolve(DATA_NAME + ".dat");
-        boolean markerExists = Files.exists(marker);
-        boolean nativeCacheExists = false;
-        for (int version = 1; version <= VERSION; version++) {
-            nativeCacheExists |= Files.exists(worldPath.resolve("streamsreflowing/minecraft_overworld/td-natural-v" + version));
-        }
         WorldNaturalRiverState state = level.getDataStorage().computeIfAbsent(TYPE, DATA_NAME);
         if (state.settings.version == 0) {
             // DimensionDataStorage logs and swallows malformed NBT/load failures. Do not
             // interpret its replacement factory value as a genuinely unmarked world.
-            if (markerExists || nativeCacheExists) {
+            if (!Files.notExists(marker, LinkOption.NOFOLLOW_LINKS) || hasVersionedCache(worldPath)) {
                 throw new IllegalStateException("Natural river state is missing or unreadable; restore this world's matching profile and cache");
             }
             boolean enabled = newWorld && adapterAvailable
@@ -189,6 +188,21 @@ public final class WorldNaturalRiverState extends SavedData {
             throw new IllegalStateException("Persisted natural river scale does not match this world");
         }
         SETTINGS.put(level, state.settings);
+    }
+
+    /** A cache from a newer adapter also needs its original marker before this world can open. */
+    static boolean hasVersionedCache(Path worldPath) {
+        Path root = worldPath.resolve("streamsreflowing/minecraft_overworld");
+        if (Files.notExists(root, LinkOption.NOFOLLOW_LINKS)) return false;
+        try (var entries = Files.newDirectoryStream(root, "td-natural-v*")) {
+            for (Path entry : entries) {
+                if (entry.getFileName().toString().matches("td-natural-v[1-9][0-9]*")
+                        && Files.readAttributes(entry, BasicFileAttributes.class).isDirectory()) return true;
+            }
+            return false;
+        } catch (IOException | DirectoryIteratorException e) {
+            throw new IllegalStateException("Could not inspect the natural river cache at " + root, e);
+        }
     }
 
     /** Returns the cached profile state only. */

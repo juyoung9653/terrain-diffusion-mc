@@ -3,6 +3,15 @@
 The active integration direction is [native Streams with TD terrain](../streams_probe/README.md).
 This standalone experiment remains available to preserve existing preview worlds.
 
+### Offline watershed tools
+
+All output paths below are outside the input world. These programs run without Minecraft.
+
+- `watershed_fields.py PLANS.csv report.json --scale 1` reads a contiguous screenshot-probe DEM, climate and final lake/channel masks. Select finite model values with `--bounds minX minZ maxX maxZ`, or limit analysis to a matching saved-water census with `--blocks BLOCKS.csv`. The report contains the bounded dry cuts, two tile-origin comparisons, lake inventory by surface level, and rainfall/inflow/edge classifications for depressions.
+- `flow_overlay.py native.jsonl vectors.json --restart restart.jsonl --entity-position X Z --svg vectors.svg` displays the measured native water direction at a sampled column. It can additionally read an actual `entity,tick,x,z` trace with `--entity-trace`. A CSV of native `x,z,fluidFlowDirX,fluidFlowDirZ` columns is also accepted.
+- `saved_village_road.py WORLD report.json --starts CX1 CZ1 CX2 CZ2 --budget 8000` verifies both stored starts and searches from their accessible piece edges. Every intermediate block must have known, dry, walkable terrain in a FULL chunk outside saved structure pieces. Reports give the path geometry or the reason the search stopped.
+- `permanent_water_experiment.py fetch INPUTS` downloads three small georeferenced JRC and DEM windows with Rasterio and NumPy. `prepare INPUTS --output targets.npz` saves validity masks, hard labels, masked Gaussian targets and DEMs. `train INPUTS --holdout loire --output model.json --predictions heldout.npz` fits a CPU model and reports false positives, misses, seasonal overlap and connectivity on the independent catchment. Local input archives use aligned two-dimensional `occurrence` and `elevation` arrays. The fetch manifest includes attribution and the exact source rasters. [JRC data and citation](https://global-surface-water.appspot.com/download) · [Mapzen terrain and attribution](https://registry.opendata.aws/terrain-tiles/)
+
 Opt-in experimental river generation for a **new Terrain Diffusion Overworld**.
 This is a bounded basin preview, not yet a river system for the entire infinite
 world. Normal worlds keep the existing terrain and Streams behavior.
@@ -64,6 +73,34 @@ Read the `complete` and tick-audit receipts, not just Gradle's exit status.
 
 `run-tests.ps1` runs the standalone JDK 21 planner and geometry tests.
 `plot-preview.py WORLD --output PATH.png` plots the plan and measured water.
+
+Run `python -B tools/river_planner/flow_audit.py PATH --halo 2` to compare
+steepest-neighbour D8 and multiple-flow-direction drainage on the same DEM.
+Use a preview export (`td-river-preview-dem.csv`) or native column census
+(`columns.json`). For a larger census, `--window MIN_X MIN_Z MAX_X MAX_Z`
+selects one complete rectangular grid. The result gives total runoff, ocean
+and boundary discharge, and the change in the interior catchment when the
+surrounding cells are removed. The comparison runs offline.
+
+Run `python -B tools/river_planner/compare_flood.py PATH --window MIN_X MIN_Z MAX_X MAX_Z`
+to compare the finite preview's priority-flood ordering with marker reconstruction
+and a FIFO for depressions on the same DEM. The comparison counts differences
+in spill elevation, downstream cell, traversal order, outlet, terminal type and
+both catchment measures. For exports with different sea levels or fill limits
+pass `--sea-level` and `--max-fill`. Timings include one common grid preparation
+and separate solver and catchment calculations for each method.
+
+`water_surface_audit.py AREA-blocks.csv --plans AREA-native-plans.csv --world WORLD`
+reads the output of `RiverScreenshotAudit` and the corresponding saved chunks.
+It counts each exposed wet face once, reports height differences and isolated
+peaks, and checks whether the measured water sits directly over air. A fall
+can be natural. The output includes coordinates for comparing it with the
+native plan and the screenshot.
+
+`water_surface_audit.py --native-transect WORLD` pairs the final native flow
+directions with exposed water blocks in that settled probe world. Its signed
+height differences measure downstream block Y minus upstream block Y. Wet
+neighbors with conflicting or perpendicular flow are counted separately.
 
 For geometry tuning, add `-PtdRiver.exportTerrain=true` to one diagnostic run.
 It exports `td-river-preview-ground.bin.gz`: gzip, big-endian magic `0x54445231`,

@@ -45,6 +45,71 @@ The mod includes a built-in terrain explorer web UI. Run the `/td-explore` comma
 
 Use the explorer to scout continents, mountains, islands, and other interesting terrain before venturing out in Minecraft.
 
+The seed box accepts signed Minecraft seeds and unsigned 64-bit decimal seeds.
+Changing or randomizing the preview seed keeps the running world's seed and terrain cache intact.
+
+### Regional biomes, rivers and conditioning maps
+
+Terrain Diffusion applies regional selection to newly generated terrain in existing
+and new TD worlds. Eligible temperate forest, meadow and rainforest regions can
+select seasonal forest, lavender field or redwood forest when Biomes O’ Plenty
+provides those entries. Regions Unexplored can supply maple forest. The
+`terrain-diffusion-mc:regional_overlay` biome tag controls the optional entries.
+The surface pass consults the installed mod's registered floor rule in those
+biomes. TD’s climate, soil and vegetation features run in their usual generation
+stages. Showcase presets retain their designated biome.
+
+The `terrain-diffusion-mc:scale_spacing` structure-set tag includes vanilla
+igloos and swamp huts. TD multiplies the vanilla spacing and separation by
+`sqrt(world scale / 2)`, rounding to whole chunks. The first load with this
+feature records the spacing scale in the world's TD settings. This keeps the
+structure grid stable through later terrain-scale changes. Only exact native
+random-spread placements qualify. A datapack can replace the tag to choose the
+eligible sets.
+
+Settlement candidates can use a completed Streams network survey for their
+world. Generate the survey on a matching fixture with the Streams suite's
+`--network-audit --natural-center X,Z --natural-radius 1152` options. The
+offline exporter checks the seed and scale against both the level and river
+metadata, then preserves the surveyed coverage. For example, to export the
+survey for seed 42 at scale 2, run
+
+```sh
+python -B tools/streams_probe/export_settlement_plan.py survey/world exported/td-settlement-rivers-v1.csv --expected-seed 42 --expected-scale 2
+```
+
+Place the resulting file in the matching world's `data/` directory before
+loading it. TD prefers dry ground 24–128 blocks from the planned bank only in
+cells whose entire candidate area falls inside the measured coverage. The normal
+biome, support, slope, footprint and quota checks still decide viability. With
+no survey or partial coverage the seeded candidate order applies.
+
+To supply a local coarse conditioning map, prepare a CSV in row-major order
+with increasing eastward X and southward Z. Coordinates are integer coarse
+model lattice coordinates. For the standard model one cell spans 256 native
+model pixels multiplied by the world's scale in blocks. The header is
+
+```csv
+x,z,elevation_m,temperature_c,temperature_seasonality_c_x100,annual_precipitation_mm,precipitation_cv_pct
+```
+
+Use metres relative to sea level, mean annual temperature at local elevation in
+degrees Celsius, the standard deviation of monthly temperature multiplied by 100,
+annual precipitation in millimetres, and monthly precipitation coefficient of
+variation in percent. Supply the elevation in metres, including negative depths.
+The reader interpolates the physical input and converts elevation to the signed
+square root used by the model. For a 64 × 48 raster starting at (-32, -24), run
+
+```sh
+python -B tools/inference_bench/make_conditioning_map.py my-map.csv terrain-diffusion-models/conditioning/42.tdcm --seed 42 --origin -32 -24 --size 64 48
+```
+
+The output belongs under the Minecraft instance's model directory. The default
+edge blend is one raster interval. `--feather 0` keeps every supplied boundary
+value exactly. Beyond the raster TD uses its procedural conditioning map.
+The SHA-256 of the complete file identifies the input for terrain caches.
+Start the world with the intended file in place.
+
 ## Configuration
 
 Edit `config/terrain-diffusion-mc.properties` (created automatically on first launch):
@@ -78,6 +143,35 @@ spawn_search.max_size=128
 ```
 
 ### Per-world settings
+
+After a Terrain Diffusion update, existing and newly created TD worlds use the
+updated terrain rules when Minecraft generates new chunks. Each world keeps
+its saved scale and biome preset. Previously generated chunks retain their
+saved terrain and buildings. Once loaded, these chunks still receive ordinary
+block updates such as falling gravel and flowing water. Where exploration
+crosses the old generation boundary, a change in slope, vegetation or coastline
+can be visible.
+
+Existing worlds with natural rivers also require a Streams adapter that supports
+their saved river profile. For example, an enabled V8 save opens with its older
+adapter. The Streams 2.17.3 adapter in the current pack expects V14.
+
+Test worlds can enable individual terrain experiments with JVM properties. Each
+property below defaults to false.
+
+| JVM property | What it enables |
+| --- | --- |
+| `-Dtd.worldgen.experimentalRegionalRelief=true` | Seeded slope detail and regional relief on mountain faces. |
+| `-Dtd.worldgen.experimentalMountainCavities=true` | Large roofed cavities and passages under mountain slopes. |
+| `-Dtd.worldgen.experimentalCaveRegions=true` | World-seeded locations and variants of Terralith cave biomes. |
+| `-Dtd.worldgen.experimentalRainShadow=true` | Drier ecological climate downwind of high ridges. |
+| `-Dtd.worldgen.experimentalCliffStrata=true` | Sedimentary bands on exposed dry cliffs. |
+| `-Dtd.worldgen.experimentalTalus=true` | Supported gravel or andesite below steep rock faces. |
+| `-Dtd.worldgen.experimentalOceanRelief=true` | Ridges and trenches on the deep modelled ocean floor. |
+| `-Dtd.worldgen.experimentalMarineCaves=true` | Coastal arches and blind caves in suitable rock at sea level. |
+| `-Dtd.worldgen.experimentalRiverbedGuard=true` | Protection during carving for the bed and the five blocks below it in worlds using the finite river preview. |
+| `-Dtd.worldgen.experimentalValleyWidth=true` | Narrows planned Streams channels where nearby valley walls constrain both banks. |
+| `-Dtd.worldgen.experimentalValleyDepth=true` | Enables valley width adjustment and lowers the planned central bed by one block in eligible reaches. |
 
 For Terrain Diffusion worlds, click **Customize** in world creation and set:
 
@@ -549,6 +643,18 @@ not evidence of compatibility with every mod in the player's full instance.
 
 ## Terralith compatibility (1.21.1)
 
+New bundled TD presets save `biome_profile: 2` in the overworld biome source.
+On the legacy climate map, ID 31 selects `terrain-diffusion-mc:dry_grove`,
+which retains TD's warm, dry grove and its spruce features. Vanilla worlds use
+Minecraft's snowy `minecraft:grove`. Existing TD worlds without the field
+keep ID 31 mapped to `minecraft:grove` when generating new chunks. Their
+already-saved grove palettes keep the same key and now get its vanilla weather.
+
+In new natural-biome worlds, cold inland shelves use the drop toward nearby
+lower terrain when calculating alpine tree cover. The calculation uses smooth
+elevations already loaded for the tile and distances in model metres. A level
+cold plain and a sheltered valley floor retain their existing climate response.
+
 Minecraft 1.21.1 reads `noise_router.initial_density_without_jaggedness` for its
 preliminary surface. It must use the TD density function. The newer
 `preliminary_surface_level` field is ignored on this version; leaving the former
@@ -693,6 +799,73 @@ all 2,887 originally wet columns in the 96×96 reference area kept their water
 and bed heights. The [independent review](build/biome-review-marsh-channel-crossing-nov21-r2/review.json)
 passed the reported crossing, with minor observations about straight bank edges
 and sediment. These results describe the fixed sites, not all swamp biomes.
+
+The November 22 screenshots show two distinct edges. At `(668,466)` the
+pre-Streams surface was grass at Y69 next to water at Y67; both model columns
+had raw boundary 70 and basin distance zero. Distance to a stable basin is
+therefore **not** distance to its actual wet edge. At `(928,-146)` the native
+Streams plan was *outside the channel* but inside its corridor: it cut Y69
+grass to Y67 coarse dirt beside a Y69 pond. At `(932,-152)` the bank helper
+wrote grass over modelled pond water even though that column's plan was NONE.
+Trace the writer at the destination of a bank write, not just at the channel
+centre. Retain the copied player routing cache for this comparison.
+
+Use `tools/biome_iteration/marsh_bank_relief.py --world SAVE --output NEW.json`
+for the four fixed windows, including the dry trough-to-pond cross-section.
+Compare the original F3 camera views as well: lowering every wall by one still
+leaves a straight rim. The distinction between the channel bed and its wider
+bank follows the [Procedural Riverscapes cross-sections](https://perso.liris.cnrs.fr/egalin/Articles/2019-riverscapes.pdf)
+and [ReTerraForged's separate bank and bed widths](https://github.com/racoonman2/ReTerraForged/blob/1.20.2/common/src/main/java/raccoonman/reterraforged/world/worldgen/rivermap/river/BaseRiverGenerator.java);
+their dimensions are not calibration data for these small Minecraft wetlands.
+
+In the matched-route November 22 recheck, visible soil faces at least two
+blocks above adjacent water went from 10/2/2/11 in the player's four windows
+to 0/0/0/0. The trough at `(928,-146)` rose from Y67 to Y69 beside Y69 water.
+The older outlet remained connected across both gates; the isolated pond's
+62 wet and 70 dry columns retained their state. These are saved-block checks,
+not visual acceptance. At the fourth site the incoming stream remained two
+cells wide over X896–906: the visible improvement there came from the bank
+profile, not a wider channel. Use the side view alongside the fixed camera
+when regenerated trees obscure the second site.
+
+The [independent visual review](build/biome-review-nov22-marsh-bank-r2/review.json)
+returned **revise**: the river notch still ends against aligned grass ledges
+and the swamp mouth retains a square opening. The second and third reported
+sites meet the repair criteria. The next design question is the **plan-view
+outline** of the low shore and its transition into the mouth, not another
+reduction in wall height. R1 and R2 were the two rounds of this same report
+even though the R2 ledger task name has an `-r2` suffix.
+
+At natural scale one, the freshwater outline is shared by full, sparse biome
+and ground-only reads. Round the elevated rim and short blind branches against
+the **original** water mask, then crop the padded result: using newly flooded
+cells as donors makes the result depend on tile order. Small isolated pools
+and existing wet floors are controls. The shore setback varies smoothly along
+the bank, following the coordinate-warp idea in
+[GPU Gems 3](https://developer.nvidia.com/gpugems/gpugems3/part-i-geometry/chapter-1-generating-complex-procedural-terrains-using-gpu).
+At a Streams mouth the continuous network grade and the integer carved surface
+are different quantities (the reported arm has water at Y70 entering Y68).
+Use the native water/bed levels to fit the shallow fringe, preserving the
+network grade. Compare saved outlines with `tools/biome_iteration/marsh_outline.py`
+and `marsh_outline_compare.py`: count parallel low ledges and the contiguous
+two-block-wide arm, separately from tall faces and water continuity.
+
+Against R2 in the [fresh modpack capture](build/chunk-profile/nov22-marsh-outline-followup-final-compat/launch-result.json),
+both paired ledges disappeared. The longest low shore at the mouth fell from
+11 to 4 blocks, and the longest two-wide band from 11 to 1. The mouth still
+has a constriction at X904 before it opens onto the pond. The notch retains
+a 6-block flush edge at X669–674, Z470 (target 4), so the [frozen physical
+criteria](build/nov22-marsh-metrics/outline-final-comparison.json) did not all
+pass. The old outlet still has a 15-cell path and the isolated pond still has
+62 wet cells. For the 2.17.3 mouth guard use `RiverEngine.lakeSurfaceAt(x,z)`
+with `Integer.MIN_VALUE` for no lake; the older `lakeAt(x,z)` adapter fails
+only when a native column first qualifies for widening.
+The [independent review](build/biome-review-nov22-marsh-outline-followup-final-compat-compatible/review.json)
+inspected all 47 images and returned **revise**. The straight shelf by the tree
+at the notch and the abrupt width jump from 2 to 15 at the mouth are visible
+in the side views. Breaking a long two-wide reach alone does not demonstrate
+a gradual transition. Keep the longitudinal width profile and the fixed
+player views together when evaluating a future change.
 
 The pictured `structory:swamp_ruin` uses native beard terrain adaptation outside
 its fixed stone templates. TD worlds now exclude that structure's native beard
@@ -2185,6 +2358,36 @@ alone does not establish equivalent quality.
 
 ### Offline checks
 
+When a change should preserve a result, identify the output that must match
+(for example the chosen village and position, terrain height, biome, or snow
+layers). Run the old and new production rules on the same inputs without
+starting Minecraft. Include relevant boundaries, missing candidates and
+fallbacks. For example, a simulation with predefined buildable sites can
+verify which village wins. Checking how the modpack decides where it can build
+requires evidence from that part of generation.
+
+If the question concerns actual generated blocks, first compare existing
+matched captures or saves at the same coordinates and generation stage.
+Finish there when the evidence covers the requested outcome. If the missing
+measurement needs live generation, use the smallest matching fixture and a
+dedicated server when it supports the mods and measurement. If identical
+settings can produce different results, repeat the same setting to measure
+that variation before attributing a difference to the change. Use matched
+client views for judgments about appearance, shaders, or other client behavior.
+
+New Terrain Diffusion worlds record the selected FP16 or FP32 decoder and its
+SHA-256 in `data/terrain_diffusion_decoder.txt`. The server checks this pair
+before generating chunks. For an existing world without a marker, first verify
+which decoder it used, select that model, then run `/td-decoder confirm` as an
+operator to record it.
+
+For an air-height sample, run `python -B tools/geology/verify_noise_ceiling.py WORLD
+--noise-settings SETTINGS.json --dimension-type TYPE.json --padding 0` on a native
+Streams surface audit. Supply the active registry files for that world's Overworld.
+The tool compares its per-chunk bound from vanilla's base-height query with saved
+blocks after decoration. A runtime noise-fill cutoff requires separate measurements
+at the NOISE stage.
+
 Run only the relevant independent checks, with one launcher owning their output
 directories. For example:
 
@@ -2314,7 +2517,11 @@ uses the post-generation cache frozen in `restart-input-manifest.json`, because
 Streams legitimately writes new plates while generating the first lifecycle.
 Use `--generation-trace-sites x,z;x,z` (at most eight columns) on the subsequent
 fresh run to record ordinary generation-stage profiles, actual writes and native
-Streams plans without a biome-review capture plan. The selected regions must
+Streams plans without a biome-review capture plan. Add `--generation-trace-only`
+for a material comparison. The fixture must start with empty chunk storage. Its
+receipt lists missing noise and surface observations for the selected coordinates
+and records whether the game loaded any requested chunks during that run. This
+mode skips timing isolation between regions. The selected regions must
 generate those columns. Do not treat a copied-cache fixture as routing-fix evidence.
 The Streams suite checks this layout before launching any job, under the shared
 lock. It verifies declared mod hashes, and unrun fixtures' declared config and
@@ -2355,15 +2562,55 @@ receipt checks become failed suite results rather than leaving an active status.
 
 ### Probe input storage
 
+청크 생성, FPS(Voxy·물리 모드 포함), Photon 검사는 게임이 종료되고 결과 확인이
+끝나면 모델·모드·실행 라이브러리의 중복 사본을 자동으로 정리합니다. 내용이 같은
+파일은 공용 폴더에 한 벌만 보관합니다. 검사 중에는 각 월드가 독립된 사본을 씁니다.
+청크 검사를 재시작하면 필요한 파일을 원래 내용과 수정 시각으로 복구하고 종료 후
+다시 정리합니다. 저장한 청크, 스크린샷, 검사 기록, 셰이더, 분석용 모드는
+실험 폴더에서 계속 볼 수 있습니다.
+
+디코더 입력 캡처와 CPU·CUDA 파이프라인 성능 검사도 기본 출력 폴더
+(`build/inference-bench/`)에서 완료되면 모델 사본을 정리합니다. 다음 성능
+검사는 보관된 캡처에서 필요한 모델과 초기 캐시만 새 검사 폴더로 복사합니다.
+디코더 단독 검사가 직접 읽는 모델은 캡처 폴더에 남습니다.
+
+실패 판정이 난 검사도 게임 종료가 확인되면 정리합니다. 실행 중인 게임, 준비만
+끝난 실행 폴더, 별도로 지정한 외부 성능 측정 폴더는 보존합니다.
+프로젝트 안에 만든 FPS 비교용 원본은 월드와 설정을 그대로 보관하고 모델과
+모드의 중복 사본을 정리합니다. 다음 FPS 검사 때 필요한 파일을 공용 폴더에서
+새 검사 폴더로 자동 복사합니다. 원본에도 모든 파일을 두려면 원본을 만들 때
+`snapshot --keep-inputs`를 사용합니다.
+비교를 위해 사본이 계속 필요하면 실행할 때 `--keep-inputs`를 붙입니다.
+비교가 끝나면 `unpin`으로 보관 표시를 풀고 정리합니다. 이미 끝난 검사는
+`archive`로 정리하고 `restore`로 복구할 수 있습니다.
+
+```text
+python -B tools/runtime_inputs.py unpin build/chunk-profile/trial
+python -B tools/runtime_inputs.py archive build/chunk-profile/trial
+python -B tools/runtime_inputs.py restore build/chunk-profile/trial
+```
+
+예전 실험은 각 폴더의 `archived-model-inputs.json`에 적힌 명령으로 복구합니다.
+`build/probe-inputs/`와 해당 복구 기록을 함께 보관하세요. 다음 수정에서도
+모드·설정·초기 캐시가 일치하면 기존 비교용 원본이나 아직 실행하지 않은 준비
+폴더를 재사용합니다. 일회성 검사도 마지막 비교가 끝나면 결과와 고유 입력을
+남기고 임시 사본을 정리합니다.
+
+강·마을 검사는 최근 성공 2개와 보관 표시한 기준 자료를 유지합니다.
+보관 표시를 풀면 기존 보관 규칙을 즉시 적용합니다. 예전에 이미 모델을 보관한
+서버 검사나 종료 기록이 있는 일회성 실패 검사는 해당 폴더에
+`tools/runtime_inputs.py archive`를 실행해 남은 중복 파일도 정리할 수 있습니다.
+
 Successful density and Streams suites automatically manage their model inputs.
 After every job and its final checks succeed (including restart comparisons and
 terrain snapshot sealing), the runner applies retention under the same exclusive
 lock. It keeps the latest two eligible successful runs in each family and all
 pinned runs. Older managed runs share SHA-256-addressed, independently copied
 model objects under `build/probe-inputs/models/`; their duplicate model files and
-matching regenerable ONNX caches are removed. Caches explicitly listed in the
-input manifest remain for exact reproduction. Worlds, mods, configuration, logs,
-screenshots and diagnostic receipts stay in their original locations.
+matching regenerable ONNX caches are removed. Matching mod JARs and declared
+ONNX cache graphs from the old run share verified restoration objects and are
+copied back byte-for-byte on restore. Worlds, configuration, logs, screenshots
+and diagnostic receipts stay in their original locations.
 
 Only runs completed through the updated suite runners enter this policy; old
 unmanaged fixtures are not swept. Failed suites do not trigger retention. Changed
@@ -2539,6 +2786,38 @@ stale capture or judgement, or changed evidence blocks release. This local guard
 omissions and stale evidence; it cannot prevent someone deliberately modifying
 the guard or manually copying a JAR outside the installer.
 
+When changed biomes need different generator presets, register the complete set
+before either review. Use a schema-1 JSON declaration with
+`kind: "biome-preset-review-declaration"`, the candidate's `artifactSha256`,
+`sourceFingerprint`, and a `presets` array. Give each member its own `id`,
+`reviewTask`, `seed`, `scale`, `requiredBiomes`, and a `preset` object
+containing the boolean biome-source flags `natural_biomes` and `terralith`.
+The union of the required biomes must cover every changed biome resource.
+
+```sh
+python -B tools/biome_review/presets.py register declaration.json
+```
+
+Add `"presetReview": {"id": "MEMBER_ID", "declarationSha256": "REGISTERED_SHA256"}`
+to each native plan. The command prints the registered path and digest.
+Capture and review each member using its own full-modpack fixture as described
+below. The validator reads the actual overworld settings from a preserved,
+hash-checked copy of the initial fixture's `level.dat`. Once all reviews pass,
+assemble them using the registered declaration path printed by the first command.
+
+```sh
+python -B tools/biome_review/presets.py assemble REGISTERED.json --member alpine=ALPINE_REVIEW.json --member dry-grove=GROVE_REVIEW.json --output build/biome-review-set.json
+```
+
+Use the assembled file as `--biome-review`. The builder and installer recheck
+the declaration, each native world, and each independent review against the JAR.
+
+For a scoped before/after comparison, pass `--baseline-bundle BEFORE/bundle.json`
+and repeat `--baseline-view SITE:VIEW` when packaging the candidate. The
+reviewer receives those original photographs together with the candidate views.
+Each reference photograph must match the frozen bundle, native screenshot,
+world settings and site coordinates.
+
 Use a fresh full-modpack `tools/chunk_profile/run.py prepare` fixture with
 `--td-jar` pointing to a development build and `--world` selecting the reproduction
 metadata. Preserve the installed shaders/settings. Do not generate in the player's
@@ -2679,6 +2958,11 @@ review without unresolved major findings or capture requests can pass.
 A scoped task freezes its acceptance criteria, comparison sites, baseline and
 round limit before capture. Count the first review in the limit: **at most two
 rounds total**, or fewer if requested. A revision does not reset this count.
+If the user explicitly authorizes one additional round after that budget is
+exhausted, record it once for the same task with `tools/biome_review/budget.py
+--plan PLAN --prior-review LAST_REVIEW --authorization TEXT`. This pins the
+last completed verdict and consumes the next numbered slot under the original
+criteria. A new build or repeat use of the command cannot grant another slot.
 The historical unscoped ledger allows three rounds; always honor a lower user
 limit. All image batches for one bundle share a round. If a reviewer process
 fails and leaves an incomplete receipt, repeat the original runner command

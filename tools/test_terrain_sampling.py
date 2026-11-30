@@ -7,12 +7,11 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = "com/github/xandergos/terraindiffusionmc"
 STUBS = {
-"org/slf4j/Logger.java": "package org.slf4j; public interface Logger { default void info(String s,Object... a){} default void debug(String s,Object... a){} }",
+"org/slf4j/Logger.java": "package org.slf4j; public interface Logger { default void info(String s,Object... a){} default void debug(String s,Object... a){} default void warn(String s,Object... a){} default void error(String s,Object... a){} }",
 "org/slf4j/LoggerFactory.java": "package org.slf4j; public final class LoggerFactory { public static Logger getLogger(Class<?> c){return new Logger(){};} }",
-PACKAGE+"/world/WorldScaleManager.java": "package com.github.xandergos.terraindiffusionmc.world; public final class WorldScaleManager { public static int scale=1; public static boolean fastGroundSampling=false,naturalTerrain=true; public static boolean isFastGroundSampling(){return fastGroundSampling;} public static boolean isNaturalTerrain(){return naturalTerrain;} public static int getCurrentScale(){return scale;} public static int clampScale(int s){return Math.max(1,Math.min(6,s));} }",
-PACKAGE+"/config/TerrainDiffusionConfig.java": "package com.github.xandergos.terraindiffusionmc.config; public final class TerrainDiffusionConfig { public static int tileSize(){return 256;} }",
-PACKAGE+"/infinitetensor/FloatTensor.java": "package com.github.xandergos.terraindiffusionmc.infinitetensor; public final class FloatTensor {}",
-PACKAGE+"/pipeline/WorldPipelineModelConfig.java": "package com.github.xandergos.terraindiffusionmc.pipeline; final class WorldPipelineModelConfig { static float nativeResolution(){return 16;} static int latentCompression(){return 8;} }",
+PACKAGE+"/world/WorldScaleManager.java": "package com.github.xandergos.terraindiffusionmc.world; import com.github.xandergos.terraindiffusionmc.pipeline.LocalTerrainProvider; public final class WorldScaleManager { public static int scale=1; public static boolean fastGroundSampling=false,naturalTerrain=true; public static boolean isFastGroundSampling(){return fastGroundSampling;} public static boolean isNaturalTerrain(){return naturalTerrain;} public static int naturalTerrainProfile(){return naturalTerrain?2:0;} public static int getCurrentScale(){Integer preview=LocalTerrainProvider.previewScale();return preview==null?scale:preview;} public static int clampScale(int s){return Math.max(1,Math.min(6,s));} }",
+PACKAGE+"/config/TerrainDiffusionConfig.java": "package com.github.xandergos.terraindiffusionmc.config; public final class TerrainDiffusionConfig { public static int tileSize(){return 256;} public static int explorerPort(){return 0;} }",
+PACKAGE+"/pipeline/WorldPipelineModelConfig.java": "package com.github.xandergos.terraindiffusionmc.pipeline; public final class WorldPipelineModelConfig { public static float nativeResolution(){return 16;} static int latentCompression(){return 8;} }",
 PACKAGE+"/pipeline/OnnxModel.java": "package com.github.xandergos.terraindiffusionmc.pipeline; final class OnnxModel { static String getResolvedInferenceProvider(){return \"fixture\";} }",
 PACKAGE+"/pipeline/PipelineModels.java": "package com.github.xandergos.terraindiffusionmc.pipeline; final class PipelineModels { static void awaitLoad(){} static void stopLoadingAndAwait(){} static PipelineModels getInstance(){return new PipelineModels();} }",
 PACKAGE+"/pipeline/CoarseBiomeHints.java": "package com.github.xandergos.terraindiffusionmc.pipeline; import com.github.xandergos.terraindiffusionmc.infinitetensor.FloatTensor; final class CoarseBiomeHints { CoarseBiomeHints(FloatTensor d,int x,int z,int w,int h,int b,float m){} }",
@@ -29,9 +28,11 @@ final class WorldPipeline {
     private long seed;
     WorldPipeline(long seed, PipelineModels models) { this.seed = seed; }
     void setSeed(long seed) { this.seed = seed; }
+    void enableDecoderDiskCache() {}
+    void close() {}
     long getTotalComputedWindowCount() { return calls.get(); }
     java.util.Map<String,java.util.Map<String,Long>> windowTelemetry() { return java.util.Map.of(); }
-    FloatTensor getCoarseSlice(int a,int b,int c,int d){return new FloatTensor();}
+    FloatTensor getCoarseSlice(int a,int b,int c,int d){return new FloatTensor(new int[]{7,c-a,d-b});}
     private static float elevation(int z, int x, int requestZ, int requestX,
                                    long seed, int h, int w) {
         if (wetlandFixture) {
@@ -41,9 +42,9 @@ final class WorldPipeline {
             int centerX = Math.floorDiv(248, scale), centerZ = Math.floorDiv(-248, scale);
             int dx = x - centerX, dz = z - centerZ;
             float distance = (float)Math.sqrt((double)dx * dx + (double)dz * dz) * scale;
-            if (distance <= 40) return 32f;
             if (distance <= 128) {
-                float t = (distance - 40) / 88f;
+                // The 24-block drainage ring must rise above the basin floor.
+                float t = distance / 128f;
                 t = t * t * (3 - 2 * t);
                 return 32f + 80f * t;
             }
@@ -95,6 +96,7 @@ final class WorldPipeline {
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("--java-home",type=Path,default=Path("C:/Program Files/Java/jdk-21"))
+    parser.add_argument("--gson", type=Path, help="Also test the explorer HTTP routes with the game's Gson JAR")
     parser.add_argument("--benchmark",action="store_true",help="Also compare warmed provider lookup with recent-tile cache disabled/enabled in separate JVMs")
     args=parser.parse_args()
     target=ROOT/"build/chunk-performance/provider-tests"
@@ -112,21 +114,32 @@ def main():
     sources=[]
     for name,text in STUBS.items():
         path=generated/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_text(text,encoding="utf-8");sources.append(path)
-    for name in ("LocalTerrainProvider","InferenceExecutor","ExactTerrainSampling","ElevationDetail","EcologyData","EcologyDataCache","FastNoiseLite","LaplacianUtils",
+    for name in ("LocalTerrainProvider","InferenceExecutor","DirectionalTileFocus","ExactTerrainSampling","ElevationDetail","EcologyData","EcologyDataCache","FastNoiseLite","LaplacianUtils",
                  "BiomeClassifier","TerralithBiomeClassifier","MacroBiomeContext","BroadEcologyClimate","EcologyClassifier","WetlandEcology","WetlandTerrain",
-                 "ShoreClassifier","ShoreContext","EcologyShowcaseProfile"):
+                 "ShoreClassifier","ShoreContext","EcologyShowcaseProfile","FreshwaterPlanOutline"):
         sources.append(ROOT/"common/src/main/java"/PACKAGE/"pipeline"/(name+".java"))
+    sources.append(ROOT/"common/src/main/java"/PACKAGE/"infinitetensor/FloatTensor.java")
     sources.append(ROOT/"tools/terrain_sampling/LocalTerrainProviderCacheTest.java")
     sources.append(ROOT/"tools/terrain_sampling/StreamsSamplingTest.java")
     sources.append(ROOT/"tools/terrain_sampling/StreamsMarineSamplingTest.java")
     sources.append(ROOT/"tools/terrain_sampling/GroundCacheAdmissionTest.java")
     sources.append(ROOT/"tools/terrain_sampling/EcologyDataCacheTest.java")
+    sources.append(ROOT/"tools/terrain_sampling/DirectionalTileFocusTest.java")
     for name in ("StreamsInferenceBinding", "StreamsSamplerPriority", "StreamsMarineSampling"):
         sources.append(ROOT/"neoforge/src/main/java"/PACKAGE/"compat/streams"/(name+".java"))
     for name in ("MacroBiomeContextTest","ExactTerrainSamplingTest","InferenceExecutorTest"):
         sources.append(ROOT/"common/src/test/java"/PACKAGE/"pipeline"/(name+".java"))
-    run([str(args.java_home/"bin/javac.exe"),"--release","21","-encoding","UTF-8","-d",str(target),*map(str,sources)])
-    for name in ("InferenceExecutorTest","ExactTerrainSamplingTest","MacroBiomeContextTest","EcologyDataCacheTest","LocalTerrainProviderCacheTest","StreamsSamplingTest","StreamsMarineSamplingTest","GroundCacheAdmissionTest"):
+    compile_options = []
+    if args.gson:
+        if not args.gson.is_file(): parser.error(f"missing Gson JAR: {args.gson}")
+        compile_options = ["-cp", str(args.gson)]
+        sources.extend(sorted((ROOT/"common/src/main/java"/PACKAGE/"explorer").glob("*.java")))
+        sources.append(ROOT/"tools/terrain_sampling/ExplorerSeedTest.java")
+    run([str(args.java_home/"bin/javac.exe"),"--release","21","-encoding","UTF-8",*compile_options,"-d",str(target),*map(str,sources)])
+    if args.gson:
+        run([str(args.java_home/"bin/java.exe"),"-cp",os.pathsep.join(map(str, (target, args.gson))),
+             "com.github.xandergos.terraindiffusionmc.pipeline.ExplorerSeedTest"])
+    for name in ("InferenceExecutorTest","DirectionalTileFocusTest","ExactTerrainSamplingTest","MacroBiomeContextTest","EcologyDataCacheTest","LocalTerrainProviderCacheTest","StreamsSamplingTest","StreamsMarineSamplingTest","GroundCacheAdmissionTest"):
         run([str(args.java_home/"bin/java.exe"),"-cp",os.pathsep.join((str(target),str(ROOT/"common/src/main/resources"))),"com.github.xandergos.terraindiffusionmc.pipeline."+name])
     run([str(args.java_home/"bin/java.exe"),"-Dtd.inference.requestTelemetry=true",
          "-cp",os.pathsep.join((str(target),str(ROOT/"common/src/main/resources"))),

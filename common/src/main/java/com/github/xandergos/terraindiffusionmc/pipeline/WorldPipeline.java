@@ -5,8 +5,16 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Collectors;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.concurrent.TimeUnit;
+import com.github.xandergos.terraindiffusionmc.config.TerrainDiffusionConfig;
 
 /**
  * Java port of terrain_diffusion/inference/world_pipeline.py WorldPipeline.
@@ -67,7 +75,13 @@ public final class WorldPipeline implements AutoCloseable {
     private final OnnxModel coarseModel;
     private final OnnxModel baseModel;
     private final OnnxModel decoderModel;
-    private final boolean ownModels;
+    private final PipelineModels ownedModels;
+    private final String latentSampler;
+    private final int decoderSide;
+    private final int decoderStride;
+    private DecoderDiskCache disk;
+    private byte[] diskNamespace;
+    private String backendFingerprint;
     private volatile SyntheticMapFactory syntheticMapFactory;
     private volatile long seed;
 
@@ -85,32 +99,39 @@ public final class WorldPipeline implements AutoCloseable {
      * Does not close models on close(). Seed is 64-bit (Python: {@code seed & 0xFFFFFFFFFFFFFFFF}).
      */
     public WorldPipeline(long seed, PipelineModels models) {
-        this.seed = seed & 0xFFFFFFFFFFFFFFFFL;
-        this.coarseModel = models.getCoarseModel();
-        this.baseModel = models.getBaseModel();
-        this.decoderModel = models.getDecoderModel();
-        this.ownModels = false;
-        this.syntheticMapFactory = new SyntheticMapFactory(this.seed);
-        this.tileStore = new MemoryTileStore();
-        this.coarse = buildCoarseStage();
-        this.latents = buildLatentStage();
-        this.residual = buildDecoderStage();
+        this(seed, models, false);
     }
 
     /** Loads its own models (e.g. for tests). Caller must close. */
     public WorldPipeline(long seed) {
-        this.seed = seed & 0xFFFFFFFFFFFFFFFFL;
-        ModelAssetManager.ensureAssetsReady();
-        this.coarseModel = new OnnxModel(ModelAssetManager.resolveAssetPath("coarse_model.onnx"), "coarse");
-        this.baseModel = new OnnxModel(ModelAssetManager.resolveAssetPath("base_model.onnx"), "base");
-        this.decoderModel = new OnnxModel(ModelAssetManager.resolveDecoderAssetPath(), "decoder",
-                ModelAssetManager.decoderUsesPreoptimizedGpuGraph());
-        this.ownModels = true;
-        this.syntheticMapFactory = new SyntheticMapFactory(this.seed);
-        this.tileStore = new MemoryTileStore();
-        this.coarse = buildCoarseStage();
-        this.latents = buildLatentStage();
-        this.residual = buildDecoderStage();
+        this(seed, new PipelineModels(), true);
+        enableDecoderDiskCache();
+    }
+
+    private WorldPipeline(long seed, PipelineModels models, boolean ownsModels) {
+        this.seed = seed;
+        ownedModels = ownsModels ? models : null;
+        coarseModel = models.getCoarseModel();
+        baseModel = models.getBaseModel();
+        decoderModel = models.getDecoderModel();
+        try {
+            latentSampler = System.getProperty("td.inference.latentSampler", "blended");
+            decoderSide = Integer.parseInt(System.getProperty("td.inference.decoderSide", Integer.toString(DECODER_TILE_SIZE)));
+            decoderStride = Integer.parseInt(System.getProperty("td.inference.decoderStride",
+                    Integer.toString(decoderSide * 3 / 4)));
+            if ((decoderSide != 256 && decoderSide != 512) || decoderStride < decoderSide / 2
+                    || decoderStride >= decoderSide || decoderStride % LATENT_COMPRESSION != 0) {
+                throw new IllegalArgumentException("Decoder side must be 256 or 512 with a latent-grid aligned overlapping stride");
+            }
+            syntheticMapFactory = new SyntheticMapFactory(seed);
+            tileStore = new MemoryTileStore();
+            coarse = buildCoarseStage();
+            latents = buildLatentStage();
+            residual = buildDecoderStage();
+        } catch (RuntimeException | Error failure) {
+            close();
+            throw failure;
+        }
     }
 
     /** Lightweight seed change (Python change_seed): update seed and synthetic map, clear tile caches. Models stay loaded. */
@@ -120,6 +141,55 @@ public final class WorldPipeline implements AutoCloseable {
         this.seed = s;
         this.syntheticMapFactory = new SyntheticMapFactory(s);
         tileStore.clearAllCaches();
+        if (disk != null) {
+            try { diskNamespace = decoderNamespace(); }
+            catch (IllegalStateException unavailable) {
+                LOG.warn("Could not identify the new seed for decoder caching", unavailable);
+                closeDiskCache();
+            }
+        }
+    }
+
+    /** Called for gameplay after binding the world seed, or for a standalone experiment. */
+    void enableDecoderDiskCache() {
+        int budget = Integer.getInteger("td.inference.decoderDiskMiB", 0);
+        if (budget <= 0 || disk != null || decoderSide != DECODER_TILE_SIZE || TerrainDiffusionConfig.offloadModels()
+                || !"CUDA".equals(OnnxModel.getResolvedInferenceProvider())) return;
+        try {
+            Process probe = new ProcessBuilder("nvidia-smi", "--query-gpu=uuid,name,driver_version",
+                    "--format=csv,noheader").redirectErrorStream(true).start();
+            try {
+                if (!probe.waitFor(2, TimeUnit.SECONDS) || probe.exitValue() != 0) throw new IOException("GPU identity unavailable");
+                backendFingerprint = new String(probe.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
+                if (backendFingerprint.isEmpty()) throw new IOException("Empty GPU identity");
+            } finally { probe.destroy(); }
+            diskNamespace = decoderNamespace();
+            disk = new DecoderDiskCache(ModelAssetManager.resolveAssetPath("decoder-window-cache/windows-v1.bin"),
+                    Math.multiplyExact((long) budget, 1L << 20), Boolean.getBoolean("td.inference.decoderDiskReadOnly"));
+        } catch (IOException | RuntimeException failure) {
+            LOG.warn("Decoder disk cache unavailable; continuing terrain inference", failure);
+        } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+    }
+
+    private byte[] decoderNamespace() {
+        try {
+            MessageDigest sha = MessageDigest.getInstance("SHA-256");
+            String identity = String.join("\n", "init_residual_map-v1", Long.toString(seed), latentSampler,
+                    decoderSide + "/" + decoderStride, syntheticMapFactory.conditioningFingerprint(),
+                    coarseModel.sourceFingerprint(), baseModel.sourceFingerprint(), decoderModel.sourceFingerprint(),
+                    backendFingerprint, String.valueOf(System.getenv("CUDA_VISIBLE_DEVICES")), System.getProperty("java.version"),
+                    System.getProperty("os.arch"), System.getProperty("os.version"));
+            sha.update(identity.getBytes(StandardCharsets.UTF_8));
+            for (String name : List.of("world_pipeline_config.json", "pipeline_data.json"))
+                sha.update(Files.readAllBytes(ModelAssetManager.resolveAssetPath(name)));
+            for (Class<?> type : List.of(WorldPipeline.class, GaussianNoisePatch.class, PortableRng.class, EDMScheduler.class)) {
+                try (var code = type.getResourceAsStream(type.getSimpleName() + ".class")) {
+                    if (code == null) throw new IOException("Missing generator code identity: " + type.getName());
+                    sha.update(code.readAllBytes());
+                }
+            }
+            return sha.digest();
+        } catch (IOException | NoSuchAlgorithmException failure) { throw new IllegalStateException("Cannot identify decoder inputs", failure); }
     }
 
     // =========================================================================
@@ -162,7 +232,7 @@ public final class WorldPipeline implements AutoCloseable {
         }
 
         // Conditioning noise: Gaussian noise (5, S, S)
-        float[] condNoise = flatten3D(GaussianNoisePatch.generate(seed, i1, j1, S, S, 5, S, S));
+        float[] condNoise = GaussianNoisePatch.generateFlat(seed, i1, j1, S, S, 5, S, S);
 
         // cond_img_mixed = cos(t_cond) * normalized + sin(t_cond) * noise
         float[] condMixed = new float[5 * S * S];
@@ -177,7 +247,7 @@ public final class WorldPipeline implements AutoCloseable {
 
         // Initial sample: (6, S, S) noise * sigma_max
         EDMScheduler sched = new EDMScheduler(20);
-        float[] sample = flatten3D(GaussianNoisePatch.generate(seed + 1, i1, j1, S, S, 6, S, S));
+        float[] sample = GaussianNoisePatch.generateFlat(seed + 1, i1, j1, S, S, 6, S, S);
         for (int k = 0; k < sample.length; k++) sample[k] *= sched.sigmas[0];
 
         // 20-step DPM-Solver++
@@ -229,6 +299,16 @@ public final class WorldPipeline implements AutoCloseable {
         TensorWindow coarseWin = new TensorWindow(new int[]{7, 4, 4}, new int[]{7, 1, 1}, new int[]{0, -1, -1});
         float[] ww = linearWeightWindow(S);
         float tInit = (float) Math.atan(EDMScheduler.SIGMA_MAX / SIGMA_DATA);
+        float interT = (float) Math.atan(0.35f / SIGMA_DATA);
+        if (latentSampler.equals("local_two_step")) {
+            return tileStore.getOrCreateBatched("local_two_step_latent", new Integer[]{6, null, null},
+                    (wis, args) -> {
+                        List<FloatTensor> first = latentBatch(wis, null, args.get(0), tInit, 5819, ww);
+                        return latentBatch(wis, first, args.get(0), interT, 5820, ww);
+                    }, outWin, new InfiniteTensor[]{coarse}, new TensorWindow[]{coarseWin}, cacheLimitBytes, 4);
+        }
+        if (!latentSampler.equals("blended") && !latentSampler.equals("one_step"))
+            throw new IllegalArgumentException("Unknown td.inference.latentSampler: " + latentSampler);
 
         InfiniteTensor initLatent = tileStore.getOrCreateBatched(
                 "init_latent_map", new Integer[]{6, null, null},
@@ -236,7 +316,7 @@ public final class WorldPipeline implements AutoCloseable {
                 outWin, new InfiniteTensor[]{coarse}, new TensorWindow[]{coarseWin},
                 cacheLimitBytes, 4);
 
-        float interT = (float) Math.atan(0.35f / SIGMA_DATA);
+        if (latentSampler.equals("one_step")) return initLatent;
         return tileStore.getOrCreateBatched(
                 "step_latent_map_0", new Integer[]{6, null, null},
                 (wis, args) -> latentBatch(wis, args.get(0), args.get(1), interT, 5820, ww),
@@ -252,7 +332,7 @@ public final class WorldPipeline implements AutoCloseable {
         float cosT = (float) Math.cos(t), sinT = (float) Math.sin(t);
 
         // Intermediate storage: xT per batch element (needed for output step)
-        float[][] xTArr = new float[batch][5 * S * S];
+        float[][] xTArr = new float[batch][];
 
         float[] modelInBatch   = new float[batch * 5 * S * S];
         float[] condInputBatch = new float[batch * 58];
@@ -265,36 +345,37 @@ public final class WorldPipeline implements AutoCloseable {
             float[] cond58 = buildLatentConditioning(coarseSlices.get(b));
             System.arraycopy(cond58, 0, condInputBatch, b * 58, 58);
 
-            // Build sample (unnormalized prev output or zeros)
-            float[] sample = new float[5 * S * S];
-            if (prevSamples != null) {
-                FloatTensor ps = prevSamples.get(b);
-                for (int ch = 0; ch < 5; ch++)
-                    for (int px = 0; px < S * S; px++) {
-                        float w = ps.data[5 * S * S + px];
-                        sample[ch * S * S + px] = (w > 1e-6f) ? ps.data[ch * S * S + px] / w * SIGMA_DATA : 0f;
+            // The noise buffer becomes x_t in place and remains private to this batch.
+            float[] xT = GaussianNoisePatch.generateFlat(seed + seedOffset, i1, j1, S, S, 5, S, S);
+            int plane = S * S, batchOffset = b * 5 * plane;
+            if (prevSamples == null) {
+                for (int k = 0; k < xT.length; k++) {
+                    xT[k] = cosT * 0f + sinT * (xT[k] * SIGMA_DATA);
+                    modelInBatch[batchOffset + k] = xT[k] / SIGMA_DATA;
+                }
+            } else {
+                float[] previous = prevSamples.get(b).data;
+                for (int ch = 0; ch < 5; ch++) {
+                    int base = ch * plane;
+                    for (int px = 0; px < plane; px++) {
+                        float weight = previous[5 * plane + px];
+                        float sample = weight > 1e-6f ? previous[base + px] / weight * SIGMA_DATA : 0f;
+                        int k = base + px;
+                        xT[k] = cosT * sample + sinT * (xT[k] * SIGMA_DATA);
+                        modelInBatch[batchOffset + k] = xT[k] / SIGMA_DATA;
                     }
-            }
-
-            // z = noise * sigma_data; x_t = cos(t)*sample + sin(t)*z
-            float[] noise = flatten3D(GaussianNoisePatch.generate(seed + seedOffset, i1, j1, S, S, 5, S, S));
-            float[] xT = new float[5 * S * S];
-            for (int k = 0; k < 5 * S * S; k++) {
-                float z = noise[k] * SIGMA_DATA;
-                xT[k] = cosT * sample[k] + sinT * z;
+                }
             }
             xTArr[b] = xT;
-
-            // model_in = xT / sigma_data
-            for (int k = 0; k < 5 * S * S; k++)
-                modelInBatch[b * 5 * S * S + k] = xT[k] / SIGMA_DATA;
         }
 
-        String chunkList = wis.stream().map(w -> "(" + w[1] + "," + w[2] + ")").collect(Collectors.joining(", "));
-        LOG.debug("Base model called for {} chunks: {}", batch, chunkList);
+        if (LOG.isDebugEnabled()) {
+            String chunkList = wis.stream().map(w -> "(" + w[1] + "," + w[2] + ")").collect(Collectors.joining(", "));
+            LOG.debug("Base model called for {} chunks: {}", batch, chunkList);
+        }
 
         float[] noiseLabels = new float[batch];
-        for (int b = 0; b < batch; b++) noiseLabels[b] = t;
+        Arrays.fill(noiseLabels, t);
 
         float[] predBatch = baseModel.runModel(
                 modelInBatch, new long[]{batch, 5, S, S},
@@ -304,16 +385,15 @@ public final class WorldPipeline implements AutoCloseable {
         List<FloatTensor> results = new ArrayList<>(batch);
         for (int b = 0; b < batch; b++) {
             float[] xT = xTArr[b];
-            float[] newSample = new float[5 * S * S];
-            for (int k = 0; k < 5 * S * S; k++) {
-                float pred = -predBatch[b * 5 * S * S + k];  // base model output is negated
-                newSample[k] = (cosT * xT[k] - sinT * SIGMA_DATA * pred) / SIGMA_DATA;
-            }
-
             FloatTensor out = new FloatTensor(new int[]{6, S, S});
-            for (int ch = 0; ch < 5; ch++)
-                for (int px = 0; px < S * S; px++)
-                    out.data[ch * S * S + px] = newSample[ch * S * S + px] * ww[px];
+            for (int ch = 0; ch < 5; ch++) {
+                int start = ch * S * S;
+                for (int px = 0; px < S * S; px++) {
+                    int k = start + px;
+                    float pred = -predBatch[b * 5 * S * S + k];
+                    out.data[k] = ((cosT * xT[k] - sinT * SIGMA_DATA * pred) / SIGMA_DATA) * ww[px];
+                }
+            }
             System.arraycopy(ww, 0, out.data, 5 * S * S, S * S);
             results.add(out);
         }
@@ -377,7 +457,7 @@ public final class WorldPipeline implements AutoCloseable {
     // =========================================================================
 
     private InfiniteTensor buildDecoderStage() {
-        int S = DECODER_TILE_SIZE, ST = DECODER_TILE_STRIDE, lc = LATENT_COMPRESSION;
+        int S = decoderSide, ST = decoderStride, lc = LATENT_COMPRESSION;
         TensorWindow outWin  = new TensorWindow(new int[]{2, S, S},  new int[]{2, ST, ST});
         TensorWindow inpWin  = new TensorWindow(new int[]{6, S/lc, S/lc}, new int[]{6, ST/lc, ST/lc});
         float[] ww = linearWeightWindow(S);
@@ -389,7 +469,16 @@ public final class WorldPipeline implements AutoCloseable {
     }
 
     private FloatTensor decoderTile(int[] wi, FloatTensor latentSlice, float t, float[] ww) {
-        int S = DECODER_TILE_SIZE, ST = DECODER_TILE_STRIDE, lc = LATENT_COMPRESSION;
+        byte[] cacheKey = null;
+        if (disk != null) {
+            cacheKey = DecoderDiskCache.key(diskNamespace, wi, latentSlice);
+            FloatTensor restored = disk.read(cacheKey);
+            if (restored != null) {
+                tileStore.restoreWindow("init_residual_map", wi, restored);
+                return restored;
+            }
+        }
+        int S = decoderSide, ST = decoderStride, lc = LATENT_COMPRESSION;
         int Slc = S / lc;
         int i1 = wi[1] * ST, j1 = wi[2] * ST;
         float cosT = (float) Math.cos(t), sinT = (float) Math.sin(t);
@@ -403,30 +492,28 @@ public final class WorldPipeline implements AutoCloseable {
             }
 
         // Nearest-neighbor upsample (4, Slc, Slc) → (4, S, S)
-        float[] upsampled = nearestUpsample(latFlat, 4, Slc, Slc, S, S);
+        float[] modelIn = new float[5 * S * S];
+        nearestUpsampleInto(latFlat, 4, Slc, Slc, modelIn, S * S, S, S);
 
         // One flow-matching step (sample starts at zero)
-        float[] noise = flatten3D(GaussianNoisePatch.generate(seed + 5819, i1, j1, S, S, 1, S, S));
-        float[] xT = new float[S * S];
-        for (int k = 0; k < S * S; k++) xT[k] = sinT * noise[k] * SIGMA_DATA;  // sample=0
-
-        // model_in = concat([xT/sigma_data (1,S,S), upsampled (4,S,S)]) → (5,S,S)
-        float[] modelIn = new float[5 * S * S];
-        for (int k = 0; k < S * S; k++) modelIn[k] = xT[k] / SIGMA_DATA;
-        System.arraycopy(upsampled, 0, modelIn, S * S, 4 * S * S);
+        float[] xT = GaussianNoisePatch.generateFlat(seed + 5819, i1, j1, S, S, 1, S, S);
+        for (int k = 0; k < S * S; k++) {
+            xT[k] = sinT * xT[k] * SIGMA_DATA;
+            modelIn[k] = xT[k] / SIGMA_DATA;
+        }
 
         LOG.debug("Decoder model called for chunk ({}, {}) tile pixels [{}, {}]-[{}, {}]", wi[1], wi[2], i1, j1, i1 + S, j1 + S);
         float[] rawPred = decoderModel.runModel(modelIn, new long[]{1, 5, S, S}, new float[]{t}, null, null);
 
         // sample = cos(t)*xT - sin(t)*sigma_data*(-rawPred); then / sigma_data
-        float[] newSample = new float[S * S];
+        FloatTensor result = new FloatTensor(new int[]{2, S, S});
         for (int k = 0; k < S * S; k++) {
             float pred = -rawPred[k];  // decoder model output is negated
-            newSample[k] = (cosT * xT[k] - sinT * SIGMA_DATA * pred) / SIGMA_DATA;
+            float sample = (cosT * xT[k] - sinT * SIGMA_DATA * pred) / SIGMA_DATA;
+            result.data[k] = sample * ww[k];
         }
-        FloatTensor result = new FloatTensor(new int[]{2, S, S});
-        for (int px = 0; px < S * S; px++) result.data[px] = newSample[px] * ww[px];
         System.arraycopy(ww, 0, result.data, S * S, S * S);
+        if (disk != null) disk.offer(cacheKey, result);
         return result;
     }
 
@@ -702,29 +789,18 @@ public final class WorldPipeline implements AutoCloseable {
         return w;
     }
 
-    static float[] flatten3D(float[][][] arr) {
-        int C = arr.length, H = arr[0].length, W = arr[0][0].length;
-        float[] out = new float[C * H * W];
-        for (int c = 0; c < C; c++)
-            for (int r = 0; r < H; r++)
-                System.arraycopy(arr[c][r], 0, out, c * H * W + r * W, W);
-        return out;
-    }
-
     static int appendScaled(float[] out, int off, float[] arr, float scale) {
         for (float v : arr) out[off++] = v * scale;
         return off;
     }
 
-    static float[] nearestUpsample(float[] src, int C, int sH, int sW, int dH, int dW) {
-        float[] dst = new float[C * dH * dW];
+    static void nearestUpsampleInto(float[] src, int C, int sH, int sW, float[] dst, int offset, int dH, int dW) {
         for (int c = 0; c < C; c++)
             for (int r = 0; r < dH; r++) {
                 int sr = r * sH / dH;
                 for (int col = 0; col < dW; col++)
-                    dst[c * dH * dW + r * dW + col] = src[c * sH * sW + sr * sW + col * sW / dW];
+                    dst[offset + (c * dH + r) * dW + col] = src[c * sH * sW + sr * sW + col * sW / dW];
             }
-        return dst;
     }
 
     static float[][] to2D(float[] flat, int H, int W) {
@@ -749,12 +825,17 @@ public final class WorldPipeline implements AutoCloseable {
              + wy*(1-wx)*src[y1][x0] + wy*wx*src[y1][x1];
     }
 
-    @Override
-    public void close() {
-        if (ownModels) {
-            coarseModel.close();
-            baseModel.close();
-            decoderModel.close();
+    private void closeDiskCache() {
+        if (disk != null) {
+            try { disk.close(); }
+            catch (IOException failure) { LOG.warn("Could not close decoder cache", failure); }
+            LOG.info("Decoder disk cache {}", disk.statistics());
+            disk = null;
         }
+    }
+
+    @Override public void close() {
+        closeDiskCache();
+        if (ownedModels != null) ownedModels.closeModels();
     }
 }

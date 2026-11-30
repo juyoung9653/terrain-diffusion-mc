@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import copy
 from pathlib import Path
 import subprocess
 import sys
@@ -16,7 +17,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 from build_evidence import source_fingerprint, input_fingerprint
-from biome_review import budget
+from biome_review import budget, presets
 
 VIEWS = {"aerial", "side", "detail"}
 
@@ -58,6 +59,7 @@ CAPTURE_INPUTS = (
     Path("tools/chunk_profile/java"), Path("tools/chunk_profile/resources"),
     Path("tools/chunk_profile/run.py"), Path("tools/optimization_bench/launch.py"),
     Path("tools/river_planner/prepare-playtest.py"),
+    Path("tools/biome_review/presets.py"),
 )
 BUNDLE_INPUTS = (
     Path("tools/biome_review/bundle.py"), Path("tools/biome_iteration/shore_check.py"),
@@ -300,7 +302,25 @@ def validate_inspection_requests(plan: dict, capture: dict, native_sites: dict[s
             raise ValueError("Inspection request lacks a resolved three-view native site")
 
 
-def _scope_fact_rows(value: dict, label: str) -> dict[str, dict]:
+def _scope_fact_rows(value: dict, label: str, *, allow_outline_followup_legacy: bool = False) -> dict[str, dict]:
+    """Read strict facts, with one lossless legacy baseline envelope adapter.
+
+    The adapter exists only for the pre-existing outline-followup baseline.  It
+    converts the historical kind spelling and coordinate-list metric in memory,
+    after the caller has already verified that file's pinned digest.  New facts
+    and all candidate facts remain subject to the normal strict schema.
+    """
+    if allow_outline_followup_legacy and value.get("kind") == "scoped-biome-outline-followup-baseline-facts":
+        value = copy.deepcopy(value)
+        value["kind"] = "scoped-biome-baseline-facts"
+        for row in value.get("sites", []):
+            metrics = row.get("metrics") if isinstance(row, dict) else None
+            if isinstance(metrics, dict) and "outlineBounds" in metrics:
+                bounds = metrics["outlineBounds"]
+                if (not isinstance(bounds, list) or len(bounds) != 4
+                        or any(type(item) is not int for item in bounds)):
+                    raise ValueError("Malformed legacy outline bounds metric")
+                metrics["outlineBounds"] = json.dumps(bounds, separators=(",", ":"))
     if (value.get("schema") != 1 or value.get("kind") != "scoped-biome-baseline-facts"
             or not isinstance(value.get("seed"), int) or not isinstance(value.get("scale"), int)
             or not isinstance(value.get("artifactSha256"), str)
@@ -332,7 +352,7 @@ def _validate_scope_facts(bundle: dict, scoped: dict, root: Path, plan: dict, ca
     baseline = load(baseline_path)
     candidate_path = checked_file(bundle.get("scopeFacts"), root)
     candidate = load(candidate_path)
-    baseline_rows = _scope_fact_rows(baseline, "baseline")
+    baseline_rows = _scope_fact_rows(baseline, "baseline", allow_outline_followup_legacy=True)
     candidate_rows = _scope_fact_rows(candidate, "candidate")
     expected_ids = {site for criterion in scoped["criteria"] for site in criterion["siteIds"]}
     if not expected_ids.issubset(baseline_rows) or not expected_ids.issubset(candidate_rows):
@@ -369,6 +389,45 @@ def validate_bundle(bundle_path: Path | str, root: Path = ROOT) -> dict:
     return _validate_bundle(bundle_path, root, historical_source=None)
 
 
+def baseline_views(reference, wanted, plan, root):
+    """Resolve original native photographs at the frozen candidate coordinates."""
+    scoped = budget.scope(plan)
+    if not scoped or not isinstance(wanted, list) or not wanted or len(wanted) != len(set(wanted)):
+        raise ValueError("Baseline views need a scoped plan and distinct image IDs")
+    path = checked_file(reference, root)
+    frozen = scoped["baseline"]
+    if reference["sha256"] != frozen["bundleSha256"]:
+        raise ValueError("Photographs differ from the frozen baseline bundle")
+    bundle = load(path)
+    capture = load(checked_file(bundle.get("capture"), root))
+    launch = load(checked_file(bundle.get("launch"), root))
+    native = capture.get("biomeVisualReview", {})
+    if (bundle.get("kind") != "biome-review-bundle" or launch.get("passed") is not True
+            or launch.get("exit_code") != 0 or capture.get("status") != "success"
+            or native.get("status") != "captured" or native.get("coverageGaps")
+            or any(native.get(k) != frozen[k] or bundle.get(k) != frozen[k]
+                   for k in ("artifactSha256", "sourceFingerprint"))
+            or any(native.get(k) != plan.get(k) for k in ("seed", "scale"))):
+        raise ValueError("Baseline photographs lack matching native world provenance")
+    anchors = {s["id"]: (s["x"], s["z"]) for k in ("regressionSites", "explicitSites") for s in plan.get(k, [])}
+    sites = {s["id"]: s for s in native["sites"]}
+    images = {i["id"]: i for i in bundle["images"]}
+    views = []
+    for ident in wanted:
+        image = images.get(ident, {})
+        site_id, view = image.get("siteId"), image.get("view")
+        site = sites.get(site_id, {})
+        location = anchors.get(site_id)
+        if (location is None or location != (site.get("x"), site.get("z"))
+                or location != (image.get("x"), image.get("z")) or view not in VIEWS | {"reference"}):
+            raise ValueError("Baseline view is missing or has different coordinates: " + ident)
+        actual = checked_file(image, root)
+        if not any(i.get("view") == view and Path(i["path"]).resolve() == actual for i in site["images"]):
+            raise ValueError("Baseline view differs from the native screenshot")
+        views.append({"id": "before:" + ident, "path": str(actual), "sha256": image["sha256"]})
+    return views
+
+
 def _validate_bundle(bundle_path: Path | str, root: Path, *, historical_source: str | None) -> dict:
     root = root.resolve()
     bundle = load(bundle_path)
@@ -379,7 +438,8 @@ def _validate_bundle(bundle_path: Path | str, root: Path, *, historical_source: 
         raise ValueError("Biome review sources changed")
     if bundle.get("bundleToolFingerprint") != bundle_tool_fingerprint(root):
         raise ValueError("Biome evidence packaging changed; rebuild the bundle from the capture")
-    manifest = load(checked_file(bundle.get("fixture"), root))
+    manifest_path = checked_file(bundle.get("fixture"), root)
+    manifest = load(manifest_path)
     launch = load(checked_file(bundle.get("launch"), root))
     receipt = load(checked_file(bundle.get("capture"), root))
     plan = load(checked_file(bundle.get("plan"), root))
@@ -412,10 +472,7 @@ def _validate_bundle(bundle_path: Path | str, root: Path, *, historical_source: 
     # A historical review describes its own frozen plan and artifact. The
     # current working diff is only meaningful for a review of the current JAR.
     changed_biomes = changed_biome_resource_ids(root) if historical_source is None else set()
-    omitted_changed_biomes = changed_biomes - set(required_biomes)
-    if omitted_changed_biomes:
-        raise ValueError("Required biome coverage omits changed biome resources: "
-                         + ", ".join(sorted(omitted_changed_biomes)))
+    presets.verify_plan(plan, manifest, manifest_path.parent, root, changed_biomes)
     if capture.get("seed") != manifest.get("seed") or capture.get("scale") != manifest.get("scale"):
         raise ValueError("Capture world identity differs")
     images = bundle.get("images")
@@ -495,6 +552,11 @@ def _validate_bundle(bundle_path: Path | str, root: Path, *, historical_source: 
         item["path"] = str(checked_file(item, root))
     if scoped:
         _validate_scope_facts(bundle, scoped, root, plan, capture)
+    before = [item for item in bundle.get("overviewImages", []) if str(item.get("id", "")).startswith("before:")]
+    if before or "baselineBundle" in bundle:
+        expected = baseline_views(bundle.get("baselineBundle"), [i["id"][7:] for i in before], plan, root)
+        if before != expected:
+            raise ValueError("Supplied baseline photographs differ from the original captured views")
     for overview in bundle.get("overviewImages", []):
         if not overview.get("id") or overview["id"] in seen:
             raise ValueError("Duplicate overview image ID")
@@ -505,14 +567,29 @@ def _validate_bundle(bundle_path: Path | str, root: Path, *, historical_source: 
 
 
 def validate_review(path: Path | str, root: Path = ROOT, artifact: str | None = None) -> dict:
-    return _validate_review(path, root, artifact, historical=False)
+    return _validate_release_review(path, root, artifact, historical=False)
 
 
 def validate_reviewed_baseline(path: Path | str, root: Path, artifact: str) -> dict:
     """Verify a prior direct review for this exact baseline JAR, not the candidate."""
     if not isinstance(artifact, str) or len(artifact) != 64:
         raise ValueError("Historical review requires the baseline artifact digest")
-    return _validate_review(path, root, artifact, historical=True)
+    return _validate_release_review(path, root, artifact, historical=True)
+
+
+def _validate_release_review(path: Path | str, root: Path, artifact: str | None, *, historical: bool) -> dict:
+    path = Path(path).resolve()
+    row = load(path)
+    if row.get("kind") == presets.SET_KIND:
+        expected = artifact if artifact is not None else row.get("artifactSha256")
+        changed = set() if historical else changed_biome_resource_ids(root)
+        presets.verify_set(row, root, expected, changed,
+                           lambda p: _validate_review(p, root, expected, historical=historical))
+        return {"path": str(path), "sha256": digest(path), "artifactSha256": expected,
+                "sourceFingerprint": row["sourceFingerprint"], "verdict": "pass"}
+    if presets.registered(root, row.get("artifactSha256")) or presets.registered(root, artifact):
+        raise ValueError("Release requires the complete registered preset review set")
+    return _validate_review(path, root, artifact, historical=historical)
 
 
 def _validate_review(path: Path | str, root: Path, artifact: str | None, *, historical: bool) -> dict:

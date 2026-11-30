@@ -23,6 +23,7 @@ MANAGED = 'probe-inputs.json'
 PIN = 'keep-probe-inputs.json'
 GUARD = 'archived-model-inputs.json'
 SCHEMA = 1
+RUNTIME_ARCHIVE_SCHEMA = 2
 
 def _link(path: Path) -> bool:
     return path.is_symlink() or (hasattr(path, 'is_junction') and path.is_junction())
@@ -204,13 +205,21 @@ def _archivable(root: Path, run: Path, record: dict) -> tuple[bool, str]:
     return (True, 'eligible')
 
 def _archive(root: Path, run: Path, record: dict) -> tuple[int, int]:
+    from runtime_inputs import remove_inputs, stage_inputs
     models = record['models']
     created = sum(_object(root, item) for item in models)
+    declared = _read(run / 'input-manifest.json').get('sha256', {})
+    runtime, new_bytes = stage_inputs(root, run, declared, server=True)
+    created += new_bytes
     if os.path.lexists(run / GUARD) or os.path.lexists(run / PIN):
         raise ValueError('fixture protection changed before archival')
     marker = {'schema': SCHEMA, 'kind': 'probe-input-archive', 'fixture': _rel(root, run), 'models': models, 'restore_command': 'python -B tools/probe_storage.py restore ' + _rel(root, run), 'created_utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}
+    if runtime:
+        marker['schema'] = RUNTIME_ARCHIVE_SCHEMA
+        marker['runtime_inputs'] = runtime
     _atomic(run / GUARD, marker)
-    removed = 0
+    remove_inputs(root, run, runtime)
+    removed = sum(item['bytes'] for item in runtime)
     for item in models:
         p = _regular(root / item['path'], root)
         if not p.is_file() or p.stat().st_nlink != 1 or p.stat().st_size != item['bytes'] or (sha256(p) != item['sha256']):
@@ -218,9 +227,6 @@ def _archive(root: Path, run: Path, record: dict) -> tuple[int, int]:
         p.unlink()
         removed += item['bytes']
     cache = run / 'terrain-diffusion-models' / 'onnx-cache'
-    declared = _read(run / 'input-manifest.json').get('sha256', {})
-    if not isinstance(declared, dict):
-        declared = {}
     if cache.is_dir() and (not _link(cache)):
         allowed = {f"{Path(x['name']).stem.split('_')[0]}-{v}-{x['sha256'][:16]}.onnx" for x in models for v in ('1.20.0', 'unknown')}
         for p in cache.iterdir():
@@ -231,14 +237,15 @@ def _archive(root: Path, run: Path, record: dict) -> tuple[int, int]:
     return removed, created
 
 def maintain(root: Path, family: str, runs: list[Path], *, keep_inputs: bool=False, keep_latest: int=2) -> dict:
+    from runtime_inputs import historical_paths, historical_source
     if family not in FAMILIES or type(keep_latest) is not int or keep_latest < 0:
         raise ValueError('invalid retention policy')
     root = _root(root)
     supplied = [_run(root, family, path) for path in runs]
-    protected = _legacy_protected(root)
+    protected = historical_paths(root)
     registered, skipped = ([], [])
     for run in supplied:
-        if _rel(root, run) in protected:
+        if historical_source(root, run, protected):
             skipped.append({'run': run.name, 'reason': 'legacy_protected'})
             continue
         if os.path.lexists(run / GUARD):
@@ -264,7 +271,7 @@ def maintain(root: Path, family: str, runs: list[Path], *, keep_inputs: bool=Fal
     for run, record in _managed(root, family):
         if record.get('schema') != SCHEMA or record.get('kind') != 'probe-inputs' or record.get('family') != family or (record.get('run') != _rel(root, run)) or (type(record.get('recorded_ns')) is not int):
             continue
-        ok, reason = (False, 'legacy_protected') if _rel(root, run) in protected else _archivable(root, run, record)
+        ok, reason = (False, 'legacy_protected') if historical_source(root, run, protected) else _archivable(root, run, record)
         if ok:
             eligible.append((run, record))
         else:
@@ -281,13 +288,17 @@ def maintain(root: Path, family: str, runs: list[Path], *, keep_inputs: bool=Fal
             'keep_latest': keep_latest}
 
 def restore(root: Path, run: Path) -> dict:
+    from runtime_inputs import restore_inputs
     root = _root(root)
     family = run.parent.name
     run = _run(root, family, run)
     rel = _rel(root, run)
     marker = _read(run / GUARD)
-    if marker.get('schema') != SCHEMA or marker.get('kind') != 'probe-input-archive' or marker.get('fixture') != rel or (not isinstance(marker.get('models'), list)) or (not marker['models']):
+    if marker.get('schema') not in (SCHEMA, RUNTIME_ARCHIVE_SCHEMA) or marker.get('kind') != 'probe-input-archive' or marker.get('fixture') != rel or (not isinstance(marker.get('models'), list)) or (not marker['models']):
         raise ValueError('not a managed probe archive')
+    runtime = marker.get('runtime_inputs', [])
+    if not isinstance(runtime, list) or (marker['schema'] == RUNTIME_ARCHIVE_SCHEMA and not runtime):
+        raise ValueError('invalid runtime archive file list')
     pending = []
     seen = set()
     for item in marker['models']:
@@ -309,6 +320,7 @@ def restore(root: Path, run: Path) -> dict:
                 raise ValueError('refusing changed restore target')
         else:
             pending.append((item, source, target))
+    runtime_count = restore_inputs(root, run, runtime)
     for item, source, target in pending:
         _regular(target, root)
         target.parent.mkdir(exist_ok=True)
@@ -333,12 +345,15 @@ def restore(root: Path, run: Path) -> dict:
                 or target.stat().st_size != item['bytes'] or sha256(target) != item['sha256']):
             raise ValueError('final restore mismatch')
     (run / GUARD).unlink()
-    return {'run': rel, 'restored': len(pending)}
+    result = {'run': rel, 'restored': len(pending)}
+    if runtime_count:
+        result['restored_runtime_files'] = runtime_count
+    return result
 
 def inventory(root: Path) -> dict:
     root = _root(root)
     build = _regular(root / 'build', root)
-    totals = {k: 0 for k in ('models', 'onnx_cache', 'mods', 'world', 'other')}
+    totals = {k: 0 for k in ('models', 'onnx_cache', 'mods', 'world', 'shared_inputs', 'other')}
     unique = {k: 0 for k in totals}
     seen = set()
     folders = {}
@@ -354,7 +369,20 @@ def inventory(root: Path) -> dict:
                 continue
             st = path.stat(follow_symlinks=False)
             parts = path.relative_to(build).parts
-            group = 'onnx_cache' if 'onnx-cache' in parts else 'models' if 'terrain-diffusion-models' in parts or parts[:2] == ('probe-inputs', 'models') else 'mods' if 'mods' in parts else 'world' if 'world' in parts or 'saves' in parts else 'other'
+            if (len(parts) == 3 and parts[0] == 'probe-inputs'
+                    and parts[1] in ('models', 'chunk-profile-onnx-cache', 'runtime-objects')
+                    and re.fullmatch(r'[0-9a-f]{64}' + ('' if parts[1] == 'runtime-objects' else r'\.onnx'), name)):
+                group = 'shared_inputs'
+            elif 'onnx-cache' in parts:
+                group = 'onnx_cache'
+            elif 'terrain-diffusion-models' in parts:
+                group = 'models'
+            elif 'mods' in parts:
+                group = 'mods'
+            elif 'world' in parts or 'saves' in parts:
+                group = 'world'
+            else:
+                group = 'other'
             totals[group] += st.st_size
             if (st.st_dev, st.st_ino) not in seen:
                 unique[group] += st.st_size
@@ -389,6 +417,8 @@ def main() -> None:
                 else:
                     path.unlink(missing_ok=True)
                 result = {'run': _rel(root, run), 'pinned': args.command == 'pin'}
+                if args.command == 'unpin':
+                    result['storage'] = maintain(root, family, [])
     print(json.dumps(result, indent=2))
 if __name__ == '__main__':
     main()

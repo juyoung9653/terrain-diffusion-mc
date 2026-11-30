@@ -16,6 +16,20 @@ public final class TerralithBiomeClassifier {
     private static final List<String> NAMES = names();
     private static final Map<String, List<Entry>> GROUPS = groups();
     private static final List<Entry> CAVE_ENTRIES = GROUPS.get("cave");
+    private static final CaveRegions LEGACY_CAVES = new CaveRegions(0, 71131, 71131);
+
+    /** Independent Voronoi-site and weighted-variant salts for one TD world or preview. */
+    public record CaveRegions(long worldSeed, int sites, int variants) {
+        public static CaveRegions forSeed(long seed) {
+            return new CaveRegions(seed, fold(seed ^ 0xA331C40F7113L), fold(seed ^ 0xDB492E11AC07L));
+        }
+
+        private static int fold(long value) {
+            value = (value ^ value >>> 30) * 0xBF58476D1CE4E5B9L;
+            value = (value ^ value >>> 27) * 0x94D049BB133111EBL;
+            return (int) (value ^ value >>> 31);
+        }
+    }
 
     private TerralithBiomeClassifier() { }
 
@@ -64,16 +78,22 @@ public final class TerralithBiomeClassifier {
 
     /** Returns a cave alternative only well below a non-ocean surface. */
     public static short selectCave(int blockX, int blockY, int blockZ, int surfaceY, short surfaceBiome) {
-        int depth = surfaceY - blockY;
-        if (blockY < -60 || depth < 16 || isOcean(surfaceBiome) || (surfaceBiome == 0 && surfaceY <= 63)) return 0;
-        return pickCave(blockX, blockY, blockZ);
+        return caveAt(blockX, blockY, blockZ, blockY, surfaceY, surfaceBiome, false, LEGACY_CAVES);
     }
 
     /** Deep profiles use mineral cave biomes; legacy worlds retain the original cutoff. */
     public static short selectCave(int x, int y, int z, int surfaceY, short surfaceBiome, boolean underground) {
-        if (!underground || y >= -60) return selectCave(x, y, z, surfaceY, surfaceBiome);
+        return caveAt(x, y, z, y, surfaceY, surfaceBiome, underground, LEGACY_CAVES);
+    }
+
+    private static short caveAt(int x, int regionY, int z, int y, int surfaceY, short surfaceBiome,
+                                boolean underground, CaveRegions regions) {
+        if (!underground || y >= -60) {
+            if (y < -60 || surfaceY - y < 16 || isOcean(surfaceBiome) || (surfaceBiome == 0 && surfaceY <= 63)) return 0;
+            return pickCave(x, regionY, z, y, regions);
+        }
         if (surfaceY - y < 24) return 0;
-        int choice = Math.floorMod(caveRegionHash(x, y, z), 4);
+        int choice = Math.floorMod(caveRegionHash(x, regionY, z, regions), 4);
         String name = switch (choice) {
             case 0 -> "cave/andesite_caves";
             case 1 -> "cave/diorite_caves";
@@ -88,10 +108,16 @@ public final class TerralithBiomeClassifier {
     public static short selectCave(int x, int y, int z, int surfaceY, short surfaceBiome,
                                    boolean underground, int scale) {
         if (!underground) return selectCave(x, y, z, surfaceY, surfaceBiome);
-        if (scale < 1 || scale > 6) throw new IllegalArgumentException("Invalid underground scale: " + scale);
-        if (surfaceY - y < 24) return 0;
-        return selectCave(Math.floorDiv(x, scale), 63 + Math.floorDiv(y - 63, scale),
-                Math.floorDiv(z, scale), 63 + Math.floorDiv(surfaceY - 63, scale), surfaceBiome, true);
+        return selectCave(x, y, z, surfaceY, surfaceBiome, true, scale, LEGACY_CAVES);
+    }
+
+    public static short selectCave(int x, int y, int z, int surfaceY, short surfaceBiome,
+                                   boolean underground, int scale, CaveRegions regions) {
+        if (scale < 1 || scale > 6) throw new IllegalArgumentException("Invalid cave-region scale: " + scale);
+        if (underground && surfaceY - y < 24) return 0;
+        int regionY = 63 + Math.floorDiv(y - 63, scale);
+        return caveAt(Math.floorDiv(x, scale), regionY, Math.floorDiv(z, scale), underground ? regionY : y,
+                underground ? 63 + Math.floorDiv(surfaceY - 63, scale) : surfaceY, surfaceBiome, underground, regions);
     }
 
     private static String group(int blockX, int blockZ, short base, float elevation, float slope, float temp, float precip, float pCv, boolean coastal) {
@@ -137,10 +163,10 @@ public final class TerralithBiomeClassifier {
         return 0;
     }
 
-    private static short pickCave(int blockX, int blockY, int blockZ) {
+    private static short pickCave(int x, int regionY, int z, int blockY, CaveRegions regions) {
         int total = 0;
         for (Entry entry : CAVE_ENTRIES) if (blockY >= entry.e0 && blockY <= entry.e1) total += entry.weight;
-        int choice = Math.floorMod(caveRegionHash(blockX, blockY, blockZ), total);
+        int choice = Math.floorMod(caveRegionHash(x, regionY, z, regions), total);
         for (Entry entry : CAVE_ENTRIES) if (blockY >= entry.e0 && blockY <= entry.e1 && (choice -= entry.weight) < 0) return entry.id;
         return 0;
     }
@@ -171,20 +197,21 @@ public final class TerralithBiomeClassifier {
     }
 
     /** Jittered 3D regions avoid axis-aligned stacks of underground biome slabs. */
-    private static int caveRegionHash(int x, int y, int z) {
+    private static int caveRegionHash(int x, int y, int z, CaveRegions regions) {
         final int size = 96, cx = Math.floorDiv(x, size), cy = Math.floorDiv(y, size), cz = Math.floorDiv(z, size);
-        long best = Long.MAX_VALUE; int selected = 0;
+        long best = Long.MAX_VALUE;
+        int ownerX = 0, ownerY = 0, ownerZ = 0;
         for (int dz = -1; dz <= 1; dz++) for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
             int gx = cx + dx, gy = cy + dy, gz = cz + dz;
-            int h = cellHash(gx * size, gy * size, gz * size, size, 71131);
+            int h = cellHash(gx * size, gy * size, gz * size, size, regions.sites());
             int sx = gx * size + size / 4 + Math.floorMod(h, size / 2);
             int sy = gy * size + size / 4 + Math.floorMod(Integer.rotateLeft(h, 10), size / 2);
             int sz = gz * size + size / 4 + Math.floorMod(Integer.rotateLeft(h, 20), size / 2);
             long xx = (long) x - sx, yy = (long) y - sy, zz = (long) z - sz;
             long distance = xx * xx + yy * yy + zz * zz;
-            if (distance < best) { best = distance; selected = h; }
+            if (distance < best) { best = distance; ownerX = gx; ownerY = gy; ownerZ = gz; }
         }
-        return selected;
+        return cellHash(ownerX * size, ownerY * size, ownerZ * size, size, regions.variants());
     }
 
     private static List<Entry> load() {

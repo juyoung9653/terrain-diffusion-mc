@@ -14,25 +14,6 @@ from pathlib import Path
 from model_retention_java_test import ROOT, ONNX_MODEL, SOURCES as BASE_SOURCES
 
 SOURCES = dict(BASE_SOURCES)
-SOURCES["ai/onnxruntime/OrtSession.java"] = r'''
-package ai.onnxruntime;
-import java.util.*; import java.util.concurrent.*; import ai.onnxruntime.providers.*;
-public class OrtSession implements AutoCloseable {
-  public static int creates, closes; public static volatile CountDownLatch runEntered, allowRun; public boolean closed;
-  private final byte[] bytes; public OrtSession(byte[] b) { bytes=b.clone(); creates++; }
-  public Result run(Map<String, OnnxTensor> feed) { if (closed) throw new AssertionError("run closed session"); CountDownLatch entered=runEntered, allowed=allowRun; if (entered != null) { entered.countDown(); try { if (!allowed.await(5, TimeUnit.SECONDS)) throw new AssertionError("run latch timeout"); } catch (InterruptedException e) { throw new AssertionError(e); } } return new Result(feed.get("x")); }
-  public void close() throws OrtException { if (!closed) { closed=true; closes++; } }
-  public static class SessionOptions implements AutoCloseable {
-    public enum OptLevel { EXTENDED_OPT, ALL_OPT } public String optimizedPath;
-    public void setOptimizationLevel(OptLevel x) {} public void setOptimizedModelFilePath(String x) { optimizedPath=x; }
-    public void addCUDA(OrtCUDAProviderOptions x) {} public void addDirectML(int x) {}
-    public void addCoreML(java.util.EnumSet<CoreMLFlags> x) {} public void close() {}
-  }
-  public static class Result implements AutoCloseable { private final OnnxTensor out; Result(OnnxTensor x) { out=x; }
-    public Object get(int i) { return out; } public void close() {}
-  }
-}
-'''
 SOURCES["Harness.java"] = r'''
 import ai.onnxruntime.*; import com.github.xandergos.terraindiffusionmc.config.TerrainDiffusionConfig;
 import com.github.xandergos.terraindiffusionmc.pipeline.*; import java.lang.reflect.*; import java.nio.file.*; import java.util.concurrent.*; import java.util.concurrent.atomic.AtomicReference;
@@ -98,6 +79,7 @@ public final class Harness {
     try { resident.run(args(10f)); throw new AssertionError("closed model resurrected"); }
     catch(IllegalStateException expected) {}
     slot.close(); cpu.close();
+    if (OrtSession.SessionOptions.live!=0) throw new AssertionError("idle lifecycle leaked options");
     System.out.println("gpu_idle_eviction_java_test: PASS");
   }
 }

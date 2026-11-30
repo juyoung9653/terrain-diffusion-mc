@@ -461,6 +461,16 @@ def surface_checks(run: Path, args, check_receipt):
         status = streams_profile_receipt(path, natural_rivers=getattr(args, "natural_rivers", None))
         if status != "success":
             return status
+        if getattr(args, "grove_profile_audit", False):
+            rows = (json.loads(line) for line in path.read_text(encoding="utf-8").splitlines())
+            grove = [row for row in rows if row.get("event") == "grove_profile_audit"]
+            if (len(grove) != 1 or grove[0].get("status") != "passed"
+                    or grove[0].get("savedProfile") != 2
+                    or grove[0].get("legacyId31") != "minecraft:grove"
+                    or grove[0].get("newId31") != "terrain-diffusion-mc:dry_grove"
+                    or grove[0].get("vanillaPrecipitation") != "snow"
+                    or grove[0].get("tdPrecipitation") != "none"):
+                return "grove_profile_evidence_missing_or_invalid"
         if (getattr(args, "natural_rivers", None) == "true"
                 and state.get("fixture_preflight", {}).get("effectiveCachePolicy",
                         getattr(args, "expect_river_cache", None)) == "fresh"):
@@ -631,6 +641,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--preflight-only", action="store_true", help="validate inputs and static contracts without launching Minecraft")
     parser.add_argument("--surface-audit", action="store_true",
                         help="require complete surface/ecology columns and a natural river export")
+    parser.add_argument("--grove-profile-audit", action="store_true",
+                        help="check legacy and new grove keys, climate, tags and saved biome-source round-trip")
     parser.add_argument("--verify-restart", action="store_true",
                         help="compare a prior successful surface audit against one restart")
     parser.add_argument("--network-audit", action="store_true",
@@ -660,6 +672,10 @@ def main(argv: list[str] | None = None) -> int:
                         help="require native water settlement for 100 ticks in fixed chunks")
     parser.add_argument("--river-bed-material-audit", action="store_true",
                         help="after --settle-water, reject actual water bottoms on grass blocks")
+    parser.add_argument("--structure-spacing-site", metavar="STRUCTURE@CHUNK_X,CHUNK_Z",
+                        help="after water settlement, measure a naturally generated tagged structure and vanilla locate")
+    parser.add_argument("--hydrology-observations", action="store_true",
+                        help="observe native width, lake-cap selection and real unoccupied boat drift after the fixed settlement audit")
     parser.add_argument("--river-regression-audit", action="store_true",
                         help="post-settlement receipt for the fixed river screenshot regression")
     parser.add_argument("--vanilla-kelp-audit", action="store_true",
@@ -706,6 +722,11 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError("settle-water requires fixed chunks or block-sites")
         if args.river_bed_material_audit and (not args.settle_water or not args.chunks):
             raise ValueError("river-bed-material-audit requires --settle-water and fixed chunks or block-sites")
+        if args.structure_spacing_site and (not args.settle_water or not re.fullmatch(
+                r"[a-z0-9_.-]+:[a-z0-9_./-]+@-?\d+,-?\d+", args.structure_spacing_site)):
+            raise ValueError("structure spacing observation requires settlement and STRUCTURE@CHUNK_X,CHUNK_Z")
+        if args.hydrology_observations and not (args.settle_water and args.chunks):
+            raise ValueError("hydrology observations require settled fixed chunks")
         if args.river_regression_audit:
             if not args.settle_water or not explicit_chunks or not args.chunks:
                 raise ValueError("river-regression-audit requires --settle-water and explicit fixed chunks")
@@ -769,6 +790,8 @@ def main(argv: list[str] | None = None) -> int:
             options.append(f"-PtdProbe.chunks={args.chunks}")
         if args.natural_rivers is not None:
             options.append(f"-PtdRiver.natural={args.natural_rivers}")
+        if args.grove_profile_audit:
+            options.append("-PtdProbe.groveProfileAudit=true")
         if args.surface_audit:
             options.extend(("-PtdProbe.surfaceAudit=true", "-PtdProbe.ecologyAudit=true",
                             "-PtdProbe.naturalRiverAudit=true"))
@@ -805,6 +828,10 @@ def main(argv: list[str] | None = None) -> int:
             options.append("-PtdProbe.settleWater=true")
         if args.river_bed_material_audit:
             options.append("-PtdProbe.riverBedMaterialAudit=true")
+        if args.structure_spacing_site:
+            options.append(f"-PtdProbe.structureSpacingSite={args.structure_spacing_site}")
+        if args.hydrology_observations:
+            options.append("-PtdProbe.hydrologyObservations=true")
         if args.river_regression_audit:
             options.append("-PtdProbe.riverRegressionAudit=true")
         if args.vanilla_kelp_audit:

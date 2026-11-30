@@ -117,17 +117,31 @@ public final class PipelineModels implements AutoCloseable {
         if (interrupted) Thread.currentThread().interrupt();
     }
 
-    private PipelineModels() {
+    PipelineModels() {
         ModelAssetManager.ensureAssetsReady();
-        this.coarseModel = new OnnxModel(ModelAssetManager.resolveAssetPath(COARSE_FILE_NAME), "coarse");
-        this.baseModel = new OnnxModel(ModelAssetManager.resolveAssetPath(BASE_FILE_NAME), "base");
-        this.decoderModel = new OnnxModel(ModelAssetManager.resolveDecoderAssetPath(), "decoder",
-                ModelAssetManager.decoderUsesPreoptimizedGpuGraph());
+        coarseModel = new OnnxModel(ModelAssetManager.resolveAssetPath(COARSE_FILE_NAME), "coarse");
+        OnnxModel base = null;
+        try {
+            base = new OnnxModel(ModelAssetManager.resolveAssetPath(BASE_FILE_NAME), "base");
+            decoderModel = new OnnxModel(ModelAssetManager.resolveDecoderAssetPath(), "decoder",
+                    ModelAssetManager.decoderUsesPreoptimizedGpuGraph());
+            baseModel = base;
+        } catch (RuntimeException | Error failure) {
+            if (base != null) base.close();
+            coarseModel.close();
+            throw failure;
+        }
     }
 
     public OnnxModel getCoarseModel() { return coarseModel; }
     public OnnxModel getBaseModel() { return baseModel; }
     public OnnxModel getDecoderModel() { return decoderModel; }
+
+    void closeModels() {
+        decoderModel.close();
+        baseModel.close();
+        coarseModel.close();
+    }
 
     @Override
     public void close() {
@@ -135,9 +149,7 @@ public final class PipelineModels implements AutoCloseable {
             if (INSTANCE != this) return;
             LOG.info("Closing terrain-diffusion ML models");
             try {
-                coarseModel.close();
-                baseModel.close();
-                decoderModel.close();
+                closeModels();
             } finally {
                 INSTANCE = null;
                 loadStarted = false;

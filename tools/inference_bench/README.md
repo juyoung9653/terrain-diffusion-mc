@@ -177,6 +177,39 @@ records the separate model and clone-only config override.
 
 ## Applied local integration
 
+### Decoder and latent window experiments
+
+The standard generator uses the blended two-step latent sampler and 256-pixel
+decoder windows at stride 192. The following JVM properties apply when opening
+either an existing or a new Terrain Diffusion world.
+
+| JVM property | Default | Effect |
+| --- | --- | --- |
+| `td.inference.latentSampler` | `blended` | `local_two_step` passes each first window into its own second step. `one_step` removes the second base-model evaluation. Both change elevations. |
+| `td.inference.decoderSide` | `256` | Selects 256 or 512 native pixels per decoder window. The larger shape uses more device memory and changes elevations. |
+| `td.inference.decoderStride` | Three quarters of the side | Changes overlap. Use a multiple of the latent compression, from half the side up to one less than the side. |
+| `td.inference.decoderDiskMiB` | `0` | A positive byte budget in MiB enables a bounded cache for published 256-pixel decoder windows with resident CUDA models. `td.inference.decoderDiskReadOnly=true` reads a previously populated cache. |
+| `td.inference.directionalPrefetch` | `false` | Allows a single moving Overworld player to warm one adjacent reference tile on an idle inference worker. The server log reports admitted requests and reused tiles when the world closes. |
+| `td.inference.disableDecoderBufferReuse` | `false` | Restores per-call host tensor creation for comparative measurements. |
+
+The disk cache checks the actual upstream latent bytes. The base model can return
+slightly different results when neighbouring requests change batch composition.
+A checksum covers the complete stored decoder result. Seed, stage, model hashes,
+conditioning map, window settings and backend identity also participate in the
+key. The regular generation path handles a cache miss, a damaged slot or a busy
+cache file. Preview sessions use their own memory caches.
+
+`benchmark_device_buffers.py` compares host transfers, device I/O binding and
+CUDA Graph on real captured decoder inputs. `prepare_base_conv_fp16.py` converts
+materialized Conv parameters in the runtime-optimized base graph, and
+`benchmark_base_precision.py` checks it with real latent inputs and their
+58-component conditioning. Each writes to a separate output directory. For the
+device benchmark, use the captured model named in its input manifest. CUDA
+Graph requires a CUDA partition that covers all compute nodes and stable device
+addresses. [ONNX Runtime CUDA execution provider](https://onnxruntime.ai/docs/execution-providers/CUDA-ExecutionProvider.html)
+
+### Earlier FP16 decoder integration
+
 The final `td-fp16-apply-fp16-c` fullpack fixture completed successfully with 288
 mods, scale 1, shaders disabled and 128 requested FULL chunks. Logs confirm the
 pinned FP16 SHA, CUDA, and bypass of CPU graph optimization. Decoder means were

@@ -16,6 +16,8 @@ import sys
 import time
 
 ROOT=Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+from runtime_inputs import archived_model_sources, retire
 SOURCE=ROOT/"common/src/main/java/com/github/xandergos/terraindiffusionmc/pipeline/WorldPipeline.java"
 RUNNER=Path(__file__).with_name("DecoderInputCapture.java")
 STUBS=Path(__file__).with_name("capture_stubs")
@@ -42,11 +44,12 @@ def require(path:Path,label:str)->None:
 
 
 def copy_models(source:Path,target:Path,decoder_override:Path|None)->tuple[dict[str,str],str]:
+    archived = archived_model_sources(ROOT, source)
     target.mkdir(parents=True)
     hashes={}
     for name in ("coarse_model.onnx","base_model.onnx","decoder_model.onnx",
                  "world_pipeline_config.json","pipeline_data.json"):
-        origin=decoder_override if name=="decoder_model.onnx" and decoder_override is not None else source/name
+        origin=decoder_override if name=="decoder_model.onnx" and decoder_override is not None else archived.get(name, source/name)
         require(origin,"pinned capture asset")
         destination=target/name
         shutil.copy2(origin,destination)
@@ -76,6 +79,7 @@ def main()->int:
                         help="skip CPU optimization of an already optimized FP16 decoder; recorded at preparation")
     parser.add_argument("--java-home",type=Path,default=Path(r"C:\Program Files\Java\jdk-21"))
     parser.add_argument("--capture",action="store_true",help="run GPU capture after compiling; omitted by default")
+    parser.add_argument("--keep-inputs", action="store_true", help="keep bulk inputs of this completed capture in place")
     parser.add_argument("--max-per-region",type=int,default=4)
     parser.add_argument("--timeout",type=int,default=600,help="GPU capture timeout in seconds")
     args=parser.parse_args()
@@ -99,6 +103,7 @@ def main()->int:
                                                args.decoder_model.resolve() if args.decoder_model else None)
         generated=output/"src/com/github/xandergos/terraindiffusionmc/pipeline/WorldPipeline.java"
         pipeline_sha=inject_pipeline(generated)
+        shutil.copy2(SOURCE.with_name("PipelineModels.java"), generated.with_name("PipelineModels.java"))
         shutil.copy2(RUNNER,output/"src/com/github/xandergos/terraindiffusionmc/pipeline/DecoderInputCapture.java")
         for stub in STUBS.rglob("*.java"):
             copied=output/"src"/stub.relative_to(STUBS); copied.parent.mkdir(parents=True,exist_ok=True); shutil.copy2(stub,copied)
@@ -157,6 +162,9 @@ def main()->int:
     if completed.returncode: raise SystemExit(f"capture failed; see {output/'capture-stdout.log'}")
     manifest=output/"manifest.json"
     if not manifest.is_file(): raise SystemExit("capture exited without manifest")
+    if output.is_relative_to(ROOT / "build/inference-bench"):
+        with exclusive_lock(ROOT):
+            retire(ROOT, output, keep=args.keep_inputs)
     print(manifest); return 0
 
 

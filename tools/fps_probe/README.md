@@ -6,6 +6,19 @@ Prism instance. Snapshot and run directories are immutable inputs or fresh
 outputs; failed runs are retained for inspection. Do not launch concurrent Java
 or GPU workloads during a comparison.
 
+For a shader-on terrain comparison, run `current_run.py snapshot` once and
+reuse its immutable template for four `current_run.py run` trials. Set
+`--live-world --terrain-chunk X Z` and alternate `--inference-offload` in
+the order `false true true false`. Use the same saved camera, sample duration
+and previously ungenerated chunk in every trial. At the start of frame
+sampling the integrated server requests that chunk at FULL status.
+`terrain-workload.json` records its completion time, selected precision,
+  effective residency, provider and ONNX counters at submission and FULL
+  completion. Its sample offset locates that interval in the frame CSV.
+  For a repeatable moving view use `--camera-travel DX DZ` to translate the
+  camera in blocks over the full sample. Check the recorded final position,
+  completed work and per-model call counts before comparing frame times.
+
 ```powershell
 python tools/fps_probe/run.py snapshot --world 'SAVE NAME'
 python tools/fps_probe/run.py run baseline

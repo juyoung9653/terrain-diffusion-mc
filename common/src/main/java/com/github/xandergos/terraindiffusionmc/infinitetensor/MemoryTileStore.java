@@ -164,6 +164,11 @@ public class MemoryTileStore {
         if (windowTelemetry != null) windowTelemetry.published(id, key);
     }
 
+    /** Restores a previously computed result before normal publication, without counting inference. */
+    public void restoreWindow(String id, int[] index, FloatTensor restored) {
+        if (windowCaches.get(id).putIfAbsent(toKey(index), restored) == null) cacheSizes.get(id)[0] += restored.byteSize();
+    }
+
     /** Returns how many windows have been newly computed and cached. */
     public long getTotalComputedWindowCount() {
         return totalComputedWindowCount.get();

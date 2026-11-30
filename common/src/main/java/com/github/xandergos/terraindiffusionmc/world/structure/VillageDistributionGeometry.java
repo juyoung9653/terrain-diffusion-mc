@@ -84,7 +84,7 @@ public final class VillageDistributionGeometry {
         return Group.DISTINCTIVE;
     }
 
-    /** Draw only after both groups have been assessed for local viability. */
+    /** The same cell draw selects the preferred group and resolves the full availability census. */
     public static Group choose(long seed,int cellX,int cellZ,int basicPercent,boolean basic,boolean distinctive) {
         if (basicPercent<0 || basicPercent>100) throw new IllegalArgumentException("Invalid basic share");
         if (basicPercent==0) return distinctive ? Group.DISTINCTIVE : null;

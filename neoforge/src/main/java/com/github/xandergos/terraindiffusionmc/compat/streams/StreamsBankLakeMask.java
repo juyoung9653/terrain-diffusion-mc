@@ -80,6 +80,24 @@ final class StreamsBankLakeMask {
         return false;
     }
 
+    /** Version 2.17.3 has a scalar lake surface and uses MIN_VALUE for no lake. */
+    private static final ClassValue<Method> LAKE_SURFACE_2173 = new ClassValue<>() {
+        @Override protected Method computeValue(Class<?> type) {
+            try { return type.getMethod("lakeSurfaceAt", int.class, int.class); }
+            catch (NoSuchMethodException failure) { throw new IllegalStateException("Unsupported Streams 2.17.3 lake lookup", failure); }
+        }
+    };
+
+    static boolean nearColumn2173(Object engine, int x, int z, int radius) throws ReflectiveOperationException {
+        Method surface = LAKE_SURFACE_2173.get(engine.getClass());
+        for (int dx = -radius; dx <= radius; dx++) for (int dz = -radius; dz <= radius; dz++) {
+            if (dx * dx + dz * dz <= radius * radius
+                    && ((Number) surface.invoke(engine, x + dx, z + dz)).intValue() != Integer.MIN_VALUE)
+                return true;
+        }
+        return false;
+    }
+
     /** Small on-demand buffer for the native dry-write hook, which has no chunk-scoped pass. */
     static boolean nearColumn(Object engine, int x, int z, int radius) throws ReflectiveOperationException {
         Method lakeAt = LAKE_AT.get(engine.getClass());

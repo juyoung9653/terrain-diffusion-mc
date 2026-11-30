@@ -3,6 +3,7 @@ package com.github.xandergos.terraindiffusionmc.world.ecology;
 import com.github.xandergos.terraindiffusionmc.pipeline.EcologyClassifier;
 import com.github.xandergos.terraindiffusionmc.pipeline.WetlandEcology;
 import com.github.xandergos.terraindiffusionmc.world.WorldScaleManager;
+import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSources;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.Registry;
@@ -47,10 +48,15 @@ public final class EcoTreesFeature extends Feature<NoneFeatureConfiguration> {
     public boolean place(FeaturePlaceContext<NoneFeatureConfiguration> context) {
         BlockPos origin = context.origin();
         ChunkGenerator generator = context.chunkGenerator();
-        EcologyClassifier.Sample sample = NaturalEcology.sample(generator, origin.getX(), origin.getZ());
-        if (sample == null || context.random().nextFloat() >= FeatureEcologyMath.treePlacementChance(
-                sample.treeCover(), context.level().getSeed(), origin.getX(), origin.getZ(),
-                WorldScaleManager.getCurrentScale())) return false;
+        var surface = NaturalEcology.surfaceSample(generator, origin.getX(), origin.getZ());
+        if (surface == null || surface.climate().biomeId() == 0) return false;
+        EcologyClassifier.Sample sample = surface.climate();
+        float chance = FeatureEcologyMath.treePlacementChance(sample.treeCover(), context.level().getSeed(),
+                origin.getX(), origin.getZ(), WorldScaleManager.getCurrentScale());
+        var source = TerrainDiffusionBiomeSources.find(generator.getBiomeSource());
+        if (source.naturalTerrainProfile() >= 2 && source.ecologyShowcase().isEmpty())
+            chance *= FeatureEcologyMath.alpineTreeEstablishment(surface.elevation(), sample.temperature(), sample.treeCover());
+        if (context.random().nextFloat() >= chance) return false;
 
         WorldGenLevel level = context.level();
         Registry<ConfiguredFeature<?, ?>> registry = level.registryAccess().registryOrThrow(Registries.CONFIGURED_FEATURE);

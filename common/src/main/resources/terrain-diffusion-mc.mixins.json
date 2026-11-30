@@ -21,6 +21,7 @@
     "StructureTemplatePaletteAccess",
     "ListPoolElementsAccess",
     "StructureTerrainSurfaceMixin",
+    "RegionalSurfaceRuleMixin",
     "DeepOceanFluidPickerMixin",
     "UndergroundGenerationMixin",
     "UndergroundRiverCarverMixin",

@@ -14,7 +14,7 @@ public final class WorldScaleManager {
 
     private static volatile int currentScale = DEFAULT_SCALE;
     private static volatile boolean fastGroundSampling;
-    private static volatile boolean naturalTerrain;
+    private static volatile int naturalTerrainProfile;
 
     private WorldScaleManager() {
     }
@@ -38,7 +38,18 @@ public final class WorldScaleManager {
         currentScale = clampScale(worldScaleSettingsState.getScale());
         fastGroundSampling = worldScaleSettingsState.isFastGroundSampling();
         var source = TerrainDiffusionBiomeSources.find(serverWorld.getChunkSource().getGenerator().getBiomeSource());
-        naturalTerrain = source != null && source.naturalBiomes();
+        naturalTerrainProfile = source == null ? 0 : source.naturalTerrainProfile();
+        if (source != null) {
+            source.bindRegionalSurfaces(serverWorld.registryAccess());
+            ((RegionalSurfaceSystem) (Object) serverWorld.getChunkSource().randomState().surfaceSystem())
+                    .terrainDiffusion$bindRegionalSource(source);
+            var structures = (com.github.xandergos.terraindiffusionmc.world.structure.ScaledStructureState)
+                    (Object) serverWorld.getChunkSource().getGeneratorState();
+            var path = serverWorld.getServer().getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT)
+                    .resolve("data").resolve(com.github.xandergos.terraindiffusionmc.world.structure.SettlementRiverPlan.FILE);
+            structures.terrainDiffusion$bindSpacing(worldScaleSettingsState.bindStructureSpacingScale(),
+                    com.github.xandergos.terraindiffusionmc.world.structure.SettlementRiverPlan.load(path, serverWorld.getSeed(), currentScale));
+        }
     }
 
     /**
@@ -76,7 +87,8 @@ public final class WorldScaleManager {
     }
 
     /** Whether the active world uses the natural ecology terrain profile. */
-    public static boolean isNaturalTerrain() { return naturalTerrain; }
+    public static boolean isNaturalTerrain() { return naturalTerrainProfile != 0; }
+    public static int naturalTerrainProfile() { return naturalTerrainProfile; }
 
     /** Clamps world scale to supported runtime bounds. */
     public static int clampScale(int configuredScale) {

@@ -17,10 +17,14 @@ of duplicating them here.
   Use the same criteria for rechecks. Keep unrelated pre-existing
   observations advisory; a new regression needs comparable baseline evidence.
   Only a frozen candidate gets release review.
-- Inspect affected callers and existing evidence first. Start with focused pure
-  checks; structure checks use `tools/structure_placement/run_fast_tests.py --only`
+- Inspect affected callers and existing evidence first. For old/new output
+  comparisons, start without launching Minecraft. Compare
+  both rules on identical inputs or read matching saved results. Stop when
+  that comparison answers the question. Structure checks use
+  `tools/structure_placement/run_fast_tests.py --only`
   (default four jobs). See [check selection](README.md#offline-checks).
-- Run Minecraft for native/modded world-generation behavior. Combine applicable
+- For behavior that depends on live mod interactions, prefer a dedicated server
+  when it can measure the result. Use client captures for appearance. Combine applicable
   census, locate, support, serialization and material checks in one lifecycle.
   Do not repeat passing checks without changed dependencies, a new failure or an
   explicit benchmark/restart requirement.
@@ -50,9 +54,16 @@ of duplicating them here.
   leave children running: inspect task-specific processes before retrying and
   never stop unrelated Java/game processes. The fast-test lock covers only its
   launcher, not direct scripts. See [probe execution](README.md#probe-execution-and-evidence).
-- Successful suites manage duplicate model inputs automatically; pin baselines
-  with `--keep-inputs`. Before manual cleanup, inspect the size-ranked inventory
-  and preserve restoration objects. See [probe storage](README.md#probe-input-storage).
+- Reuse a matching prepared, unrun fixture or immutable template when source,
+  settings and initial caches match. Completed client runs and FPS templates
+  share bulk inputs. FPS trials copy them from the shared store on demand.
+  Use `--keep-inputs` only for a baseline that still
+  needs its runtime files. At the end of each modification, release task-created
+  temporary pins after the last dependent check and retire any finished custom
+  copies the task created. Keep one-off dependency extraction and compilation
+  in a task-owned temporary directory that closes after its outputs are saved.
+  Preserve existing pins, generated worlds, evidence and shared restoration
+  objects. See [probe storage](README.md#probe-input-storage).
 - Reuse the populated Gradle user home (locally `.gradle`); avoid routine `clean`.
   Use `python -B tools/build_neoforge.py` for the local CUDA disk-library build.
   Installation requires reviewed `--validation` evidence and the matching JAR

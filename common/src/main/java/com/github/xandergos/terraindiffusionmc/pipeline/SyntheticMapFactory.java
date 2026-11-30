@@ -36,6 +36,7 @@ public final class SyntheticMapFactory {
 
     // Per-seed noise instances (channels 0..4)
     private final FastNoiseLite[] noises = new FastNoiseLite[N_CHANNELS];
+    private final ExternalConditioningMap externalMap;
 
     private static float[][] cachedDataQuantiles;
     private static float cachedATempStd;
@@ -49,6 +50,8 @@ public final class SyntheticMapFactory {
      */
     public SyntheticMapFactory(long worldSeed) {
         loadDataIfNeeded();
+        Path directory = ModelAssetManager.resolveAssetPath("pipeline_data.json").resolveSibling("conditioning");
+        this.externalMap = ExternalConditioningMap.open(directory.resolve(worldSeed + ".tdcm"), worldSeed);
         this.dataQuantiles = cachedDataQuantiles;
         this.aTempStd = cachedATempStd;
         this.bTempStd = cachedBTempStd;
@@ -94,6 +97,11 @@ public final class SyntheticMapFactory {
         } catch (Exception e) {
             throw new RuntimeException("Failed to load pipeline_data.json", e);
         }
+    }
+
+    /** Identifies the bytes used by this generator, including the default procedural map. */
+    public String conditioningFingerprint() {
+        return externalMap == null ? "synthetic-v1" : externalMap.fingerprint();
     }
 
     /**
@@ -206,6 +214,7 @@ public final class SyntheticMapFactory {
                 result[4][r][c] = precipStd;
             }
         }
+        if (externalMap != null) externalMap.overlay(result, x1, y1, W, H);
         return result;
     }
 

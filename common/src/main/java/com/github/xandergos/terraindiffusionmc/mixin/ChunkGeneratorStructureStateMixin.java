@@ -30,10 +30,55 @@ import java.util.Map;
 import java.util.function.Predicate;
 
 @Mixin(ChunkGeneratorStructureState.class)
-public class ChunkGeneratorStructureStateMixin {
+public class ChunkGeneratorStructureStateMixin implements com.github.xandergos.terraindiffusionmc.world.structure.ScaledStructureState {
     @Shadow @Final private BiomeSource biomeSource;
     @Shadow @Final @Mutable private List<Holder<StructureSet>> possibleStructureSets;
     @Shadow @Final private Map<Structure, List<StructurePlacement>> placementsForStructure;
+    @org.spongepowered.asm.mixin.Unique
+    private Map<StructureSet, StructurePlacement> terrainDiffusion$scaled = Map.of();
+    @org.spongepowered.asm.mixin.Unique
+    private com.github.xandergos.terraindiffusionmc.world.structure.SettlementRiverPlan terrainDiffusion$rivers =
+            com.github.xandergos.terraindiffusionmc.world.structure.SettlementRiverPlan.EMPTY;
+
+    @Override
+    public com.github.xandergos.terraindiffusionmc.world.structure.SettlementRiverPlan terrainDiffusion$riverPlan() {
+        return terrainDiffusion$rivers;
+    }
+
+    @Override
+    public void terrainDiffusion$bindSpacing(int worldScale, com.github.xandergos.terraindiffusionmc.world.structure.SettlementRiverPlan riverPlan) {
+        terrainDiffusion$rivers = riverPlan;
+        if (worldScale == 2 || !terrainDiffusion$scaled.isEmpty()) return;
+        var scaled = new java.util.IdentityHashMap<StructureSet, StructurePlacement>();
+        var sets = new java.util.ArrayList<Holder<StructureSet>>(possibleStructureSets.size());
+        for (var original : possibleStructureSets) {
+            var replacement = UnifiedVillageSets.scaleSpacing(original, worldScale);
+            sets.add(replacement);
+            if (replacement != original) scaled.put(original.value(), replacement.value().placement());
+        }
+        if (scaled.isEmpty()) return;
+        terrainDiffusion$scaled = scaled;
+        possibleStructureSets = List.copyOf(sets);
+        terrainDiffusion$includeHistoricalPlacements();
+    }
+
+    // Maps and /locate must still find valid starts recorded on the previous spacing grid.
+    @org.spongepowered.asm.mixin.Unique
+    private void terrainDiffusion$includeHistoricalPlacements() {
+        terrainDiffusion$scaled.forEach((original, current) -> original.structures().forEach(entry -> {
+            var placements = placementsForStructure.get(entry.structure().value());
+            if (placements != null) {
+                if (!placements.contains(current)) placements.add(current);
+                if (!placements.contains(original.placement())) placements.add(original.placement());
+            }
+        }));
+    }
+
+    @Redirect(method="hasStructureChunkInRange", at=@At(value="INVOKE", target=
+            "Lnet/minecraft/world/level/levelgen/structure/StructureSet;placement()Lnet/minecraft/world/level/levelgen/structure/placement/StructurePlacement;"))
+    private StructurePlacement terrainDiffusion$exclusionPlacement(StructureSet original) {
+        return terrainDiffusion$scaled.getOrDefault(original, original.placement());
+    }
 
     @Inject(method="hasBiomesForStructureSet", at=@At("RETURN"), cancellable=true, require=1)
     private static void terrainDiffusion$lushRuinsSet(StructureSet set, BiomeSource source,
@@ -47,6 +92,7 @@ public class ChunkGeneratorStructureStateMixin {
     private void terrainDiffusion$lushRuinsPlacements(CallbackInfo ci) {
         LushCaveRuinsCompatibility.addPlacements(biomeSource, possibleStructureSets, placementsForStructure);
         InstanceStructureCompatibility.addPlacements(biomeSource, possibleStructureSets, placementsForStructure);
+        terrainDiffusion$includeHistoricalPlacements();
     }
 
     @Inject(method="<init>",at=@At("RETURN"))

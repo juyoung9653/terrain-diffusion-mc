@@ -3,6 +3,7 @@ package com.terrain.chunkprofile;
 import java.util.HashSet;
 import java.lang.reflect.Method;
 import java.util.Set;
+import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.minecraft.core.BlockPos;
@@ -15,19 +16,26 @@ import net.minecraft.world.level.block.state.BlockState;
 
 /** Opt-in, fixture-only evidence for a few generated columns. */
 public final class GenerationStageTrace {
-    private static final int MIN_Y = 54;
-    private static final int MAX_Y = 74;
-    private static final int WRITE_MIN_Y = 57;
+    private static final int MIN_Y = Integer.getInteger("td.generation.traceMinY", 54);
+    private static final int MAX_Y = MIN_Y + 20;
+    private static final int WRITE_MIN_Y = MIN_Y + 3;
     // Rivers and the shallow marsh water table meet immediately above sea level.
     // Keep this bounded: tracing every density write would bury the later native
     // carver transition that this fixture-only aid is meant to identify.
-    private static final int WRITE_MAX_Y = 70;
+    private static final int WRITE_MAX_Y = MIN_Y + 16;
     private static final int MAX_WRITES_PER_BLOCK = 4;
     private static final Set<Long> POSITIONS = positions();
     private static final Set<String> CAPTURED = ConcurrentHashMap.newKeySet();
     private static final ConcurrentHashMap<String, AtomicInteger> WRITES = new ConcurrentHashMap<>();
 
     private GenerationStageTrace() { }
+
+    static List<List<Integer>> missing(String stage) {
+        return POSITIONS.stream().sorted().filter(key -> !CAPTURED.contains(stage + ':' + key))
+                .map(key -> List.of((int) (key >> 32), key.intValue())).toList();
+    }
+
+    static int siteCount() { return POSITIONS.size(); }
 
     public static void capture(String stage, ChunkAccess chunk) {
         if (POSITIONS.isEmpty()) return;
@@ -172,7 +180,8 @@ public final class GenerationStageTrace {
                 .map(frame -> frame.getClassName() + '#' + frame.getMethodName())
                 .filter(name -> name.startsWith("dev.streamsreflowing.")
                         || name.startsWith("net.minecraft.world.level.levelgen.")
-                        || name.startsWith("com.github.xandergos.terraindiffusionmc."))
-                .limit(6).reduce((left, right) -> left + '>' + right).orElse("unavailable"));
+                        || name.startsWith("com.github.xandergos.terraindiffusionmc.")
+                        || name.contains(".worldgen.") || name.contains("TreeFeature"))
+                .limit(24).reduce((left, right) -> left + '>' + right).orElse("unavailable"));
     }
 }

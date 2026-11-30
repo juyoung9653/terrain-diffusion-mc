@@ -68,6 +68,11 @@ public final class StructurePlacementRuntime {
         COUNTERS.forEach((key,value) -> result.put(key,value.sum()));
         return Map.copyOf(result);
     }
+
+    public static Map<String, StructureReservations.VillageWork> villageWork(ChunkGeneratorStructureState state) {
+        var planner = PLANNERS.get(state);
+        return planner == null ? Map.of() : planner.villageWork();
+    }
     public static void clear() { PLANNERS.clear(); PLANS.clear(); DIAGNOSTICS.clear(); COUNTERS.clear(); StructureSurfaceMetadata.clear(); StructurePieceOccupancy.clear(); }
 
     public static StructureStart generate(Structure structure, RegistryAccess access, ChunkGenerator generator,

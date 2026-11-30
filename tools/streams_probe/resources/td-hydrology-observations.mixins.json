@@ -1,0 +1,8 @@
+{
+  "required": false,
+  "minVersion": "0.8",
+  "package": "com.github.xandergos.terraindiffusionmc.diagnostic.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": ["HydrologyPlanTraceMixin", "HydrologyValleyTraceMixin", "HydrologyMaterialTraceMixin"],
+  "injectors": {"defaultRequire": 0}
+}

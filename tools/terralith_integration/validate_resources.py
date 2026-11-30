@@ -17,8 +17,6 @@ from zipfile import ZipFile
 
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_TERRALITH = Path(os.environ["APPDATA"]) / "PrismLauncher" / "instances" / "1.21.1 neoforge rpg" / "minecraft" / "mods" / "Terralith_1.21.1_v2.6.2_Neoforge.jar"
-DEFAULT_VANILLA = Path(os.environ["USERPROFILE"]) / ".gradle" / "caches" / "fabric-loom" / "1.21.1" / "minecraft-client.jar"
 BASE_BIOMES = (
     "minecraft:plains minecraft:snowy_plains minecraft:desert minecraft:swamp "
     "minecraft:forest minecraft:taiga minecraft:snowy_taiga minecraft:savanna "
@@ -27,7 +25,7 @@ BASE_BIOMES = (
     "minecraft:warm_ocean minecraft:ocean minecraft:cold_ocean minecraft:frozen_ocean "
     "minecraft:beach minecraft:snowy_beach minecraft:stony_shore "
     "terrain-diffusion-mc:forest_sparse terrain-diffusion-mc:taiga_sparse "
-    "terrain-diffusion-mc:snowy_taiga_sparse"
+    "terrain-diffusion-mc:snowy_taiga_sparse terrain-diffusion-mc:dry_grove"
 ).split()
 VANILLA_BUILTIN_CARVERS = {"minecraft:cave", "minecraft:cave_extra_underground", "minecraft:canyon"}
 
@@ -162,11 +160,23 @@ def submerged_wetland_soil_writers(biomes: dict[str, dict], placed: dict[str, di
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--terralith", type=Path, default=DEFAULT_TERRALITH)
-    parser.add_argument("--vanilla", type=Path, default=DEFAULT_VANILLA)
+    parser.add_argument("--terralith", type=Path)
+    parser.add_argument("--vanilla", type=Path)
     parser.add_argument("--common-before-terralith", action="store_true",
                         help="check the inverse priority for overlapping vanilla biome JSON")
     args = parser.parse_args()
+    if args.terralith is None:
+        if not os.environ.get("APPDATA"):
+            parser.error("supply --terralith with the path to the Terralith JAR")
+        args.terralith = Path(os.environ["APPDATA"]) / "PrismLauncher/instances/1.21.1 neoforge rpg/minecraft/mods/Terralith_1.21.1_v2.6.2_Neoforge.jar"
+    if args.vanilla is None:
+        relative = Path("caches/fabric-loom/1.21.1/minecraft-client.jar")
+        caches = [ROOT / ".gradle"]
+        if configured := os.environ.get("GRADLE_USER_HOME"):
+            caches.append(Path(configured))
+        caches.append(Path.home() / ".gradle")
+        args.vanilla = next((cache / relative for cache in caches if (cache / relative).is_file()),
+                            caches[0] / relative)
     compat = ROOT / "compat" / "terralith" / "terrain-diffusion-terralith-surface"
     common = ROOT / "common" / "src" / "main" / "resources"
     layers = [args.vanilla, common, args.terralith, compat] if args.common_before_terralith else [args.vanilla, args.terralith, common, compat]
