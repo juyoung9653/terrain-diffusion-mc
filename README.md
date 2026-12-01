@@ -674,8 +674,10 @@ world for comparison rather than mixing old and new generation.
 New compatibility-preset worlds enable `natural_biomes: true`. Their land uses
 23 ecological biomes controlled by a continuous TD climate field, with a filter
 radius of 512 model pixels (1024 game blocks at scale two, rounded up to coarse
-cells). All ecological biomes
-share grass/foliage tints and the ordered ecological vegetation list. Tree density, compatible species
+cells). Ecological biomes share a foliage tint and the ordered ecological vegetation list.
+Dry woodland, steppe and dry grassland shift the base grass tint toward vanilla savanna
+by 25%, 50% and about 67%, respectively. Minecraft's biome blend setting smooths their edges.
+Tree density, compatible species
 weights and broad soil patches depend on continuous climate controls, not biome
 labels. Saved biome IDs, F3 biome names, feature ownership and biome locate results
 remain exact. The final TD soil pass feathers surface materials by up to two blocks
@@ -1030,8 +1032,8 @@ Altitude only supplies a bounded local temperature correction; it no longer
 adds an independent snowline. Moisture separates snowy forest, woodland and
 tundra, while terrain relief distinguishes exposed alpine ground.
 Temperate woodland gains sparse coarse-dirt floor patches, and conifer podzol
-uses the finer soil field. Grass/leaf tint remains a shared palette rather than
-a client-synchronized climate gradient. Other mods can still inject decorations
+uses the finer soil field. Grass and leaf tints come from biome resources.
+Other mods can still inject decorations
 through biome modifiers; those additions are not governed by this climate pass.
 The old biome-specific stage also included incidental vines, melons, pumpkins
 and sugar cane; this pass does not reproduce those placements.

@@ -81,11 +81,21 @@ class GenerateEcologyBiomeTests(unittest.TestCase):
             self.assertEqual(first_files, {path.relative_to(output): path.read_bytes()
                                            for path in output.rglob("*") if path.is_file()})
             self.assertEqual(set(GENERATOR.SPECS), set(first))
-            generated = []
+            dry_grass = {"dry_woodland": 0x92AD57, "steppe": 0xA1B056, "dry_grassland": 0xABB256}
+            shared_effects = None
             for name in GENERATOR.SPECS:
                 path = output / f"data/terrain-diffusion-mc/worldgen/biome/ecology/{name}.json"
                 body = json.loads(path.read_text())
-                generated.append(body)
+                effects = body["effects"].copy()
+                expected_grass = dry_grass.get(name, 0x83A957)
+                self.assertEqual(expected_grass, effects.pop("grass_color"), name)
+                self.assertEqual(0x6B9847, effects["foliage_color"], name)
+                self.assertNotIn("grass_color_modifier", effects, name)
+                shipped = GENERATOR.ROOT / "common/src/main/resources" / path.relative_to(output)
+                self.assertEqual(expected_grass, json.loads(shipped.read_text())["effects"]["grass_color"], name)
+                if shared_effects is None:
+                    shared_effects = effects
+                self.assertEqual(shared_effects, effects, name)
                 flattened = [entry for step in body["features"] for entry in step]
                 self.assertNotIn("minecraft:trees_chain", flattened)
                 self.assertEqual(["minecraft:ore"], body["features"][0])
@@ -102,9 +112,6 @@ class GenerateEcologyBiomeTests(unittest.TestCase):
                 self.assertEqual(1, body["features"][9].count("terrain-diffusion-mc:eco_trees"))
                 self.assertEqual(1, body["features"][9].count("terrain-diffusion-mc:eco_groundcover"))
                 self.assertTrue(first[name]["removedTreePlacements"])
-            effects = [body["effects"] for body in generated]
-            for effect in effects[1:]:
-                self.assertEqual(effects[0], effect)
             tag = json.loads(inherited.read_text())
             self.assertIn("example:existing", tag["values"])
             self.assertIn({"id": "#example:nested", "required": False}, tag["values"])

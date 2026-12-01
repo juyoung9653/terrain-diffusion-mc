@@ -43,6 +43,14 @@ WETLAND_BIOMES = frozenset(("reed_marsh", "freshwater_swamp", "mangrove_swamp",
                             "riparian_forest"))
 WETLAND_IDS = frozenset(f"terrain-diffusion-mc:ecology/{name}" for name in WETLAND_BIOMES)
 
+# Between TD's temperate green and vanilla 1.21.1 savanna grass (#BFB755).
+# Use restrained steps even when the player turns biome blending off.
+DRY_GRASS_COLORS = {
+    "dry_woodland": 0x92AD57,   # 1/4 savanna
+    "steppe": 0xA1B056,         # 1/2 savanna
+    "dry_grassland": 0xABB256,  # 2/3 savanna
+}
+
 VEGETAL_FEATURES = [
     "minecraft:glow_lichen",
     "terrain-diffusion-mc:eco_trees",
@@ -123,9 +131,7 @@ def generate(vanilla, output, neoforge_output=None):
         biome["temperature"] = temperature
         biome["downfall"] = .65
         biome["has_precipitation"] = name != "desert"
-        # Shared foliage/grass tint prevents label changes from making painted borders.
-        # Actual aridity is expressed by the continuous soil and vegetation fields.
-        biome["effects"].update(grass_color=0x83A957, foliage_color=0x6B9847,
+        biome["effects"].update(grass_color=DRY_GRASS_COLORS.get(name, 0x83A957), foliage_color=0x6B9847,
                                 water_color=4159204, water_fog_color=329011,
                                 sky_color=7907327, fog_color=12638463)
         biome["effects"].pop("grass_color_modifier", None)
