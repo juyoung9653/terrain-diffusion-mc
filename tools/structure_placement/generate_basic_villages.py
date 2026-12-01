@@ -66,71 +66,74 @@ def transform_nbt(raw: bytes, rewrite=alias) -> tuple[bytes, set[str]]:
     entity and jigsaw name/target contracts. Return original pool references
     to drive graph traversal. Unchanged strings remain raw modified UTF-8.
     """
-    source = io.BytesIO(raw)
-    output = io.BytesIO()
     pools = set()
+    replacements = []
+    size = len(raw)
 
-    def take(count):
-        if count < 0:
-            raise ValueError("Negative NBT length")
-        data = source.read(count)
-        if len(data) != count:
+    def string_end(offset):
+        length, = struct.unpack_from(">H", raw, offset)
+        end = offset + 2 + length
+        if end > size:
             raise ValueError("Truncated NBT payload")
-        return data
+        return end
 
-    def copy(count):
-        data = take(count)
-        output.write(data)
-        return data
-
-    def string():
-        return take(struct.unpack(">H", take(2))[0])
-
-    def write_string(data):
-        output.write(struct.pack(">H", len(data)))
-        output.write(data)
-
-    def payload(kind, name=b""):
+    def payload(kind, offset):
         if kind in FIXED_TAG_BYTES:
-            copy(FIXED_TAG_BYTES[kind])
-        elif kind == 8:
-            value = string()
-            if name == b"pool":
-                identifier = value.decode("ascii")
-                pools.add(identifier)
-                value = rewrite(identifier).encode("ascii")
-            write_string(value)
-        elif kind == 9:
-            child = copy(1)[0]
-            count = struct.unpack(">i", copy(4))[0]
+            return offset + FIXED_TAG_BYTES[kind]
+        if kind == 8:
+            return string_end(offset)
+        if kind == 10:
+            while (child := raw[offset]):
+                name = offset + 1
+                offset = string_end(name)
+                if child == 8 and raw.startswith(b"\x00\x04pool", name):
+                    end = string_end(offset)
+                    value = raw[offset + 2:end]
+                    identifier = value.decode("ascii")
+                    pools.add(identifier)
+                    replacement = rewrite(identifier).encode("ascii")
+                    if value != replacement:
+                        replacements.append((offset, end, struct.pack(">H", len(replacement)) + replacement))
+                    offset = end
+                else:
+                    offset = payload(child, offset)
+            return offset + 1
+        if kind == 9:
+            child, count = struct.unpack_from(">Bi", raw, offset)
+            offset += 5
             if count < 0 or (child == 0 and count):
                 raise ValueError("Invalid NBT list")
-            # Numeric lists contain no named pool strings. Preserve their bytes
-            # in one bounded copy instead of visiting each coordinate separately.
             if child in FIXED_TAG_BYTES:
-                copy(count * FIXED_TAG_BYTES[child])
-            else:
-                for _ in range(count):
-                    payload(child)
-        elif kind == 10:
-            while (child := copy(1)[0]):
-                child_name = string()
-                write_string(child_name)
-                payload(child, child_name)
-        elif kind in (7, 11, 12):
-            count = struct.unpack(">i", copy(4))[0]
-            copy(count * {7: 1, 11: 4, 12: 8}[kind])
-        else:
-            raise ValueError(f"Unknown NBT tag: {kind}")
+                return offset + count * FIXED_TAG_BYTES[child]
+            for _ in range(count):
+                offset = payload(child, offset)
+            return offset
+        if kind in (7, 11, 12):
+            count, = struct.unpack_from(">i", raw, offset)
+            if count < 0:
+                raise ValueError("Negative NBT length")
+            return offset + 4 + count * {7: 1, 11: 4, 12: 8}[kind]
+        raise ValueError(f"Unknown NBT tag: {kind}")
 
-    kind = copy(1)[0]
-    if kind != 10:
-        raise ValueError("Structure NBT must have a compound root")
-    write_string(string())
-    payload(kind)
-    if source.read(1):
+    try:
+        if raw[0] != 10:
+            raise ValueError("Structure NBT must have a compound root")
+        end = payload(10, string_end(1))
+    except (IndexError, struct.error) as exc:
+        raise ValueError("Truncated NBT payload") from exc
+    if end != size:
         raise ValueError("Trailing bytes after NBT root")
-    return output.getvalue(), pools
+    if not replacements:
+        return raw, pools
+
+    # The intervening bytes include arbitrary modified UTF-8 and floating-point bits.
+    parts = []
+    start = 0
+    for offset, end, replacement in replacements:
+        parts.extend((raw[start:offset], replacement))
+        start = end
+    parts.append(raw[start:])
+    return b"".join(parts), pools
 
 
 def compress_nbt(raw: bytes) -> bytes:

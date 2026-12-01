@@ -159,10 +159,9 @@ in `residual-untouched-metrics.json`, `residual-dlss-control.json`, and
 `residual-taa-control.json` under the existing Photon build directory.
 
 `--probe-from <prepared-run>` reuses the exact hash-verified diagnostic JAR for
-matched visual controls. `refresh-probe` is only for unrun fixtures. Completed
-fixtures must never be rerun; archival deduplication may hardlink their immutable
-mod/model copies after hash verification. Active/fresh fixtures retain independent
-copies, and writable settings/saves are never deduplicated.
+matched visual controls. `refresh-probe` is only for unrun fixtures. Prepare a
+fresh run for each new capture. Completed runs keep their world and measurement
+evidence while the launcher archives verified bulk inputs in the shared store.
 
 ## Shadow-caster comparison scope
 
@@ -191,12 +190,9 @@ the same probe/world/configuration, successful registry verification for variant
 and balanced nonblocking GPU queries. GL timeline intervals are not GPU-busy
 utilization and may omit PureScale's D3D12 work.
 
-`cleanup_copies.py --apply` archives completed copies while retaining logs,
-screenshots, timings, input/configuration evidence, shader ZIPs and the diagnostic
-JAR. It refuses active probes and paths outside the task's fixed runs directory.
-`--include-unrun` is only for abandoned prepared fixtures after planned runs end.
-Archived fixtures cannot be launched again. Source Prism worlds are never cleanup
-targets.
+To archive inputs from an existing completed run, use
+`python -B tools/runtime_inputs.py archive RUN_DIRECTORY`. The archive record
+includes the restore command. See [probe input storage](../../README.md#probe-input-storage).
 
 For further pack-only comparisons, the user prefers switching shaders in the
 same loaded world instead of restarting the large modpack for every condition.

@@ -700,6 +700,14 @@ terrain replay; replay tiles now use format 4, retain nullable wetland water
 planes, and reject older snapshots.
 Existing chunks retain their saved biomes; inspect fresh chunks for this change.
 
+On Windows x64, the in-memory ecology cache uses the bundled Rust LZ4 codec.
+Other platforms and failed native loads use DEFLATE. Add
+`-Dtd.ecology.disableRust=true` to use DEFLATE for one launch.
+To rebuild the Windows library, run `cargo build --locked --release
+--manifest-path common/src/main/native/ecology/Cargo.toml --target-dir build/ecology-native`
+on Windows x64 and copy `build/ecology-native/release/td_ecology_trial.dll` to
+`common/src/main/resources/native/windows-x86_64/td_ecology.dll` before the normal mod build.
+
 Valley habitat uses a 16-block-radius mean height field and 16-block slope
 differences inside the existing global terrain halo. Block-scale slopes previously
 fragmented freshwater swamp and riparian labels into isolated quart-sized spots;
@@ -2021,9 +2029,11 @@ terrain comparison; [CubicChunks](https://github.com/OpenCubicChunks/CubicChunks
 was considered as an architectural comparison, not adopted as a dependency.
 No external generator source or whole-world simulation was imported.
 
-Focused checks: `tools/geology/test_ocean_depth.py` exhaustively checks all short
-model elevations at scales 1–6; `test_geology_v2.py` and `test_river_v3.py` pin
-legacy geometry fingerprints and exercise the new deterministic models. Native
+Run `python -B tools/geology/test_geology.py` for the original geology checks.
+Pass `geology-v2` or `river-v3` to check the newer models and their saved-world
+geometry fingerprints. The existing `test_geology_v2.py` and `test_river_v3.py`
+commands also run these checks. `tools/geology/test_ocean_depth.py` exhaustively
+checks all short model elevations at scales 1–6. Native
 checks must use full generation, matching raw model files and fresh river caches.
 Prepared fixtures with only model JSON metadata need the actual selected ONNX
 models, including `decoder_model_fp16.onnx` when `inference.decoder_precision`
@@ -2441,11 +2451,12 @@ unknown/null footprints), and must be discarded before movement or another layou
 attempt. Check `placement component` plus a fresh density/support probe; compare
 accepted starts and input manifests before interpreting timings.
 
-Basic-village asset generation streams the pinned source JAR checksum, copies
-fixed-width numeric NBT lists in bulk, and writes generated files only when their
-bytes change. `--check` remains read-only and all assertions run on every test
-invocation. Preserve exact template bytes (apart from intended pool references)
-when optimizing this path; malformed numeric lists must still fail validation.
+Basic-village asset generation checks the pinned source JAR, scans NBT tag
+boundaries and rewrites only changed pool strings. It writes generated files
+only when their bytes change. `--check` remains read-only. To reproduce the
+checked-in gzip bytes, use the Windows Python 3.14.5 build with zlib-ng.
+Python 3.13 with standard zlib can produce different compressed bytes for the
+same NBT. Keep the byte-for-byte check and malformed-list tests in place.
 Profile repeated parsing and avoidable writes before adding a persistent cache
 whose invalidation would need to cover sources, tools and dependencies.
 

@@ -5,7 +5,10 @@ import argparse
 import subprocess
 from pathlib import Path
 
-from test_2162_bed_hook import java_tool
+if __package__:
+    from .streams_java import java_tool
+else:
+    from streams_java import java_tool
 
 ROOT = Path(__file__).resolve().parents[2]
 CONTRACT = ROOT / "tools/streams_probe/java/com/github/xandergos/terraindiffusionmc/diagnostic/RiverRegressionContract.java"

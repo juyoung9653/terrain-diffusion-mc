@@ -5,7 +5,10 @@ import argparse
 import subprocess
 from pathlib import Path
 
-from test_2162_bed_hook import java_tool, javap, method_for_descriptor
+if __package__:
+    from .streams_java import java_tool, javap, method_for_descriptor
+else:
+    from streams_java import java_tool, javap, method_for_descriptor
 
 ROOT = Path(__file__).resolve().parents[2]
 MIXIN = ROOT / "neoforge/src/main/java/com/github/xandergos/terraindiffusionmc/mixin/StreamsBankMaterial2173Mixin.java"

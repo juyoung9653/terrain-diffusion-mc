@@ -137,6 +137,22 @@ class BasicVillageAssetsTest(unittest.TestCase):
             with self.subTest(raw=raw), self.assertRaises(ValueError):
                 transform_nbt(raw)
 
+    def test_only_named_pool_strings_change_and_truncated_tags_fail(self):
+        # Raw modified UTF-8 is legal in unrelated strings and tag names.
+        string = lambda value: struct.pack(">H", len(value)) + value
+        root = b"\x0a" + string(b"\xc0\x80")
+        content = (b"\x08" + string(b"pool_suffix") + string(b"minecraft:village/plain")
+                   + b"\x09" + string(b"pool") + b"\x08\x00\x00\x00\x01" + string(b"\xc0\x80"))
+        named_pool = b"\x08" + string(b"pool")
+        prefix = root + content + b"\x0a" + string(b"nested") + named_pool
+        raw = prefix + string(b"minecraft:village/plain") + b"\x00\x00"
+        rewritten, pools = transform_nbt(raw)
+        self.assertEqual(rewritten, prefix + string(b"terrain-diffusion-mc:basic_village/plain") + b"\x00\x00")
+        self.assertEqual(pools, {"minecraft:village/plain"})
+        for length in range(len(raw)):
+            with self.subTest(length=length), self.assertRaises(ValueError):
+                transform_nbt(raw[:length])
+
     def test_modified_source_jar_is_rejected_before_writing(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

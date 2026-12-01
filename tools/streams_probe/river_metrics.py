@@ -7,94 +7,16 @@ Bounds are required so density is always comparable: --bounds minX minZ maxX max
 from __future__ import annotations
 
 import argparse
-import csv
 import json
 import math
 from collections import Counter, defaultdict
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
-EPSILON = 1e-9
-
-
-@dataclass(frozen=True)
-class Segment:
-    x1: float
-    z1: float
-    y1: float
-    w1: float
-    x2: float
-    z2: float
-    y2: float
-    w2: float
-
-
-def _number(row: dict[str, str], name: str, row_number: int) -> float:
-    try:
-        value = float(row[name])
-    except (KeyError, ValueError) as error:
-        raise ValueError(f"row {row_number}: invalid or missing {name}") from error
-    if not math.isfinite(value):
-        raise ValueError(f"row {row_number}: {name} must be finite")
-    return value
-
-
-def read_segments(path: Path) -> list[Segment]:
-    with path.open(encoding="utf-8", newline="") as source:
-        reader = csv.DictReader(source)
-        required = ("x1", "z1", "y1", "w1", "x2", "z2", "y2", "w2")
-        if reader.fieldnames is None or any(name not in reader.fieldnames for name in required):
-            raise ValueError("CSV header must contain " + ",".join(required))
-        result = []
-        for row_number, row in enumerate(reader, start=2):
-            values = [_number(row, name, row_number) for name in required]
-            if values[3] < 0 or values[7] < 0:
-                raise ValueError(f"row {row_number}: widths must be nonnegative")
-            result.append(Segment(*values))
-    return result
-
-
-def _clip_parameters(segment: Segment, bounds: tuple[float, float, float, float]) -> tuple[float, float] | None:
-    """Liang-Barsky clip parameters for a closed X/Z rectangle."""
-    min_x, min_z, max_x, max_z = bounds
-    if not min_x < max_x or not min_z < max_z:
-        raise ValueError("bounds require minX < maxX and minZ < maxZ")
-    dx, dz = segment.x2 - segment.x1, segment.z2 - segment.z1
-    start, end = 0.0, 1.0
-    for p, q in ((-dx, segment.x1 - min_x), (dx, max_x - segment.x1),
-                 (-dz, segment.z1 - min_z), (dz, max_z - segment.z1)):
-        if abs(p) <= EPSILON:
-            if q < 0:
-                return None
-            continue
-        value = q / p
-        if p < 0:
-            if value > end:
-                return None
-            start = max(start, value)
-        else:
-            if value < start:
-                return None
-            end = min(end, value)
-    return (start, end) if end >= start else None
-
-
-def _at(segment: Segment, t: float) -> tuple[float, float, float, float]:
-    return (segment.x1 + (segment.x2 - segment.x1) * t,
-            segment.z1 + (segment.z2 - segment.z1) * t,
-            segment.y1 + (segment.y2 - segment.y1) * t,
-            segment.w1 + (segment.w2 - segment.w1) * t)
-
-
-def clip_segment(segment: Segment, bounds: tuple[float, float, float, float]) -> Segment | None:
-    parameters = _clip_parameters(segment, bounds)
-    if parameters is None:
-        return None
-    start, end = parameters
-    x1, z1, y1, w1 = _at(segment, start)
-    x2, z2, y2, w2 = _at(segment, end)
-    return Segment(x1, z1, y1, w1, x2, z2, y2, w2)
+if __package__:
+    from .river_segments import EPSILON, Segment, clip_segment, read_segments
+else:
+    from river_segments import EPSILON, Segment, clip_segment, read_segments
 
 
 def _node(x: float, z: float) -> tuple[float, float]:
@@ -135,29 +57,17 @@ def measure(segments: Iterable[Segment], bounds: tuple[float, float, float, floa
     if not all(math.isfinite(value) for value in bounds) or not bounds[0] < bounds[2] or not bounds[1] < bounds[3]:
         raise ValueError("bounds require finite minX < maxX and minZ < maxZ")
     original = list(segments)
-    clipped = [part for segment in original if (part := clip_segment(segment, bounds)) is not None]
-    area = (bounds[2] - bounds[0]) * (bounds[3] - bounds[1])
-    lengths = [math.hypot(item.x2 - item.x1, item.z2 - item.z1) for item in clipped]
-    total_length = sum(lengths)
-    downward = upward = 0.0
-    weighted_width_sum = 0.0
-    bins: Counter[str] = Counter()
-    for item, length in zip(clipped, lengths):
-        signed_drop = item.y1 - item.y2
-        downward += max(0.0, signed_drop)
-        upward += max(0.0, -signed_drop)
-        weighted_width_sum += ((item.w1 + item.w2) / 2.0) * length
-        bins[_slope_bin(signed_drop / length if length > EPSILON else 0.0)] += 1
-
     # Determine degrees using the complete exported graph; count real nodes inside
     # the rectangle. Neither clipped ends nor missing outside neighbours become sources.
     outgoing: dict[tuple[float, float], int] = Counter()
     incoming: dict[tuple[float, float], int] = Counter()
     adjacent: dict[tuple[float, float], set[tuple[float, float]]] = defaultdict(set)
     touched = set()
+    clipped = []
     for item in original:
         start, end = _node(item.x1, item.z1), _node(item.x2, item.z2)
-        if clip_segment(item, bounds) is not None:
+        if (part := clip_segment(item, bounds)) is not None:
+            clipped.append(part)
             touched.update((start, end))
         outgoing[start] += 1
         incoming[end] += 1
@@ -176,6 +86,19 @@ def measure(segments: Iterable[Segment], bounds: tuple[float, float, float, floa
                     todo.append(neighbor)
         components += int(intersects)
     counted_nodes = {node for node in adjacent if bounds[0] <= node[0] <= bounds[2] and bounds[1] <= node[1] <= bounds[3]}
+
+    area = (bounds[2] - bounds[0]) * (bounds[3] - bounds[1])
+    lengths = [math.hypot(item.x2 - item.x1, item.z2 - item.z1) for item in clipped]
+    total_length = sum(lengths)
+    downward = upward = 0.0
+    weighted_width_sum = 0.0
+    bins: Counter[str] = Counter()
+    for item, length in zip(clipped, lengths):
+        signed_drop = item.y1 - item.y2
+        downward += max(0.0, signed_drop)
+        upward += max(0.0, -signed_drop)
+        weighted_width_sum += ((item.w1 + item.w2) / 2.0) * length
+        bins[_slope_bin(signed_drop / length if length > EPSILON else 0.0)] += 1
 
     transect_data = []
     for tx1, tz1, tx2, tz2 in transects:

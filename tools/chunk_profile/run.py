@@ -1122,11 +1122,12 @@ def _run_client(args, target, restart):
         jar = build()
         shutil.copy2(jar, target / 'mods' / jar.name)
     cfg = dict(line.split('=', 1) for line in (target / 'source-instance.cfg').read_text(encoding='utf-8').splitlines() if '=' in line)
-    if cfg.get('JvmArgs') != '-XX:+UseZGC -XX:+ZGenerational':
+    collectors = {'-XX:+UseZGC -XX:+ZGenerational': 'zgc', '-XX:+UseZGC': 'zgc-default'}
+    if cfg.get('JvmArgs') not in collectors:
         raise RuntimeError('Unexpected source JVM settings')
     runtime = argparse.Namespace(width=854, height=480, timeout=args.timeout,
         libraries=launch.DEFAULT_LIBRARIES, assets=launch.DEFAULT_ASSETS, java=launch.DEFAULT_JAVA,
-        collector='zgc', heap_min_mib=int(cfg['MinMemAlloc']), heap_max_mib=int(cfg['MaxMemAlloc']), property=[
+        collector=collectors[cfg['JvmArgs']], heap_min_mib=int(cfg['MinMemAlloc']), heap_max_mib=int(cfg['MaxMemAlloc']), property=[
             'td.inference.metrics=true', 'chunkprofile.world=chunk-profile',
             f'chunkprofile.output={target / receipt_name}', f'chunkprofile.side={args.side}',
             f'chunkprofile.progress={target / progress_name}',

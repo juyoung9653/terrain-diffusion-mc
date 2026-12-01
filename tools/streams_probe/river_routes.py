@@ -14,20 +14,15 @@ import math
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from river_hierarchy import Segment, node_key, read_marine_terminals, read_segments
+if __package__:
+    from .river_segments import (EPSILON, Node, Segment, inside_bounds, node_json, node_key,
+                                read_marine_terminals, read_segments, width_bin)
+else:
+    from river_segments import (EPSILON, Node, Segment, inside_bounds, node_json, node_key,
+                                read_marine_terminals, read_segments, width_bin)
 
-EPSILON = 1e-9
-Node = tuple[int, int]
+
 Edge = tuple[Node, Node]
-
-
-def _inside(node: Node, bounds: tuple[float, float, float, float]) -> bool:
-    x, z = node[0] / 16.0, node[1] / 16.0
-    return bounds[0] <= x <= bounds[2] and bounds[1] <= z <= bounds[3]
-
-
-def _node_json(node: Node) -> dict[str, float]:
-    return {"x": node[0] / 16.0, "z": node[1] / 16.0}
 
 
 def _geometry_tuple(segment: Segment) -> tuple[float, ...]:
@@ -58,14 +53,6 @@ def _choose_edges(segments: list[Segment]) -> tuple[dict[Edge, Segment], int, in
     return chosen, self_edges, duplicates
 
 
-def _width_bin(full_width: float) -> str:
-    if full_width < 2: return "lt_2"
-    if full_width < 4: return "2_to_4"
-    if full_width < 8: return "4_to_8"
-    if full_width < 16: return "8_to_16"
-    return "ge_16"
-
-
 def _edge_json(segment: Segment) -> dict[str, float]:
     length = _length(segment)
     return {"x1": segment.x1, "z1": segment.z1, "gradeY1": segment.y1, "halfWidth1": segment.w1,
@@ -79,7 +66,7 @@ def _path_widths(path: list[Segment]) -> dict:
     still_lt4 = still_lt8 = True
     for segment in path:
         length, width = _length(segment), segment.w1 + segment.w2
-        bins[_width_bin(width)] += length
+        bins[width_bin(width)] += length
         if still_lt4 and width < 4:
             initial_lt4 += length
         else:
@@ -143,10 +130,10 @@ def measure(segments: list[Segment], bounds: tuple[float, float, float, float], 
         incoming[end].add(start)
     sources = sorted(node for node in nodes if not incoming[node])
     records = []
-    for terminal in sorted(node for node, true in marine.items() if true and _inside(node, bounds)):
+    for terminal in sorted(node for node, true in marine.items() if true and inside_bounds(node, bounds)):
         graph_node = terminal in nodes
         is_terminal = graph_node and not outgoing[terminal] and bool(incoming[terminal])
-        record = {"terminal": _node_json(terminal), "matchedGraphNode": graph_node,
+        record = {"terminal": node_json(terminal), "matchedGraphNode": graph_node,
                   "isDirectedGraphTerminal": is_terminal, "reachableSourceCount": 0,
                   "chosenSource": None, "chosenSourceToTerminalShortestPathLength": None,
                   "pathEdges": [], "pathWidth": None}
@@ -159,7 +146,7 @@ def measure(segments: list[Segment], bounds: tuple[float, float, float, float], 
                 source = min(source for source in reachable if abs(distance[source] - longest) <= EPSILON)
                 path = _reconstruct(source, terminal, next_edge, edges)
                 if path is not None:
-                    record["chosenSource"] = _node_json(source)
+                    record["chosenSource"] = node_json(source)
                     record["chosenSourceToTerminalShortestPathLength"] = distance[source]
                     record["pathEdges"] = [_edge_json(edge) for edge in path]
                     record["pathWidth"] = _path_widths(path)

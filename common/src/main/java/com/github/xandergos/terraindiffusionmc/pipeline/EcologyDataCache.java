@@ -91,6 +91,8 @@ final class EcologyDataCache {
         put(raw, fields.cover); put(raw, fields.temperature); put(raw, fields.moisture);
         put(raw, fields.slope); put(raw, fields.snowRetention); put(raw, fields.openWaterFraction);
         put(raw, fields.wetness); put(raw, fields.marineInfluence);
+        byte[] nativePacked = EcologyRustCodec.tryPack(raw.array());
+        if (nativePacked != null) return nativePacked;
         Deflater deflater = new Deflater(Deflater.BEST_SPEED, true);
         try {
             deflater.setInput(raw.array()); deflater.finish();
@@ -109,6 +111,8 @@ final class EcologyDataCache {
         if (packed[0] == 0) {
             if (packed.length != bytes + 1) throw new IllegalStateException("Invalid packed ecology data");
             raw = new byte[bytes]; System.arraycopy(packed, 1, raw, 0, bytes);
+        } else if (packed[0] == 2) {
+            raw = EcologyRustCodec.unpack(packed, bytes);
         } else if (packed[0] == 1) {
             if (packed.length < 2) throw new IllegalStateException("Invalid packed ecology data");
             raw = new byte[bytes]; Inflater inflater = new Inflater(true);

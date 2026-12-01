@@ -1,6 +1,8 @@
 import com.github.xandergos.terraindiffusionmc.world.geology.GeologyModel;
 import com.github.xandergos.terraindiffusionmc.world.geology.UndergroundRiverModel;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
@@ -9,6 +11,12 @@ public final class UndergroundRiverModelTest {
     static final long SEED = 6187795302574383407L;
 
     public static void main(String[] args) throws Exception {
+        if (args.length == 1 && args[0].equals("--v3")) {
+            verifySavedV2Geometry();
+            for (long seed : new long[]{0L, 91357L, -71421L, SEED}) verifyVersionThree(seed);
+            System.out.println("UndergroundRiverV3Test: PASS");
+            return;
+        }
         verifyDeterminismAndNegativeCoordinates();
         verifyLegacyVersionOneSnapshots();
         verifyGeometryAndHydraulics();
@@ -288,6 +296,90 @@ public final class UndergroundRiverModelTest {
     static String snapshot(UndergroundRiverModel model, int x, int z) {
         var column = model.column(x, z);
         return column == null ? "null" : column.toString();
+    }
+
+    private static void verifySavedV2Geometry() throws Exception {
+        // Captured with the V2 model at commit 33e2816.
+        String expected = "c1d8dea703caa373d48e83ad8c5e8307c1e73557246d1f86959354fbaaf5afe9";
+        var model = new UndergroundRiverModel(SEED, 2, 2);
+        var digest = MessageDigest.getInstance("SHA-256");
+        for (int x = -960; x <= 960; x += 31) {
+            for (int z = -800; z <= 800; z += 29) {
+                String sample = x + "," + z + ":" + model.column(x, z) + "\n";
+                digest.update(sample.getBytes(StandardCharsets.UTF_8));
+            }
+        }
+        for (int x = -4; x <= 3; x++) {
+            for (int z = -3; z <= 4; z++) {
+                digest.update(model.reaches(x, z).toString().getBytes(StandardCharsets.UTF_8));
+            }
+        }
+        String actual = HexFormat.of().formatHex(digest.digest());
+        check(expected.equals(actual), "V2 changed: expected=" + expected + ", current=" + actual);
+        System.out.println("V2 frozen digest: " + actual);
+    }
+
+    private static void verifyVersionThree(long seed) {
+        var model = new UndergroundRiverModel(seed, 2, 3);
+        int empty = 0, nonempty = 0, reaches = 0, lakes = 0, wet = 0, banks = 0;
+        for (int cellX = -4; cellX <= 3; cellX++) for (int cellZ = -3; cellZ <= 4; cellZ++) {
+            List<UndergroundRiverModel.Reach> first = model.reaches(cellX, cellZ);
+            check(first.equals(model.reaches(cellX, cellZ)), "cache changes V3 basin");
+            if (first.isEmpty()) { empty++; continue; }
+            nonempty++;
+            Map<UndergroundRiverModel.Point, Double> incoming = new HashMap<>();
+            Map<UndergroundRiverModel.Point, UndergroundRiverModel.Reach> outgoing = new HashMap<>();
+            for (var reach : first) {
+                reaches++;
+                check(reach.discharge() > 0 && reach.widthFrom() > 0 && reach.widthTo() > 0,
+                        "invalid V3 reach dimensions");
+                double radiusCap = reach.lake() ? 5.6 : 3.8;
+                check(reach.widthFrom() <= radiusCap && reach.widthTo() <= radiusCap,
+                        "V3 channel or terminal pool exceeds compact radius");
+                if (reach.lake()) {
+                    lakes++;
+                    check(reach.from().equals(reach.to()), "terminal pool must close");
+                    continue;
+                }
+                check(reach.from().y() >= reach.to().y(), "V3 reach flows uphill");
+                incoming.merge(reach.to(), reach.discharge(), Double::sum);
+                outgoing.put(reach.from(), reach);
+            }
+            for (var entry : incoming.entrySet()) {
+                var downstream = outgoing.get(entry.getKey());
+                if (downstream != null)
+                    check(Math.abs(downstream.discharge() - entry.getValue()) < 1e-8,
+                            "confluence loses or creates discharge");
+            }
+        }
+        check(empty > 0 && nonempty > 0 && reaches > 0 && lakes > 0,
+                "V3 lacks regional spring variability");
+
+        // Raster at block resolution. These checks cover the retained bank, the
+        // physical section cap, and a one-block current step without world I/O.
+        for (int x = -1500; x <= 1500; x += 7) for (int z = -1500; z <= 1500; z += 9) {
+            var column = model.column(x, z);
+            if (column == null) continue;
+            check(column.fits(-736, 320), "V3 column breaches roof/floor guard");
+            check(column.liningBottom() < column.bed() && column.bed() < column.roof(),
+                    "V3 invalid support geometry");
+            if (!column.wet()) { banks++; continue; }
+            wet++;
+            check(column.bed() < column.water() && column.water() < column.roof(),
+                    "V3 water reaches cave roof");
+            if (column.lake()) {
+                check(Math.hypot(column.flowX(), column.flowZ()) < 1e-9, "pool has current");
+                continue;
+            }
+            double speed = Math.hypot(column.flowX(), column.flowZ());
+            check(speed > 1e-9, "wet V3 river lacks current");
+            int nx = (int) Math.round(x + column.flowX() / speed);
+            int nz = (int) Math.round(z + column.flowZ() / speed);
+            var next = model.column(nx, nz);
+            check(next != null && next.wet() && next.water() <= column.water(),
+                    "V3 current leaves water raster or climbs");
+        }
+        check(wet > 0 && banks > 0, "V3 has insufficient wet channel/bank samples: wet=" + wet + " banks=" + banks);
     }
 
     static void check(boolean ok, String why) {

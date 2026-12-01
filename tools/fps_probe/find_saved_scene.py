@@ -24,6 +24,7 @@ nbt_fields = _map_saved["nbt_fields"]
 packed_values = _map_saved["packed_values"]
 
 AIR = {"minecraft:air", "minecraft:cave_air", "minecraft:void_air"}
+AIR_BLOCK, LEAF_BLOCK, GROUND_BLOCK, OTHER_BLOCK = range(4)
 
 
 def leaf(name: str) -> bool:
@@ -48,27 +49,47 @@ def full_fields(raw: bytes) -> dict | None:
 
 def biome_sections(raw: bytes, fields: dict) -> tuple[dict[int, tuple[dict[int, str], list[int]]], list[tuple[tuple[str, str], int]]]:
     biomes, section_prefixes = {}, []
+    palettes = {}
     for key, value in fields.items():
-        if len(key) != 3 or key[0] != "sections" or key[2] != "Y":
-            continue
-        prefix, sy = key[:2], int(value[3])
-        section_prefixes.append((prefix, sy))
-        palette = {int(k[4]): v[3] for k, v in fields.items()
-                   if len(k) == 5 and k[:4] == prefix + ("biomes", "palette")}
+        if len(key) == 3 and key[0] == "sections" and key[2] == "Y":
+            section_prefixes.append((key[:2], int(value[3])))
+        elif len(key) == 5 and key[0] == "sections" and key[2:4] == ("biomes", "palette"):
+            palettes.setdefault(key[:2], {})[int(key[4])] = value[3]
+    for prefix, sy in section_prefixes:
+        palette = palettes.get(prefix)
         if palette and set(palette) == set(range(len(palette))):
             values = packed_values(raw, fields.get(prefix + ("biomes", "data")), len(palette), 64, 1)
             biomes[sy] = (palette, values)
     return biomes, section_prefixes
 
 
-def block_sections(raw: bytes, fields: dict, section_prefixes: list[tuple[tuple[str, str], int]]) -> dict[int, list[str]]:
+def block_kind(name: str) -> int:
+    if name in AIR:
+        return AIR_BLOCK
+    if leaf(name):
+        return LEAF_BLOCK
+    return OTHER_BLOCK if terrain_skip(name) else GROUND_BLOCK
+
+
+def block_sections(raw: bytes, fields: dict, section_prefixes: list[tuple[tuple[str, str], int]]) -> dict[int, bytes]:
     blocks = {}
+    palettes = {}
+    for key, value in fields.items():
+        if len(key) == 6 and key[0] == "sections" and key[2:4] == ("block_states", "palette") and key[5] == "Name":
+            palettes.setdefault(key[:2], {})[int(key[4])] = value[3]
     for prefix, sy in section_prefixes:
-        names = {int(k[4]): v[3] for k, v in fields.items()
-                 if len(k) == 6 and k[:4] == prefix + ("block_states", "palette") and k[5] == "Name"}
+        names = palettes.get(prefix)
         if names and set(names) == set(range(len(names))):
-            values = packed_values(raw, fields.get(prefix + ("block_states", "data")), len(names), 4096, 4)
-            blocks[sy] = [names[index] for index in values]
+            kinds = bytes(block_kind(names[i]) for i in range(len(names)))
+            packed = fields.get(prefix + ("block_states", "data"))
+            if len(kinds) == 1 and packed is None:
+                blocks[sy] = kinds * 4096
+            else:
+                values = packed_values(raw, packed, len(names), 4096, 4)
+                if len(kinds) <= 256:
+                    blocks[sy] = bytes(values).translate(kinds.ljust(256, b"\x00"))
+                else:
+                    blocks[sy] = bytes(kinds[i] for i in values)
     return blocks
 
 
@@ -81,30 +102,28 @@ def biome_at(biomes: dict[int, tuple[dict[int, str], list[int]]], y: int, x: int
     return palette[values[index]]
 
 
-def columns(blocks: dict[int, list[str]], biomes: dict[int, tuple[dict[int, str], list[int]]]) -> list[dict]:
+def columns(blocks: dict[int, bytes], biomes: dict[int, tuple[dict[int, str], list[int]]]) -> list[dict]:
     result = []
+    sections = sorted(blocks.items(), reverse=True)
     for z in range(16):
         for x in range(16):
-            upper_leaf, ground_y, biome = None, None, None
-            for sy in sorted(blocks, reverse=True):
-                states = blocks[sy]
-                for ly in range(15, -1, -1):
-                    name = states[ly * 256 + z * 16 + x]
-                    y = sy * 16 + ly
-                    if upper_leaf is None and leaf(name):
-                        upper_leaf = y
-                    if ground_y is None and not terrain_skip(name):
-                        ground_y, biome = y, biome_at(biomes, y, x, z)
-                    if ground_y is not None and upper_leaf is not None:
-                        break
+            upper_leaf, ground_y = None, None
+            col = z * 16 + x
+            for sy, states in sections:
+                vertical = states[col::256]
+                if upper_leaf is None and (ly := vertical.rfind(LEAF_BLOCK)) >= 0:
+                    upper_leaf = sy * 16 + ly
+                if ground_y is None and (ly := vertical.rfind(GROUND_BLOCK)) >= 0:
+                    ground_y = sy * 16 + ly
                 if ground_y is not None and upper_leaf is not None:
                     break
             if ground_y is not None:
-                def state_at(y: int) -> str:
+                def air_at(y: int) -> bool:
                     values = blocks.get(y // 16)
-                    return values[(y & 15) * 256 + z * 16 + x] if values else "minecraft:air"
-                result.append({"x": x, "z": z, "ground_y": ground_y, "leaf_y": upper_leaf, "biome": biome,
-                               "camera_blocks_air": state_at(ground_y + 1) in AIR and state_at(ground_y + 2) in AIR})
+                    return values is None or values[(y & 15) * 256 + col] == AIR_BLOCK
+                result.append({"x": x, "z": z, "ground_y": ground_y, "leaf_y": upper_leaf,
+                               "biome": biome_at(biomes, ground_y, x, z),
+                               "camera_blocks_air": air_at(ground_y + 1) and air_at(ground_y + 2)})
     return result
 
 
@@ -170,7 +189,7 @@ def scan(world: Path, output: Path, limit: int, biome_pattern: str) -> dict:
                     cx, cz = int(rx) * 32 + local_x, int(rz) * 32 + local_z
                     if (cx, cz) not in full_coordinates:
                         continue
-                    if sum((cx + dx, cz + dz) in full_coordinates for dx in range(-12, 13) for dz in range(-12, 13)) != 625:
+                    if not all((cx + dx, cz + dz) in full_coordinates for dx in range(-12, 13) for dz in range(-12, 13)):
                         continue
                     raw = read_chunk(data, cx, cz)
                     fields = full_fields(raw) if raw is not None else None
@@ -183,9 +202,13 @@ def scan(world: Path, output: Path, limit: int, biome_pattern: str) -> dict:
         checkpoint("surface_forest_palette", region_index, eligible_full_coverage_chunks=len(eligible))
     candidates, biome_counts = [], Counter()
     # Pass 3: exact leaf counts only for the fully-covered surface-forest set.
+    current_region = None
     for candidate_index, (cx, cz) in enumerate(eligible, 1):
         path = world / "region" / f"r.{cx >> 5}.{cz >> 5}.mca"
-        raw = read_chunk(path.read_bytes(), cx, cz)
+        if path != current_region:
+            data = path.read_bytes()
+            current_region = path
+        raw = read_chunk(data, cx, cz)
         fields = full_fields(raw) if raw is not None else None
         if fields is None:
             continue
@@ -196,7 +219,7 @@ def scan(world: Path, output: Path, limit: int, biome_pattern: str) -> dict:
         biome_counts.update(point["biome"] for point in forest)
         if not forest:
             continue
-        leaf_blocks = sum(sum(leaf(name) for name in states) for states in blocks.values())
+        leaf_blocks = sum(states.count(LEAF_BLOCK) for states in blocks.values())
         leaf_columns = sum(point["leaf_y"] is not None for point in forest)
         point = max(forest, key=lambda p: (p["camera_blocks_air"], (p["leaf_y"] or -512) - p["ground_y"], -abs(p["x"] - 8) - abs(p["z"] - 8)))
         candidates.append({"chunk": [cx, cz], "coordinate": [cx * 16 + point["x"], point["ground_y"], cz * 16 + point["z"]],

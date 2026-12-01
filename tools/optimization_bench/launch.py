@@ -32,7 +32,11 @@ def jvm_args(args: argparse.Namespace) -> tuple[str, ...]:
     maximum = memory_mib(args.heap_max_mib, "--heap-max-mib")
     if minimum > maximum:
         fail("--heap-min-mib cannot exceed --heap-max-mib")
-    collector = ("-XX:+UseG1GC",) if args.collector == "g1" else ("-XX:+UseZGC", "-XX:+ZGenerational")
+    collector = {
+        "g1": ("-XX:+UseG1GC",),
+        "zgc": ("-XX:+UseZGC", "-XX:+ZGenerational"),
+        "zgc-default": ("-XX:+UseZGC",),
+    }[args.collector]
     return (f"-Xms{minimum}M", f"-Xmx{maximum}M", *collector)
 def sha256(path: Path) -> str:
     digest = hashlib.sha256()

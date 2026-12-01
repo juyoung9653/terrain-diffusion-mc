@@ -9,132 +9,46 @@ source or outlet.  An export may itself still be only a partial graph.
 from __future__ import annotations
 
 import argparse
-import csv
 import json
 import math
 from collections import Counter, defaultdict, deque
-from dataclasses import dataclass
 from pathlib import Path
 
-EPSILON = 1e-9
-Node = tuple[int, int]  # X/Z in sixteenths; avoids float-key noise.
-
-
-@dataclass(frozen=True)
-class Segment:
-    x1: float
-    z1: float
-    y1: float
-    w1: float
-    x2: float
-    z2: float
-    y2: float
-    w2: float
-
-
-def _number(row: dict[str, str], name: str, row_number: int) -> float:
-    try:
-        value = float(row[name])
-    except (KeyError, ValueError) as error:
-        raise ValueError(f"row {row_number}: invalid or missing {name}") from error
-    if not math.isfinite(value):
-        raise ValueError(f"row {row_number}: {name} must be finite")
-    return value
-
-
-def read_segments(path: Path) -> list[Segment]:
-    required = ("x1", "z1", "y1", "w1", "x2", "z2", "y2", "w2")
-    with path.open(encoding="utf-8", newline="") as source:
-        reader = csv.DictReader(source)
-        if reader.fieldnames is None or any(name not in reader.fieldnames for name in required):
-            raise ValueError("CSV header must contain " + ",".join(required))
-        result = []
-        for row_number, row in enumerate(reader, start=2):
-            values = [_number(row, name, row_number) for name in required]
-            if values[3] < 0 or values[7] < 0:
-                raise ValueError(f"row {row_number}: widths must be nonnegative")
-            result.append(Segment(*values))
-    return result
-
-
-def _sixteenths(value: float) -> int:
-    """Match Java Math.round: floor(value * 16 + 0.5), including negatives."""
-    return math.floor(value * 16.0 + .5)
-
-
-def node_key(x: float, z: float) -> Node:
-    return (_sixteenths(x), _sixteenths(z))
-
-
-def _display_node(node: Node) -> dict[str, float]:
-    return {"x": node[0] / 16.0, "z": node[1] / 16.0}
-
-
-def _inside(node: Node, bounds: tuple[float, float, float, float]) -> bool:
-    x, z = node[0] / 16.0, node[1] / 16.0
-    return bounds[0] <= x <= bounds[2] and bounds[1] <= z <= bounds[3]
-
-
-def _clip_parameters(segment: Segment, bounds: tuple[float, float, float, float]) -> tuple[float, float] | None:
-    min_x, min_z, max_x, max_z = bounds
-    dx, dz = segment.x2 - segment.x1, segment.z2 - segment.z1
-    start, end = 0.0, 1.0
-    for p, q in ((-dx, segment.x1 - min_x), (dx, max_x - segment.x1),
-                 (-dz, segment.z1 - min_z), (dz, max_z - segment.z1)):
-        if abs(p) <= EPSILON:
-            if q < 0:
-                return None
-            continue
-        value = q / p
-        if p < 0:
-            if value > end:
-                return None
-            start = max(start, value)
-        else:
-            if value < start:
-                return None
-            end = min(end, value)
-    return (start, end) if end >= start else None
-
-
-def _at(segment: Segment, t: float) -> tuple[float, float, float, float]:
-    return (segment.x1 + (segment.x2 - segment.x1) * t,
-            segment.z1 + (segment.z2 - segment.z1) * t,
-            segment.y1 + (segment.y2 - segment.y1) * t,
-            segment.w1 + (segment.w2 - segment.w1) * t)
+if __package__:
+    from .river_segments import (EPSILON, Node, Segment, clip_parameters, inside_bounds, node_json,
+                                node_key, point_at, read_marine_terminals, read_segments, width_bin)
+else:
+    from river_segments import (EPSILON, Node, Segment, clip_parameters, inside_bounds, node_json,
+                                node_key, point_at, read_marine_terminals, read_segments, width_bin)
 
 
 def _clipped_length_width(segment: Segment, bounds: tuple[float, float, float, float]) -> tuple[float, float] | None:
-    parameters = _clip_parameters(segment, bounds)
+    parameters = clip_parameters(segment, bounds)
     if parameters is None:
         return None
     start, end = parameters
-    x1, z1, _, w1 = _at(segment, start)
-    x2, z2, _, w2 = _at(segment, end)
+    x1, z1, _, w1 = point_at(segment, start)
+    x2, z2, _, w2 = point_at(segment, end)
     return math.hypot(x2 - x1, z2 - z1), w1 + w2  # average full width
 
 
-def _width_bin(width: float) -> str:
-    if width < 2: return "lt_2"
-    if width < 4: return "2_to_4"
-    if width < 8: return "4_to_8"
-    if width < 16: return "8_to_16"
-    return "ge_16"
-
-
-def _weighted_quantile(values: list[tuple[float, float]], fraction: float) -> float:
-    if not values:
-        return 0.0
+def _width_quantiles(values: list[tuple[float, float]]) -> dict[str, float]:
+    percentiles = (10, 25, 50, 75, 90)
     total = sum(weight for _, weight in values)
     if total <= EPSILON:
-        return 0.0
-    target = total * fraction
+        return {f"p{p}": 0.0 for p in percentiles}
+    # All five thresholds use the same length-weighted distribution.
     running = 0.0
+    result = {f"p{p}": values[-1][0] for p in percentiles}
+    index = 0
     for value, weight in sorted(values):
         running += weight
-        if running + EPSILON >= target:
-            return value
-    return values[-1][0]
+        while running + EPSILON >= total * (percentiles[index] / 100):
+            result[f"p{percentiles[index]}"] = value
+            index += 1
+            if index == len(percentiles):
+                return result
+    return result
 
 
 def _components(nodes: set[Node], outgoing: dict[Node, set[Node]]) -> list[set[Node]]:
@@ -145,37 +59,16 @@ def _components(nodes: set[Node], outgoing: dict[Node, set[Node]]) -> list[set[N
             adjacent[end].add(start)
     unseen, result = set(nodes), []
     while unseen:
-        todo, component = [min(unseen)], set()
+        todo, component = [unseen.pop()], set()
         while todo:
             node = todo.pop()
-            if node not in unseen:
-                continue
-            unseen.remove(node)
             component.add(node)
-            todo.extend(adjacent[node] & unseen)
+            for neighbor in adjacent[node]:
+                if neighbor in unseen:
+                    unseen.remove(neighbor)
+                    todo.append(neighbor)
         result.append(component)
     return sorted(result, key=lambda group: min(group))
-
-
-def _is_true(value: str) -> bool:
-    return value.strip().lower() in {"1", "true", "yes", "y", "on"}
-
-
-def read_marine_terminals(path: Path) -> dict[Node, bool]:
-    """Read NaturalRiverAudit x,z,...,marineWithin32 rows (or legacy x,z,true)."""
-    with path.open(encoding="utf-8", newline="") as source:
-        reader = csv.DictReader(source)
-        required = ("x", "z")
-        if reader.fieldnames is None or any(name not in reader.fieldnames for name in required):
-            raise ValueError("marine-terminal CSV header must contain x,z and marineWithin32 (or legacy true)")
-        flag = "marineWithin32" if "marineWithin32" in reader.fieldnames else "true" if "true" in reader.fieldnames else None
-        if flag is None:
-            raise ValueError("marine-terminal CSV header must contain marineWithin32 (or legacy true)")
-        result: dict[Node, bool] = {}
-        for row_number, row in enumerate(reader, start=2):
-            key = node_key(_number(row, "x", row_number), _number(row, "z", row_number))
-            result[key] = result.get(key, False) or _is_true(row[flag])
-    return result
 
 
 def measure(segments: list[Segment], bounds: tuple[float, float, float, float],
@@ -190,7 +83,7 @@ def measure(segments: list[Segment], bounds: tuple[float, float, float, float],
         if clipped is not None and clipped[0] > EPSILON:
             length, width = clipped
             width_lengths.append((width, length))
-            histogram[_width_bin(width)] += length
+            histogram[width_bin(width)] += length
 
     nodes: set[Node] = set()
     outgoing: dict[Node, set[Node]] = defaultdict(set)
@@ -250,7 +143,7 @@ def measure(segments: list[Segment], bounds: tuple[float, float, float, float],
             for end in local_out[node]:
                 distances[end] = max(distances.get(end, -math.inf), distances[node] + edge_length[(node, end)])
         for source in sources:
-            if not _inside(source, bounds):
+            if not inside_bounds(source, bounds):
                 continue
             node, length = source, 0.0
             while len(local_out[node]) == 1:
@@ -261,8 +154,8 @@ def measure(segments: list[Segment], bounds: tuple[float, float, float, float],
                     first_join_lengths.append(length)
                     break
         terminal = terminals[0]
-        if _inside(terminal, bounds):
-            terminal_rows.append({"componentId": component_id, "terminal": _display_node(terminal),
+        if inside_bounds(terminal, bounds):
+            terminal_rows.append({"componentId": component_id, "terminal": node_json(terminal),
                                   "longestUpstreamArcLength": distances.get(terminal, 0.0),
                                   "upstreamSources": len(sources),
                                   "upstreamConfluences": sum(len(local_in[node]) >= 2 for node in component),
@@ -277,11 +170,9 @@ def measure(segments: list[Segment], bounds: tuple[float, float, float, float],
         "width": {"convention": "full plan width (2 * native CSV half-width); not proven wetted or bankfull width",
                   "lengthByFullWidthBin": {name: histogram.get(name, 0.0) for name in
                      ("lt_2", "2_to_4", "4_to_8", "8_to_16", "ge_16")},
-                  "lengthWeightedQuantiles": {"p10": _weighted_quantile(width_lengths, .10),
-                     "p25": _weighted_quantile(width_lengths, .25), "p50": _weighted_quantile(width_lengths, .50),
-                     "p75": _weighted_quantile(width_lengths, .75), "p90": _weighted_quantile(width_lengths, .90)}},
+                  "lengthWeightedQuantiles": _width_quantiles(width_lengths)},
         "firstOrderToFirstConfluence": {"scope": "Sources whose quantized node is inside bounds; each path uses the complete exported graph and may extend outside bounds.",
-           "sourcesInsideBounds": sum(_inside(node, bounds) for node in nodes if not incoming[node] and outgoing[node]),
+           "sourcesInsideBounds": sum(inside_bounds(node, bounds) for node in nodes if not incoming[node] and outgoing[node]),
            "count": len(first_join_lengths), "lengths": first_join_lengths,
            "countGe128": sum(value >= 128 for value in first_join_lengths),
            "countGe256": sum(value >= 256 for value in first_join_lengths),

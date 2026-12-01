@@ -1,5 +1,6 @@
 import com.github.xandergos.terraindiffusionmc.world.river.DrainagePlanner;
 import java.util.Arrays;
+import java.util.Random;
 
 /** Standalone JDK test: no Minecraft or Gradle classpath required. */
 public final class DrainagePlannerTest {
@@ -14,7 +15,42 @@ public final class DrainagePlannerTest {
         shallowCoastalLandConnectsToActualOcean();
         inputsAreNotAliasedAndOriginsDoNotAffectTopology();
         everyCatchmentConservesRainfall();
+        frozenQueueResults();
         System.out.println("DrainagePlannerTest: OK");
+    }
+
+    /** Original queue comparison inputs: signed zeros, integer pits, and a noisy slope. */
+    private static void frozenQueueResults() {
+        // Generated with the original queue comparison and StrictMath for a reproducible slope.
+        long[] expected = {0x5dbf523c64df9787L, 0xe55217b458bb77f5L, 0xf90ba68a56176e6cL};
+        int side = 129;
+        for (int kind = 0; kind < expected.length; kind++) {
+            var random = new Random(9163 + kind);
+            double[] heights = new double[side * side];
+            double[] runoff = new double[heights.length];
+            boolean[] ocean = new boolean[heights.length];
+            for (int i = 0; i < heights.length; i++) {
+                heights[i] = switch (kind) {
+                    case 0 -> random.nextBoolean() ? -0.0 : 0.0;
+                    case 1 -> random.nextInt(27) - 18;
+                    default -> StrictMath.sin(i % side * .06) * 35 + random.nextDouble() * 4 - i / side * .06;
+                };
+                ocean[i] = i % side == 0 && heights[i] <= 0;
+                runoff[i] = (i % 4) * .25;
+            }
+            var plan = DrainagePlanner.plan(-5, -8, 4, side, side, heights, runoff,
+                    new DrainagePlanner.Settings(0, 64, 1, 3), ocean);
+            long hash = 7919;
+            for (int i = 0; i < heights.length; i++) {
+                hash = hash * 31 + Double.doubleToRawLongBits(plan.drainageLevel(i));
+                hash = hash * 31 + plan.downstream(i);
+                hash = hash * 31 + plan.terminal(i).ordinal();
+                hash = hash * 31 + Double.doubleToRawLongBits(plan.accumulation(i));
+                hash = hash * 31 + Double.doubleToRawLongBits(plan.renderedAccumulation(i));
+                hash = hash * 31 + (plan.channel(i) ? 1 : 0);
+            }
+            check(hash == expected[kind], "drainage fingerprint changed for terrain " + kind);
+        }
     }
 
     private static void branchedSlopeAccumulatesAtConfluence() {
