@@ -43,6 +43,13 @@ final class OptionalBiomeOverlay {
                 .filter(holder -> holder.is(SEASONAL) || holder.is(LAVENDER) || holder.is(REDWOOD) || holder.is(MAPLE));
     }
 
+    java.util.List<Holder<Biome>> outputsFor(java.util.Set<Holder<Biome>> bases) {
+        var targets = bases.stream().map(base -> TARGETS.get(base.unwrapKey().orElseThrow()))
+                .filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.toSet());
+        if (targets.contains(SEASONAL)) targets.add(MAPLE);
+        return possible().filter(h -> targets.contains(h.unwrapKey().orElseThrow())).toList();
+    }
+
     Holder<Biome> select(Holder<Biome> base, int x, int z) {
         if (available == null || available.size() == 0 || base == null) return base;
         var key = base.unwrapKey().orElse(null);

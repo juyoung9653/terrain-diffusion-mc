@@ -53,28 +53,39 @@ public final class ExplorerServer {
     private static volatile ExplorerServer running;
     private final HttpServer server;
     private final ExecutorService requests;
+    private final WorldBiomes biomes;
     private volatile LocalTerrainProvider.PreviewSession preview;
 
     // =========================================================================
     // Lifecycle
     // =========================================================================
 
-    /**
-     * Start the server if not already running. Returns the port.
-     */
-    public static synchronized int startIfNotRunning() throws IOException {
+    /** Optional live world adapter. Both sampling entry points run in the isolated preview scope. */
+    public interface WorldBiomes {
+        long worldSeed();
+        SurfaceReader openReader();
+        Comparison compare(int x, int z) throws Exception;
+    }
+    @FunctionalInterface public interface SurfaceReader { Surface at(int x, int z); }
+    public record Surface(int y, String id) { }
+    public record Comparison(Surface predicted, Surface actual, String origin) { }
+
+    public static int startIfNotRunning() throws IOException { return startIfNotRunning(null); }
+
+    public static synchronized int startIfNotRunning(WorldBiomes biomes) throws IOException {
         if (running == null) {
-            running = new ExplorerServer(TerrainDiffusionConfig.explorerPort(),
+            running = new ExplorerServer(biomes, TerrainDiffusionConfig.explorerPort(),
                     LocalTerrainProvider.getSeed(), WorldScaleManager.getCurrentScale());
             LOG.info("Terrain explorer started at http://127.0.0.1:{}", getPort());
         }
         return getPort();
     }
 
-    private ExplorerServer(int port, long seed, int scale) throws IOException {
+    private ExplorerServer(WorldBiomes biomes, int port, long seed, int scale) throws IOException {
+        this.biomes = biomes;
         server = HttpServer.create();
         server.createContext("/", ExplorerServer::handleRoot);
-        server.createContext("/api/status", ExplorerServer::handleStatus);
+        server.createContext("/api/status", this::handleStatus);
         server.createContext("/api/seed", this::handleSeed);
         server.createContext("/api/new_seed", this::handleNewSeed);
         server.createContext("/api/coarse.png", ExplorerServer::handleCoarsePng);
@@ -82,6 +93,8 @@ public final class ExplorerServer {
         server.createContext("/api/coarse_stats", ExplorerServer::handleCoarseStats);
         server.createContext("/api/detail.png", ExplorerServer::handleDetailPng);
         server.createContext("/api/detail_raw", ExplorerServer::handleDetailRaw);
+        server.createContext("/api/detail_biomes", this::handleDetailBiomes);
+        server.createContext("/api/generated_biomes", this::handleGeneratedBiomes);
         // Single-thread executor matches Python's threaded=False
         requests = Executors.newSingleThreadExecutor(r -> {
             Thread t = new Thread(r, "terrain-explorer-http");
@@ -165,7 +178,7 @@ public final class ExplorerServer {
     }
 
     /** GET /api/status → {seed, channels, native_resolution, scale} */
-    private static void handleStatus(HttpExchange ex) throws IOException {
+    private void handleStatus(HttpExchange ex) throws IOException {
         if (!ex.getRequestMethod().equalsIgnoreCase("GET")) { send405(ex); return; }
         try {
             Map<String, Object> resp = new LinkedHashMap<>();
@@ -173,6 +186,8 @@ public final class ExplorerServer {
             resp.put("channels", Arrays.asList(CHANNEL_NAMES));
             resp.put("native_resolution", NATIVE_RESOLUTION);
             resp.put("scale", WorldScaleManager.getCurrentScale());
+            if (biomes != null) resp.put("world_seed", Long.toUnsignedString(biomes.worldSeed()));
+            resp.put("td_biomes", biomes != null);
             sendJson(ex, 200, resp);
         } catch (Exception e) {
             sendError(ex, 500, e.getMessage());
@@ -456,6 +471,64 @@ public final class ExplorerServer {
             sendError(ex, 400, e.getMessage());
         } finally {
             ex.close();
+        }
+    }
+
+    // Debug requests run inside the HTTP thread's PreviewSession, including virtual calls
+    // through a modded biome source. Never pass that binding to the Minecraft tick thread.
+    private boolean debugAvailable(HttpExchange ex, Map<String, String> q) throws IOException {
+        if (!ex.getRequestMethod().equalsIgnoreCase("GET")) { send405(ex); return false; }
+        long seed = LocalTerrainProvider.getSeed();
+        if (biomes == null || seed != biomes.worldSeed() || !Long.toUnsignedString(seed).equals(q.get("_s"))) {
+            sendError(ex, 409, "현재 월드의 시드와 지형 설정에서만 바이옴을 확인할 수 있습니다.");
+            return false;
+        }
+        ex.getResponseHeaders().set("Cache-Control", "no-store");
+        return true;
+    }
+
+    private static int checkedBlock(long block) {
+        if (block < -30_000_000 || block >= 30_000_000) throw new IllegalArgumentException("월드 좌표 범위를 벗어났습니다.");
+        return (int) block;
+    }
+
+    /** A maximum of 32 x 32 surface samples. No world chunk reads on this path. */
+    private void handleDetailBiomes(HttpExchange ex) throws IOException {
+        var q = parseQuery(ex.getRequestURI());
+        if (!debugAvailable(ex, q)) return;
+        try {
+            int scale = WorldScaleManager.getCurrentScale(), size = boundedDetailSize(q);
+            int blocks = size * scale;
+            if (blocks > 128 || (blocks & 3) != 0) throw new IllegalArgumentException("지원하지 않는 바이옴 지도 크기입니다.");
+            int x0 = checkedBlock((Integer.parseInt(q.get("cj")) * 256L + Integer.parseInt(q.get("pan_j")) - size / 2) * scale);
+            int z0 = checkedBlock((Integer.parseInt(q.get("ci")) * 256L + Integer.parseInt(q.get("pan_i")) - size / 2) * scale);
+            checkedBlock((long) x0 + blocks - 1); checkedBlock((long) z0 + blocks - 1);
+            int width = blocks / 4;
+            int[] cells = new int[width * width];
+            Map<String, Integer> palette = new LinkedHashMap<>();
+            SurfaceReader reader = biomes.openReader();
+            for (int r = 0; r < width; r++) for (int c = 0; c < width; c++) {
+                String id = reader.at(x0 + c * 4, z0 + r * 4).id();
+                cells[r * width + c] = palette.computeIfAbsent(id, ignored -> palette.size());
+            }
+            sendJson(ex, 200, Map.of("x0", x0, "z0", z0, "width", width, "step", 4,
+                    "palette", palette.keySet(), "cells", cells));
+        } catch (Exception e) {
+            LOG.debug("Explorer biome grid failed", e);
+            sendError(ex, 400, e.getMessage());
+        }
+    }
+
+    /** Hover: one exact block column. Query loaded data on the tick thread; do disk IO off it. */
+    private void handleGeneratedBiomes(HttpExchange ex) throws IOException {
+        var q = parseQuery(ex.getRequestURI());
+        if (!debugAvailable(ex, q)) return;
+        try {
+            int x = checkedBlock(Integer.parseInt(q.get("x"))), z = checkedBlock(Integer.parseInt(q.get("z")));
+            sendJson(ex, 200, biomes.compare(x, z));
+        } catch (Exception e) {
+            LOG.debug("Explorer biome comparison failed", e);
+            sendError(ex, 400, e.getMessage());
         }
     }
 

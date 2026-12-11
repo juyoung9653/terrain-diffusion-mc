@@ -38,16 +38,17 @@ def fixed_camera_poses(plan):
     return poses
 
 
-def matches_site_views(site, poses):
+def matches_site_views(site, poses, player_photos=False):
     images = site.get("images", [])
     pose = poses.get(site.get("id"))
-    expected = VIEWS | ({"reference"} if pose is not None else set())
+    expected = {"aerial", "side"} if player_photos else VIEWS | ({"reference"} if pose is not None else set())
     if (not isinstance(images, list) or len(images) != len(expected)
             or {i.get("view") for i in images if isinstance(i, dict)} != expected):
         return False
     if pose is None:
         return True
-    actual = next(i for i in images if i["view"] == "reference").get("camera", {})
+    fixed_view = "side" if player_photos else "reference"
+    actual = next(i for i in images if i["view"] == fixed_view).get("camera", {})
     return isinstance(actual, dict) and all(type(actual.get(k)) in (float, int)
             and math.isclose(v, actual[k], rel_tol=0., abs_tol=1e-4) for k, v in pose.items())
 
@@ -533,9 +534,14 @@ def _validate_bundle(bundle_path: Path | str, root: Path, *, historical_source: 
     for site in native_sites.values():
         if site.get("reachedServerTicks", 0) < 100 or site.get("tickEligible") is not True:
             raise ValueError("Review site did not settle under ticking tickets")
-        if not matches_site_views(site, poses):
+        if not matches_site_views(site, poses, plan.get("playerPhotos") is True):
             raise ValueError("Review site lacks required viewpoints")
-    if not reduced:
+    if plan.get("playerPhotos") is True:
+        anchors = {s["id"]: (s["x"], s["z"]) for s in plan.get("explicitSites", [])}
+        if ({k: (s["x"], s["z"]) for k, s in native_sites.items()} != anchors
+                or not set(required_biomes).issubset({s["biome"] for s in native_sites.values()})):
+            raise ValueError("Player photos differ from planned locations or omit a required biome")
+    elif not reduced:
         for biome in required_biomes:
             reasons = {reason for site in native_sites.values() if site.get("biome") == biome
                        for reason in site.get("reasons", [])}
@@ -595,6 +601,9 @@ def _validate_release_review(path: Path | str, root: Path, artifact: str | None,
 def _validate_review(path: Path | str, root: Path, artifact: str | None, *, historical: bool) -> dict:
     path = Path(path).resolve()
     row = load(path)
+    if row.get("kind") == "player-biome-review":
+        from biome_review.player import validate_player_review
+        return validate_player_review(path, row, root, artifact, historical)
     if (row.get("schema") != 1 or row.get("kind") != "independent-biome-review"
             or row.get("verdict") != "pass" or row.get("processExit") != 0):
         raise ValueError("A passing independent biome review is required")
@@ -605,6 +614,8 @@ def _validate_review(path: Path | str, root: Path, artifact: str | None, *, hist
     if historical and (not isinstance(historical_source, str) or len(historical_source) != 64):
         raise ValueError("Historical review lacks its source fingerprint")
     bundle = _validate_bundle(bundle_path, root, historical_source=historical_source)
+    if load(Path(bundle["plan"]["path"])).get("playerPhotos") is True:
+        raise ValueError("Player photos require the player's decision")
     if (row.get("sourceFingerprint") != bundle["sourceFingerprint"]
             or row.get("artifactSha256") != bundle["artifactSha256"]
             or artifact is not None and artifact != row["artifactSha256"]):

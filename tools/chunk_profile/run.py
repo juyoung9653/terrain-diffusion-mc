@@ -226,8 +226,9 @@ def prepare(args):
     prepare_started = time.monotonic()
     if plan_path := getattr(args, 'biome_review_plan', None):
         plan = json.loads(Path(plan_path).read_text(encoding='utf-8'))
-        check_budget(plan)
         _validate_native_biome_plan(plan)
+        if not plan.get('playerPhotos'):
+            check_budget(plan)
     source = launch.DEFAULT_INSTANCE
     require_live_inputs(source)
     if args.decoder_fp16 and args.decoder_precision:
@@ -808,7 +809,8 @@ def _biome_review_plan(args, manifest, target, restart):
     if not isinstance(plan, dict) or plan.get('schema') != 1:
         raise RuntimeError('Biome review plan must have schema 1')
     _validate_native_biome_plan(plan)
-    check_budget(plan)  # Avoid starting Minecraft for a review that cannot run.
+    if not plan.get('playerPhotos'):
+        check_budget(plan)
     fingerprint = source_fingerprint(ROOT)
     artifact = manifest['terrain_diffusion_artifact']['sha256']
     if plan.get('sourceFingerprint') != fingerprint:
@@ -885,6 +887,10 @@ def _validate_native_biome_plan(plan):
         fixed_camera_poses(plan)
     except ValueError as error:
         raise RuntimeError(str(error)) from error
+    if 'playerPhotos' in plan:
+        if (plan['playerPhotos'] is not True or not site_ids
+                or plan.get('regressionSites') or plan.get('inspectionRequests') or plan.get('reviewScope')):
+            raise RuntimeError('Player photos require explicit sites')
     requests = plan.get('inspectionRequests', [])
     if not isinstance(requests, list):
         raise RuntimeError('Biome review inspectionRequests must be an array')
@@ -986,7 +992,8 @@ def _biome_visual_review_captured(receipt, target, plan):
         if site.get('status') != 'captured' or site.get('reachedServerTicks', 0) < 100 or site.get('tickEligible') is not True:
             return False
         images = site.get('images')
-        if not matches_site_views(site, fixed_camera_poses(plan.get('data', {}))):
+        data = plan.get('data', {})
+        if not matches_site_views(site, fixed_camera_poses(data), data.get('playerPhotos') is True):
             return False
         for image in images:
             try:

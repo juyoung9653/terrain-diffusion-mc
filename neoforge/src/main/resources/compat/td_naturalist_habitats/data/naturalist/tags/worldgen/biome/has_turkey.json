@@ -1,0 +1,12 @@
+{
+  "replace": false,
+  "values": [
+    "terrain-diffusion-mc:ecology/temperate_forest",
+    "terrain-diffusion-mc:ecology/temperate_woodland",
+    "terrain-diffusion-mc:ecology/riparian_forest",
+    "terrain-diffusion-mc:ecology/boreal_forest",
+    "terrain-diffusion-mc:ecology/boreal_woodland",
+    "terrain-diffusion-mc:forest_sparse",
+    "terrain-diffusion-mc:taiga_sparse"
+  ]
+}

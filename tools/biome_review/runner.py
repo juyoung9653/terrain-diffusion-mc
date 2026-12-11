@@ -577,6 +577,8 @@ def run(bundle_path: Path, output: Path, *, codex: Path | None = None, timeout: 
         from contract import semantic_evidence_identity, validate_bundle, review_tool_fingerprint
         bundle = validate_bundle(bundle_path, root=ROOT)
         plan = json.loads(Path(bundle["plan"]["path"]).read_text(encoding="utf-8"))
+        if plan.get("playerPhotos") is True:
+            raise ValueError("Player photos are reviewed by the player")
         scope = budget.scope(plan)
         fact_pairs = scoped_fact_pairs(bundle, scope)
         tool_fingerprint = review_tool_fingerprint(ROOT)

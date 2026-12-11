@@ -90,6 +90,45 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
     private volatile TerralithBiomeClassifier.CaveRegions caveRegions;
     private static final boolean SEEDED_CAVE_REGIONS = Boolean.getBoolean("td.worldgen.experimentalCaveRegions");
     private final OptionalBiomeOverlay regionalOverlay;
+    private final Set<Holder<Biome>> caveBiomes;
+    private LocateMemory locateMemory;
+
+    private record LocateMemory(BiomeSource active, LocalTerrainProvider provider, long generation, int scale, boolean legacySampling,
+                                FastLocateSearch.BiomeSamples<Holder<Biome>, HeightmapData> samples) { }
+
+    // Each server admits one locate worker. Source ownership also separates dimensions and reloads.
+    synchronized FastLocateSearch.BiomeSamples<Holder<Biome>, HeightmapData> locateSamples(
+            BiomeSource active, LocalTerrainProvider provider, long generation, int scale, boolean legacySampling) {
+        if (locateMemory == null || locateMemory.active() != active || locateMemory.provider() != provider
+                || locateMemory.generation() != generation || locateMemory.scale() != scale || locateMemory.legacySampling() != legacySampling) {
+            locateMemory = new LocateMemory(active, provider, generation, scale, legacySampling, new FastLocateSearch.BiomeSamples<>());
+        }
+        return locateMemory.samples();
+    }
+
+    boolean fastLocateIsCave(Holder<Biome> biome) { return caveBiomes.contains(biome); }
+
+    /** Locate-only producer palette. Do not narrow Minecraft's advertised possibleBiomes:
+     * that set is also consumed by structure placement, features and biome injectors. */
+    public Set<Holder<Biome>> locatePalette(BiomeSource active) {
+        var outputs = new java.util.HashSet<Holder<Biome>>();
+        boolean showcase = !ecologyShowcase.isEmpty();
+        biomeIdMap.forEach((id, holder) -> {
+            // Natural land always has an ecology/shore label. Vanilla fallback shares the
+            // exact same negative smooth elevation; it can only supply the four ocean IDs.
+            // 26 (badlands) and 29 (meadow) have map slots but no BiomeClassifier assignment.
+            if (naturalBiomes ? EcologyShowcaseProfile.isVanillaOcean(id) : id != 26 && id != 29) outputs.add(holder);
+        });
+        if (showcase) outputs.add(showcaseBiome()); else outputs.addAll(ecologicalBiomes.values());
+        terralithBiomes.forEach((id, holder) -> {
+            if (TerralithBiomeClassifier.isEstuary(id)) return; // no selectSurface path calls pick("estuary")
+            if (showcase ? EcologyShowcaseProfile.retainsTerrainBiome(id) : !naturalBiomes || id < 0
+                    || TerralithBiomeClassifier.isOcean(id) || ShoreClassifier.isGravel(id)
+                    || TerralithBiomeClassifier.isCaveBiome(id)) outputs.add(holder);
+        });
+        if (!showcase) outputs.addAll(regionalOverlay.outputsFor(outputs));
+        return TerrainDiffusionBiomeSources.locateOutputs(active, this, outputs);
+    }
     private volatile net.minecraft.world.level.levelgen.SurfaceRules.RuleSource regionalMapleFloor;
     private Map<Short, Holder<Biome>> biomeIdMap = null;
 
@@ -189,6 +228,9 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
             }
         }
         this.terralithBiomes = Map.copyOf(entries);
+        this.caveBiomes = entries.entrySet().stream()
+                .filter(entry -> TerralithBiomeClassifier.isCaveBiome(entry.getKey()))
+                .map(Map.Entry::getValue).collect(Collectors.toUnmodifiableSet());
         requireBiomeIdMap();
     }
 
@@ -264,6 +306,24 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
 
     private Holder<Biome> showcaseBiome() {
         return ecologicalBiomes.get(EcologyClassifier.BIOMES.indexOf(ecologyShowcase) + 1);
+    }
+
+    Holder<Biome> locateLandHint(int id, int x, int z) {
+        return regionalOverlay.select(ecologyShowcase.isEmpty() ? ecologicalBiomes.get(id) : showcaseBiome(), x, z);
+    }
+
+    Holder<Biome> locateMarineHint(short id, float temperature) {
+        if (id != 0) return terralithBiomes.get(id);
+        // Broad temperature approximates the vanilla classifier's perturbed local climate.
+        return biomeIdMap.get((short)(temperature < -5 ? 48 : temperature < 5 ? 46 : temperature < 20 ? 44 : 41));
+    }
+
+    Holder<Biome> locateFrozenOcean() { return biomeLookup.getOrThrow(Biomes.FROZEN_OCEAN); }
+
+    Holder<Biome> locateCaveHint(int x, int y, int z, int surfaceY) {
+        return terralithBiomes.get(SEEDED_CAVE_REGIONS
+                ? TerralithBiomeClassifier.selectCave(x, y, z, surfaceY, (short)0, underground, undergroundScale(), caveRegions())
+                : TerralithBiomeClassifier.selectCave(x, y, z, surfaceY, (short)0, underground, undergroundScale()));
     }
 
     @Override
@@ -356,9 +416,7 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
                     if (EcologyShowcaseProfile.isVanillaOcean(vanillaId)) return biomeIdMap.get(vanillaId);
                     return showcaseBiome();
                 }
-                int surfaceY = underground
-                        ? HeightConverter.convertToMinecraftHeight(data.heightmap[localZ][localX], undergroundScale(), undergroundProfileVersion)
-                        : HeightConverter.convertToMinecraftHeight(data.heightmap[localZ][localX]);
+                int surfaceY = terrainBoundaryY(data.heightmap[localZ][localX]);
                 short caveId = SEEDED_CAVE_REGIONS
                         ? TerralithBiomeClassifier.selectCave(blockX, blockY, blockZ,
                                 surfaceY, surfaceId, underground, undergroundScale(), caveRegions())
@@ -376,6 +434,12 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
         }
 
         return biomeIdMap.get((short) 1);
+    }
+
+    /** Exclusive solid terrain boundary, using this world's saved vertical profile. */
+    public int terrainBoundaryY(short meters) {
+        return underground ? HeightConverter.convertToMinecraftHeight(meters, undergroundScale(), undergroundProfileVersion)
+                : HeightConverter.convertToMinecraftHeight(meters);
     }
 
     /** Exact /locate biome traversal with request-local reuse of consecutive tile reads. */

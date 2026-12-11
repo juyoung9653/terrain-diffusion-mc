@@ -6,6 +6,7 @@ import com.github.xandergos.terraindiffusionmc.platform.PlatformPaths;
 import com.github.xandergos.terraindiffusionmc.pipeline.ModelAssetManager;
 import com.github.xandergos.terraindiffusionmc.pipeline.PipelineModels;
 import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSource;
+import com.github.xandergos.terraindiffusionmc.world.ExplorerWorldBiomes;
 import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSources;
 import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionDensityFunction;
 import com.github.xandergos.terraindiffusionmc.world.WorldScaleManager;
@@ -198,7 +199,7 @@ public final class TerrainDiffusionLifecycle {
 
     private static int executeExplore(CommandContext<CommandSourceStack> ctx) {
         try {
-            int port = ExplorerServer.startIfNotRunning();
+            int port = ExplorerServer.startIfNotRunning(ExplorerWorldBiomes.bind(ctx.getSource().getServer().overworld()));
             String url = "http://localhost:" + port;
             MutableComponent link = Component.literal(url)
                     .withStyle(s -> s.withClickEvent(new ClickEvent(ClickEvent.Action.OPEN_URL, url))

@@ -68,6 +68,14 @@ public class TerrainDiffusionMc {
                 net.minecraft.server.packs.repository.PackSource.BUILT_IN,
                 net.neoforged.fml.ModList.get().isLoaded("t_and_t"),
                 net.minecraft.server.packs.repository.Pack.Position.TOP);
+
+        if (net.neoforged.fml.ModList.get().isLoaded("naturalist")) {
+            event.addPackFinders(ResourceLocation.fromNamespaceAndPath(FML_MOD_ID, "compat/td_naturalist_habitats"),
+                    net.minecraft.server.packs.PackType.SERVER_DATA,
+                    net.minecraft.network.chat.Component.literal("Terrain Diffusion Naturalist habitats"),
+                    net.minecraft.server.packs.repository.PackSource.BUILT_IN, true,
+                    net.minecraft.server.packs.repository.Pack.Position.BOTTOM);
+        }
     }
 
     private void onRegister(RegisterEvent event) {

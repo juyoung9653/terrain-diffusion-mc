@@ -557,10 +557,18 @@ public final class WorldPipeline implements AutoCloseable {
      * LocalTerrainProvider's inference executor, so this creates no executor.
      */
     public BroadEcologyClimate getBroadEcologyClimate(int blockI0, int blockJ0, int blockI1, int blockJ1, int scale) {
+        return getCoarseOverview(blockI0, blockJ0, blockI1, blockJ1, scale, 0, true).climate();
+    }
+
+    public record CoarseOverview(BroadEcologyClimate climate, FloatTensor raw, int row, int column, int height, int width) { }
+
+    /** One weighted coarse slice for both the broad ecology and the signed relief/lapse hints. */
+    CoarseOverview getCoarseOverview(int blockI0, int blockJ0, int blockI1, int blockJ1,
+                                    int scale, int lapseHalo, boolean ecology) {
         if (scale <= 0 || blockI1 <= blockI0 || blockJ1 <= blockJ0)
             throw new IllegalArgumentException("invalid broad ecology bounds");
         int stride = 32 * LATENT_COMPRESSION;
-        int radius = BroadEcologyClimate.smoothingRadius(scale, stride);
+        int radius = Math.max(lapseHalo, ecology ? BroadEcologyClimate.smoothingRadius(scale, stride) : 0);
         int minI = BroadEcologyClimate.floorCoarse(blockI0, scale, stride);
         int minJ = BroadEcologyClimate.floorCoarse(blockJ0, scale, stride);
         int maxI = BroadEcologyClimate.floorCoarse(blockI1 - 1, scale, stride) + 1;
@@ -569,12 +577,14 @@ public final class WorldPipeline implements AutoCloseable {
         int rawI1 = maxI + radius + 1, rawJ1 = maxJ + radius + 1;
         int h = rawI1 - rawI0, w = rawJ1 - rawJ0, plane = h * w;
         FloatTensor raw = coarse.getSlice(new int[]{0, rawI0, rawJ0}, new int[]{7, rawI1, rawJ1});
+        if (!ecology) return new CoarseOverview(null, raw, rawI0, rawJ0, h, w);
         float[] elevation = unweightCoarseChannel(raw.data, plane, 0);
         float[] temperature = unweightCoarseChannel(raw.data, plane, 2);
         float[] precipitation = unweightCoarseChannel(raw.data, plane, 4);
         float[] precipitationCv = unweightCoarseChannel(raw.data, plane, 5);
-        return new BroadEcologyClimate(elevation, temperature, precipitation, precipitationCv,
+        var climate = new BroadEcologyClimate(elevation, temperature, precipitation, precipitationCv,
                 rawI0, rawJ0, h, w, blockI0, blockJ0, blockI1, blockJ1, scale, stride);
+        return new CoarseOverview(climate, raw, rawI0, rawJ0, h, w);
     }
 
     private static float[] unweightCoarseChannel(float[] data, int plane, int channel) {

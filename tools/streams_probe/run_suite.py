@@ -458,6 +458,23 @@ def surface_checks(run: Path, args, check_receipt):
         status = check_receipt(path)
         if status != "success":
             return status
+        if getattr(args, "biome_locate_benchmark", False):
+            rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+            audits = [row for row in rows if row.get("event") == "biome_locate_benchmark"]
+            fixture_scale = json.loads((run / "input-manifest.json").read_text(encoding="utf-8")).get("scale")
+            if (len(audits) != 1 or audits[0].get("status") != "passed" or fixture_scale not in (1, 6)
+                    or audits[0].get("scale") != fixture_scale or not isinstance(audits[0].get("searches"), list)
+                    or len(audits[0]["searches"]) != (7 if fixture_scale == 1 else 0)):
+                return "biome_locate_benchmark_missing_or_incomplete"
+            collection = audits[0].get("collection", {})
+            if (collection.get("exact") is not True or collection.get("cancelled") is not True
+                    or not 2 <= collection.get("found", 0) <= collection.get("eligible", 0)):
+                return "biome_collection_missing_or_incomplete"
+            resumed = audits[0].get("repeatCollection", {})
+            if (resumed.get("exact") is not True or resumed.get("cancelled") is not True
+                    or resumed.get("eligible") != collection["eligible"]
+                    or not collection["found"] <= resumed.get("found", 0) <= collection["eligible"]):
+                return "biome_collection_repeat_missing_or_incomplete"
         status = streams_profile_receipt(path, natural_rivers=getattr(args, "natural_rivers", None))
         if status != "success":
             return status
@@ -626,6 +643,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("names", nargs="+", help="prepared names under build/streams-probe")
     parser.add_argument("--gradle-user-home", required=True)
     parser.add_argument("--java-home", default=default_java_home())
+    parser.add_argument("--biome-locate-benchmark", action="store_true",
+                        help="time local, repeated and distant biome searches on the scale-1 boreal forest survey fixture")
     parser.add_argument("--daemon", action="store_true", help="opt in to Gradle daemon")
     parser.add_argument("--keep-inputs", action="store_true",
                         help="pin these runs so automatic model retention never archives them")
@@ -807,6 +826,8 @@ def main(argv: list[str] | None = None) -> int:
                 options.extend((f"-PtdProbe.naturalCenterX={x}", f"-PtdProbe.naturalCenterZ={z}"))
             if args.natural_radius is not None:
                 options.append(f"-PtdProbe.naturalRadius={args.natural_radius}")
+        if args.biome_locate_benchmark:
+            options.append("-PtdProbe.biomeLocateBenchmark=true")
         if args.cold_weather_audit:
             options.append("-PtdProbe.coldWeatherAudit=true")
         cold_options = []

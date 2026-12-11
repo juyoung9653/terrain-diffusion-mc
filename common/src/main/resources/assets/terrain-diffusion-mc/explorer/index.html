@@ -309,6 +309,7 @@
   .map-img.loading { opacity: 0.35; }
 
   #coarse-img { image-rendering: pixelated; }
+  #biome-overlay { position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; pointer-events: none; }
 
   .map-placeholder {
     position: absolute;
@@ -585,6 +586,7 @@
         <button class="active" id="mode-relief">Relief</button>
         <button id="mode-elevation">Elevation</button>
         <button id="mode-temperature">Temperature</button>
+        <label title="현재 월드의 지표 바이옴을 확대해서 봅니다"><input id="biome-debug" type="checkbox" autocomplete="off" disabled> 바이옴</label>
         <span class="panel-info" id="detail-info">click coarse map to load</span>
       </div>
       <div class="nav-grid">
@@ -592,6 +594,7 @@
         <button class="pan-btn btn-left"  id="detail-left">←</button>
         <div class="map-container" id="detail-container">
           <img id="detail-img" class="map-img" alt="detail map" style="display:none">
+          <canvas id="biome-overlay" hidden></canvas>
           <div class="spinner" id="detail-spinner"></div>
           <div class="map-placeholder" id="detail-placeholder">Click coarse map to generate</div>
         </div>
@@ -612,6 +615,11 @@
   const COARSE_WINDOW_MAX = 120;
   const DETAIL_PAN_STEP = 256;
   const DETAIL_SIZE = 1024;
+  const biomeToggle = document.getElementById('biome-debug');
+  const biomeCanvas = document.getElementById('biome-overlay');
+  // A multiple of eight native pixels keeps quart boundaries aligned at all supported scales.
+  function detailSize() { return biomeToggle.checked ? 8 * Math.floor(16 / state.coordScale) : DETAIL_SIZE; }
+  function detailPanStep() { return biomeToggle.checked ? detailSize() / 2 : DETAIL_PAN_STEP; }
 
   const CHANNEL_META = [
     { ch: 0, name: 'Elev',    unit: 'm',  step: 50,   defMin: -8000, defMax: 8000 },
@@ -745,7 +753,7 @@
     const scale = state.coordScale;
     const mPerBlock = res / scale;
     coordBlockSize.textContent = `1 block = ${mPerBlock % 1 === 0 ? mPerBlock : mPerBlock.toFixed(2)} m`;
-    const totalKm = DETAIL_SIZE * res / 1000;
+    const totalKm = detailSize() * res / 1000;
     const barKm = niceScaleKm(totalKm * 0.25);
     coordScaleFill.style.width = (barKm / totalKm * 100).toFixed(1) + '%';
     coordScaleLbl.textContent = barKm >= 1 ? `${barKm} km` : `${barKm * 1000} m`;
@@ -764,19 +772,7 @@
     loadCoarse();
   }
 
-  let _lastDetailClick = null;
-
-  function showDetailCoords(row, col) {
-    const { detailCI: ci, detailCJ: cj, detailPanI: pi, detailPanJ: pj, detailRaw } = state;
-    if (ci === null || !detailRaw) return;
-    _lastDetailClick = { row, col };
-    const scale = state.coordScale;
-    const centerI = ci * 256 + pi;
-    const centerJ = cj * 256 + pj;
-    const i1x = centerI - detailRaw.h / 2 + row;
-    const j1x = centerJ - detailRaw.w / 2 + col;
-    const mcX = Math.round(j1x * scale);
-    const mcZ = Math.round(i1x * scale);
+  function showDetailCoords(mcX, mcZ) {
     const tp = `/tp ${mcX} ~ ${mcZ}`;
     coordRows.innerHTML = `
       <div class="coord-xyz">
@@ -821,7 +817,7 @@
 
   function detailUrl() {
     const { seed, detailCI: ci, detailCJ: cj, detailPanI: pi, detailPanJ: pj, detailMode: mode } = state;
-    return `/api/detail.png?ci=${ci}&cj=${cj}&detail_size=${DETAIL_SIZE}&pan_i=${pi}&pan_j=${pj}&mode=${mode}&_s=${seed}`;
+    return `/api/detail.png?ci=${ci}&cj=${cj}&detail_size=${detailSize()}&pan_i=${pi}&pan_j=${pj}&mode=${mode}&_s=${seed}`;
   }
 
   // ── Load helpers ──
@@ -842,32 +838,77 @@
     } catch (_) {}
   }
 
+  let detailRequest = new AbortController();
+  let biomeGrid = null;
+  function invalidateDetail() {
+    detailRequest.abort();
+    detailRequest = new AbortController();
+    state.detailRaw = biomeGrid = null;
+    biomeCanvas.hidden = true;
+    endDetailHover();
+  }
+
   function loadDetail() {
+    invalidateDetail();
     if (state.detailCI === null) return;
-    state.detailRaw = null;
     detailImg.style.display = 'block';
     detailImg.classList.add('loading');
     detailSpinner.classList.add('active');
     detailPlaceholder.style.display = 'none';
     detailImg.src = detailUrl();
     detailInfo.textContent = `ci=${state.detailCI}, cj=${state.detailCJ} | pan=(${state.detailPanI},${state.detailPanJ})`;
+    if (biomeToggle.checked) detailInfo.textContent = `지표 확대 · 폭 ${detailSize() * state.coordScale}블록 · 바이옴 계산 중…`;
   }
 
   async function loadDetailRaw() {
     if (state.detailCI === null) return;
+    const { signal } = detailRequest;
     const { detailCI: ci, detailCJ: cj, detailPanI: pi, detailPanJ: pj, seed } = state;
     try {
-      const res = await fetch(`/api/detail_raw?ci=${ci}&cj=${cj}&detail_size=${DETAIL_SIZE}&pan_i=${pi}&pan_j=${pj}&_s=${seed}`);
+      const res = await fetch(`/api/detail_raw?ci=${ci}&cj=${cj}&detail_size=${detailSize()}&pan_i=${pi}&pan_j=${pj}&_s=${seed}`, {signal});
+      if (!res.ok) return;
       const h = parseInt(res.headers.get('X-Height'));
       const w = parseInt(res.headers.get('X-Width'));
       const hasTemp = res.headers.get('X-Has-Temp') === '1';
       const buf = await res.arrayBuffer();
+      if (signal.aborted) return;
       state.detailRaw = {
         elev: new Int16Array(buf, 0, h * w),
         temp: hasTemp ? new Float32Array(buf, h * w * 2, h * w) : null,
         h, w,
       };
     } catch (_) {}
+  }
+
+  async function loadBiomeGrid() {
+    const { signal } = detailRequest;
+    try {
+      const res = await fetch(detailUrl().replace('detail.png', 'detail_biomes'), {signal});
+      if (!res.ok) throw Error();
+      const grid = await res.json();
+      if (signal.aborted) return;
+      const {width, step, cells, palette} = grid;
+      const colors = palette.map(id => {
+        let hash = 2166136261;
+        for (const ch of id) hash = Math.imul(hash ^ ch.charCodeAt(0), 16777619);
+        return `hsla(${(hash >>> 0) % 360},75%,55%,0.52)`;
+      });
+      biomeCanvas.width = biomeCanvas.height = width * step;
+      const ctx = biomeCanvas.getContext('2d');
+      for (let r = 0; r < width; r++) for (let c = 0; c < width; c++) {
+        const i = r * width + c, id = cells[i], x = c * step, z = r * step;
+        ctx.fillStyle = colors[id];
+        ctx.fillRect(x, z, step, step);
+        ctx.fillStyle = 'rgba(15,15,20,.9)';
+        if (c && cells[i-1] !== id) ctx.fillRect(x, z, 1, step);
+        if (r && cells[i-width] !== id) ctx.fillRect(x, z, step, 1);
+      }
+      biomeGrid = grid;
+      biomeCanvas.hidden = false;
+      detailInfo.textContent = `지표 확대 · 폭 ${width * step}블록 · ${step}블록 간격 예측`;
+    } catch (_) {
+      if (!signal.aborted) detailInfo.textContent = '지표 바이옴을 불러오지 못했습니다.';
+    }
   }
 
   // ── Image events ──
@@ -885,9 +926,11 @@
     statusBar.textContent = 'Error loading coarse map';
   };
   detailImg.onload = () => {
+    if (state.detailCI === null || detailImg.currentSrc !== new URL(detailUrl(), location.href).href) return;
     detailImg.classList.remove('loading');
     detailSpinner.classList.remove('active');
     loadDetailRaw();
+    if (biomeToggle.checked) loadBiomeGrid();
   };
   detailImg.onerror = () => {
     detailImg.classList.remove('loading');
@@ -952,8 +995,54 @@
     statusBar.textContent = `Selected tile ci=${state.detailCI}, cj=${state.detailCJ}`;
   });
 
+  // Only a settled cursor reads one generated column. Pan, leave, toggle and seed
+  // changes invalidate both the delayed request and an already returned response.
+  let hover = null, hoverTimer = null, hoverRequest = null;
+  function endDetailHover() {
+    clearTimeout(hoverTimer);
+    hoverRequest?.abort();
+    hover = hoverRequest = null;
+    hideTooltip();
+  }
+
+  function biomeHover(e) {
+    if (!biomeGrid) return;
+    const g = biomeGrid, blocks = g.width * g.step, rect = detailImg.getBoundingClientRect();
+    const dx = Math.floor((e.clientX - rect.left) / rect.width * blocks);
+    const dz = Math.floor((e.clientY - rect.top) / rect.height * blocks);
+    if (dx < 0 || dz < 0 || dx >= blocks || dz >= blocks) return endDetailHover();
+    const x = g.x0 + dx, z = g.z0 + dz;
+    if (hover?.x === x && hover.z === z) { hover.e = e; showTooltip(e, hover.html); return; }
+    endDetailHover();
+    const heading = `<div class="ht-coord">블록 X=${x}, Z=${z}</div>`;
+    // Registry resource locations contain only this alphabet, including datapack IDs.
+    const id = s => /^[a-z0-9_.-]+:[a-z0-9_./-]+$/.test(s) ? s : '알 수 없음';
+    const sample = id(g.palette[g.cells[(dz >> 2) * g.width + (dx >> 2)]]);
+    const target = hover = {x, z, e, html: heading + `격자 예측: ${sample}<br>블록 확인 중…`};
+    showTooltip(e, target.html);
+    hoverTimer = setTimeout(async () => {
+      hoverRequest = new AbortController();
+      try {
+        const res = await fetch(`/api/generated_biomes?x=${x}&z=${z}&_s=${state.seed}`, {signal: hoverRequest.signal});
+        if (!res.ok) throw Error();
+        const {predicted, actual, origin} = await res.json();
+        if (hover !== target) return;
+        target.html = heading + `지표 예측 (Y=${Number(predicted.y)}): ${id(predicted.id)}`;
+        if (actual) {
+          target.html += `<br>${origin === 'loaded' ? '로드된 청크' : '저장된 청크'} (Y=${Number(actual.y)}): ${id(actual.id)}`;
+          if (actual.id !== predicted.id) target.html += '<br><b>바이옴 불일치</b>';
+        } else target.html += origin === 'missing' ? '<br>생성된 청크 없음' : '<br>저장된 지표를 확인할 수 없음';
+      } catch (_) {
+        if (hover !== target) return;
+        target.html = heading + `격자 예측: ${sample}<br>블록 비교 실패`;
+      }
+      showTooltip(target.e, target.html);
+    }, 220);
+  }
+
   // ── Detail hover ──
   detailImg.addEventListener('mousemove', (e) => {
+    if (biomeToggle.checked) return biomeHover(e);
     if (!state.detailRaw) return;
     const { elev, temp, h, w } = state.detailRaw;
     const rect = detailImg.getBoundingClientRect();
@@ -965,16 +1054,20 @@
     if (temp) html += `<div class="ht-row"><span class="ht-label">Temperature</span><span class="ht-val">${temp[idx].toFixed(2)}°</span></div>`;
     showTooltip(e, html);
   });
-  detailImg.addEventListener('mouseleave', hideTooltip);
+  detailImg.addEventListener('mouseleave', endDetailHover);
 
   detailImg.addEventListener('click', (e) => {
     if (!state.detailRaw) return;
-    const { h, w } = state.detailRaw;
+    // In debug view, click the same individual block as hover. Other modes retain native-pixel selection.
+    const units = biomeToggle.checked ? state.coordScale : 1;
+    const h = state.detailRaw.h * units, w = state.detailRaw.w * units;
     const rect = detailImg.getBoundingClientRect();
     const col = Math.floor((e.clientX - rect.left) / rect.width  * w);
     const row = Math.floor((e.clientY - rect.top)  / rect.height * h);
     if (row < 0 || row >= h || col < 0 || col >= w) return;
-    showDetailCoords(row, col);
+    const blockStep = state.coordScale / units;
+    showDetailCoords((state.detailCJ * 256 + state.detailPanJ) * state.coordScale + (col - w / 2) * blockStep,
+                     (state.detailCI * 256 + state.detailPanI) * state.coordScale + (row - h / 2) * blockStep);
   });
 
   // ── Channel buttons ──
@@ -1004,6 +1097,14 @@
   });
 
   // ── Seed ──
+  function updateBiomeAvailability() {
+    biomeToggle.disabled = !state.tdBiomes || state.seed !== state.worldSeed;
+    if (biomeToggle.disabled) biomeToggle.checked = false;
+    biomeToggle.parentElement.title = biomeToggle.disabled ? '현재 지형 확산 월드의 시드에서만 사용할 수 있습니다.' : '지표 확대 · 색은 예측 바이옴, 선은 경계입니다.';
+    updateCoordScale();
+  }
+  biomeToggle.addEventListener('change', () => { updateCoordScale(); loadDetail(); });
+
   async function changePreviewSeed(seed) {
     btnSetSeed.disabled = btnNewSeed.disabled = true;
     try {
@@ -1017,6 +1118,7 @@
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Could not change the preview seed');
       state.seed = data.seed;
+      updateBiomeAvailability();
       seedDisplay.textContent = data.seed;
       if (seed !== undefined) seedInput.value = '';
       resetDetail();
@@ -1032,9 +1134,10 @@
   btnNewSeed.addEventListener('click', () => changePreviewSeed());
 
   function resetDetail() {
+    invalidateDetail();
     state.detailCI = state.detailCJ = null;
     state.detailPanI = state.detailPanJ = 0;
-    state.detailRaw = null;
+    detailSpinner.classList.remove('active');
     detailImg.style.display = 'none';
     detailPlaceholder.style.display = '';
     detailInfo.textContent = 'click coarse map to load';
@@ -1083,10 +1186,10 @@
     setCoarseWindow(Math.round(state.coarseWindow * factor));
   }, { passive: false });
 
-  document.getElementById('detail-up').addEventListener('click',    () => { if (state.detailCI !== null) { state.detailPanI -= DETAIL_PAN_STEP; loadDetail(); } });
-  document.getElementById('detail-down').addEventListener('click',  () => { if (state.detailCI !== null) { state.detailPanI += DETAIL_PAN_STEP; loadDetail(); } });
-  document.getElementById('detail-left').addEventListener('click',  () => { if (state.detailCI !== null) { state.detailPanJ -= DETAIL_PAN_STEP; loadDetail(); } });
-  document.getElementById('detail-right').addEventListener('click', () => { if (state.detailCI !== null) { state.detailPanJ += DETAIL_PAN_STEP; loadDetail(); } });
+  document.getElementById('detail-up').addEventListener('click',    () => { if (state.detailCI !== null) { state.detailPanI -= detailPanStep(); loadDetail(); } });
+  document.getElementById('detail-down').addEventListener('click',  () => { if (state.detailCI !== null) { state.detailPanI += detailPanStep(); loadDetail(); } });
+  document.getElementById('detail-left').addEventListener('click',  () => { if (state.detailCI !== null) { state.detailPanJ -= detailPanStep(); loadDetail(); } });
+  document.getElementById('detail-right').addEventListener('click', () => { if (state.detailCI !== null) { state.detailPanJ += detailPanStep(); loadDetail(); } });
 
   // ── Init ──
   async function init() {
@@ -1098,6 +1201,9 @@
       state.nativeResolution = data.native_resolution ?? state.nativeResolution;
       // Scale is fixed to the mod's configured value (blocks per native pixel)
       state.coordScale = data.scale || 1;
+      state.worldSeed = data.world_seed;
+      state.tdBiomes = data.td_biomes;
+      updateBiomeAvailability();
       seedDisplay.textContent = data.seed;
       buildChannelButtons(data.channels);
       updateCoordScale();

@@ -211,6 +211,10 @@ public final class StreamsReflowingProbe {
                 return;
             }
             auditCustomBiomes(level, receipts);
+            if (Boolean.getBoolean("td.streamsProbe.biomeLocateBenchmark")) {
+                emit(receipts, FastLocateAudit.benchmarkBiomes(server));
+                return;
+            }
             if (Boolean.getBoolean("td.streamsProbe.groveProfileAudit"))
                 emit(receipts, com.github.xandergos.terraindiffusionmc.world.TerrainBiomeProfileAudit.run(level.registryAccess()));
             if (Boolean.getBoolean("td.streamsProbe.asyncLocateAudit")) {

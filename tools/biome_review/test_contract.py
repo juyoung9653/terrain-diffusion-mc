@@ -199,6 +199,38 @@ class ReviewContractTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "evidence changed"):
             contract.validate_review(review, self.root)
 
+    def test_player_decision_is_bound_to_the_sheet_and_candidate(self):
+        from biome_review import player
+        self.evidence()
+        bundle = self.root / "bundle.json"
+        sheet = self.root / "photos.jpg"
+        sheet.write_bytes(b"test sheet")
+        pending = self.write("photos.json", dict(schema=1, kind="player-biome-photos",
+            sheet=contract.file_ref(sheet), bundle=contract.file_ref(bundle), imageIds=["0-side"]))
+        with self.assertRaises(ValueError):
+            contract.validate_review(pending, self.root, self.sha)
+        with patch.object(player, "ROOT", self.root):
+            with self.assertRaisesRegex(ValueError, "approval"):
+                player.approve(pending, "")
+            review = player.approve(pending, "test player accepts these photos")
+        self.assertEqual("pass", contract.validate_review(review, self.root, self.sha)["verdict"])
+        with self.assertRaisesRegex(ValueError, "release artifact"):
+            contract.validate_review(review, self.root, "other")
+        sheet.write_bytes(b"changed sheet")
+        with self.assertRaisesRegex(ValueError, "evidence changed"):
+            contract.validate_review(review, self.root, self.sha)
+
+    def test_player_capture_requires_aerial_and_oblique_views(self):
+        pose = dict(x=1.5, y=72., z=2.5, yaw=90., pitch=10.)
+        site = {"id": "grove", "images": [{"view": "side", "camera": pose.copy()}]}
+        self.assertFalse(contract.matches_site_views(site, {}, True))
+        site["images"].append({"view": "aerial"})
+        self.assertTrue(contract.matches_site_views(site, {}, True))
+        self.assertTrue(contract.matches_site_views(site, {"grove": pose}, True))
+        self.assertFalse(contract.matches_site_views(site, {"grove": pose}))
+        site["images"][0]["camera"]["pitch"] = 60.
+        self.assertFalse(contract.matches_site_views(site, {"grove": pose}, True))
+
     def test_release_guard_accepts_resume_and_rejudges_the_same_bundle_after_rule_change(self):
         from biome_review import runner
 

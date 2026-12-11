@@ -1503,6 +1503,50 @@ alone does not mean the audit passed. Candidate exhaustion is valid command beha
 but fails this particular positive-result fixture. Keep cold and warm observations
 separate when reporting speed.
 
+`run_suite.py --biome-locate-benchmark` measures time from issuing each biome
+command to its result message, then checks each hit against the normal biome
+source. Use matching fresh fixtures from the boreal forest survey (seed
+`-4246927325587241764`, scale 1). The sequence starts with boreal forest,
+riparian forest and a repeat at `-7792, 176`, followed by an ecology tag and
+temperate forest at `32256, -32768`. It also searches for tropical forest and
+desert from the original boreal site with radius 65536. Check the seven outcomes,
+horizontal distances and times in
+`biome_locate_benchmark`. The first search can overlap spawn generation.
+After those timed commands, the probe runs a 45-second all-biome collection from
+a fresh origin. It checks live and final rows, coordinate actions, individual
+biome IDs and the final found count, then cancels a second job before any rows
+can appear. It repeats the survey with the same time limit and requires the
+previously confirmed biomes to appear again. The `collection` and
+`repeatCollection` receipts include verified IDs, `storedIds` (FULL chunk witnesses labeled `생성된 청크에서 확인`),
+`missing`, and times to first discovery and summary. Source rows are checked at the
+reported quart through the generator's active biome source, not just its TD delegate.
+Stored rows are checked against the loaded chunk or the indexed quart in a saved section.
+
+At scale 6 on that seed, the receipt must instead contain `scale: 6` and **zero**
+single-target searches. The probe compares the runtime scale with `input-manifest.json`.
+The first timed locate is `/td-locate biomes 131072 45` at `(150000, 128, -150000)`;
+scale 1 still uses 65536 for collection. Each receipt records the radius,
+`maxAxisDisplacement` (used for the square range check), `maxHorizontalDistance`
+(Euclidean, rounded to blocks), and `idsBeyond65536` (outside the old square).
+the default radius remains 32768. The cold goal is **all distinct active outputs** and
+`totalMs <= 45000` in the first `collection`. The prior 23/23 measured only the native
+ecology subset. In natural mode the expected source palette also includes the four
+vanilla ocean fallbacks, three vanilla shores, Terralith gravel beach, deep warm ocean
+and caves, plus applicable installed regional overlays. A showcase retains only its
+named ecology biome and its own marine/shore outputs. Count injector additions when
+the generator is wrapped; don't count the entire registry or TD's conservative
+`possibleBiomes`. Legacy presets have different producers.
+
+The command also considers Streams' configured river/lake relabeling and accepts
+additional IDs actually indexed in sampled FULL chunks. River candidates are not
+evidence that a channel exists in this box. The survey bounds existing-chunk reads;
+it does not generate chunks to manufacture river evidence. The fresh, distant box
+may have no stored river witness even when the writer is enabled. Compare `ids`,
+`missing`, `eligible`, `totalMs` and `allWithin45s`; a passing validation with a
+partial list is **not** attainment of the goal. `repeatCollection` is a separate
+warm run with its own budget, not extra time credited to the cold run. This scope
+change is for `biomes`, not the legacy single-target `biome` or structure commands.
+
 Remote asynchronous `STRUCTURE_STARTS` requests need a dedicated ticket until
 verification/drain completes: vanilla `UNKNOWN` tickets expire after one tick.
 The native C2ME fixture reproduced an unloaded `ChunkResult` without that ticket.

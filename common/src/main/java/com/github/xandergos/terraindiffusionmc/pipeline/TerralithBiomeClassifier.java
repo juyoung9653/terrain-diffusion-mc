@@ -34,6 +34,9 @@ public final class TerralithBiomeClassifier {
     private TerralithBiomeClassifier() { }
 
     public static List<String> biomeNames() { return NAMES; }
+    public static boolean isCaveBiome(short id) {
+        return id > 0 && id <= ENTRIES.size() && "cave".equals(ENTRIES.get(id - 1).group);
+    }
     public static String biomeName(short id) {
         return id > 0 && id <= NAMES.size() ? NAMES.get(id - 1) : null;
     }
@@ -142,7 +145,11 @@ public final class TerralithBiomeClassifier {
         return "temperate";
     }
 
-    static boolean isOcean(short base) {
+    public static boolean isEstuary(short base) {
+        return base > 0 && base <= ENTRIES.size() && "estuary".equals(ENTRIES.get(base - 1).group);
+    }
+
+    public static boolean isOcean(short base) {
         int index = base - 1;
         return index >= 0 && index < ENTRIES.size() && ("ocean".equals(ENTRIES.get(index).group) || "estuary".equals(ENTRIES.get(index).group));
     }

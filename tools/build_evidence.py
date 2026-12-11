@@ -173,7 +173,7 @@ def check_biome_review(root: Path, path: Path | None, *, releasing: bool,
         raise ValueError("release requires --biome-review for the complete registered preset review set")
     if releasing and required(root):
         if baseline_review is None:
-            raise ValueError("release requires --biome-review from an independent realism review")
+            raise ValueError("release requires --biome-review with the player's visual approval or a passing historical review")
         baseline = _review_baseline(baseline_review, baseline_jar, root)
         if artifact is not None and candidate_jar is None:
             raise ValueError("biome review exemption candidate JAR is missing")

@@ -45,6 +45,11 @@ The mod includes a built-in terrain explorer web UI. Run the `/td-explore` comma
 
 Use the explorer to scout continents, mountains, islands, and other interesting terrain before venturing out in Minecraft.
 
+상세 지도에서 `바이옴`을 켜면 현재 월드의 지표를 최대 128블록 폭으로 확대한다.
+색은 예상 바이옴이고 선은 4블록 간격으로 확인한 경계다. 마우스를 잠시 올려 두면
+좌표와 바이옴 ID가 뜬다. 생성된 청크가 있으면 해당 청크의 지표 높이와 바이옴을
+함께 표시한다. 기본은 꺼져 있으며, 현재 월드의 시드에서만 쓸 수 있다.
+
 The seed box accepts signed Minecraft seeds and unsigned 64-bit decimal seeds.
 Changing or randomizing the preview seed keeps the running world's seed and terrain cache intact.
 
@@ -1211,6 +1216,13 @@ additional ADD-phase patches; standard climate tags let Greeneries select its
 own common/rare species. Trees remain TD-controlled. Without Greeneries, TD's
 climate groundcover remains active.
 
+On NeoForge, installing Naturalist also enables TD's built-in wildlife habitat
+pack (checked against Naturalist 2.0.7). Ducks and catfish can use TD freshwater
+wetlands, alligators and capybaras can use mangroves, and mammoths can use cold
+grassland and snowy tundra. The pack adjusts Naturalist's species biome tags.
+Naturalist still controls spawn weights, group sizes, block checks and disabled
+species. Higher-priority datapacks can override the habitat tags.
+
 The seven Greeneries grass/fern placements and nine restored vanilla groundcover
 placements use `MOTION_BLOCKING_NO_LEAVES` to reach soil below a canopy. Native
 providers, patch tries, counts, rarity and biome filters are unchanged. The seven
@@ -1301,6 +1313,8 @@ For ungenerated terrain, permission-level 2 users can use a separate bounded sea
 /td-locate biome terrain-diffusion-mc:ecology/temperate_forest 8192
 /td-locate structure minecraft:ruined_portal 8192
 /td-locate biome #minecraft:is_forest 32768 300
+/td-locate biomes
+/td-locate biomes 131072 45
 /td-locate structure #minecraft:village 65536 600
 /td-locate status
 /td-locate cancel
@@ -1317,6 +1331,35 @@ or valid generated `STRUCTURE_STARTS` are reported. The result is not necessaril
 the nearest. Biome samples can differ from later saved-chunk/F3 boundaries after
 river processing. Concentric-ring and custom structure placements require vanilla
 `/locate`; mixed tags explicitly report that these placements are skipped.
+
+같은 월드에서 바이옴을 차례로 찾을 때는 기존 `/td-locate biome` 명령을 그대로 쓴다.
+탐색 중에 확인한 바이옴이 다음 검색 범위 안에 있으면 그 좌표를 다시 검증해 알려 준다.
+현재 위치에 이미 계산한 지형이 있으면 그곳도 먼저 확인한다. 처음 찾는 지역은 가까운 후보가
+확실할 때 먼저 검증하고, 동굴만 찾을 때는 지표 기후 계산을 건너뛴다.
+반경이 2,048블록을 넘으면 가까운 곳을 확인한 뒤 바깥쪽과 중간 거리 후보도 일찍 검사한다.
+먼 거리에서 일치하는 바이옴을 발견하면 그 좌표를 바로 알려 준다.
+
+`/td-locate biomes [반경] [초]`는 현재 TD 오버월드에서 나타나는 바이옴을 네임스페이스 구분 없이 한 번에 찾는다.
+처음 발견한 바이옴마다 채팅에 좌표가 뜬다. 좌표를 누르면 입력창에 이동 명령이 들어가며,
+엔터를 누르면 이동한다. 탐색이 끝나면 검증한 목록과 이번에 못 찾은 후보를 따로 보여 준다.
+기본값은 반경 32,768블록과 300초다.
+`/td-locate biomes 131072 45`는 동서·남북 각 131,072블록까지 45초 동안 탐색한다.
+스케일 6의 자연 생태에서 반경이 일반 광역 탐색 한도를 넘으면, 먼저 안쪽 65,536블록을 살피고
+아직 찾지 못한 지형 바이옴이 있을 때 남은 시간으로 바깥 구역을 탐색한다. 저장 청크는 처음부터 요청한 반경 전체에서 표본을 뽑는다.
+자연 생태 프리셋에서는 생태 바이옴 23종뿐 아니라 바닐라 바다·해안, 테랄리스의 깊고 따뜻한 바다·자갈 해변·동굴,
+설치된 지역 바이옴 오버레이도 후보가 된다. 등록돼 있다는 이유만으로 다른 프리셋용 희박림이나 테랄리스 육지 전체를 넣지는 않는다.
+쇼케이스는 지정한 생태 바이옴과 그 설정이 유지하는 바다·해안을 대상으로 한다.
+광역 기후, 고도, 해안선, 동굴 예측은 순서를 정하는 데만 쓴다. 좌표는 실제 바이옴 소스(지원되는 Lithostitched 래퍼 포함)의
+quart 표본이거나, 이미 생성된 FULL 청크의 바이옴 데이터에서 확인한 표본(`생성된 청크에서 확인`)이다. F3의 보간된 경계와는 다를 수 있다.
+
+Streams가 강·호수의 바이옴을 바꾸는 설정이면 강 후보도 포함한다. 소스 예측만으로 강을 발견했다고 표시하지 않는다.
+이미 로드되었거나 저장된 청크의 일부를 검사하며, 청크를 새로 생성하지 않는다. 아직 생성하지 않은 지역이라면 강 후보는
+미발견으로 남을 수 있다. 탐색 반경 안에 모든 후보가 존재한다거나 45초 안에 모두 찾는다는 보장은 없다.
+기존 단일 대상 `/td-locate biome`와 구조물 명령의 동작은 바뀌지 않는다.
+같은 지역에서 다른 바이옴을 이어서 찾을 때는 앞서 계산한 기후 후보도 재사용한다.
+일괄 탐색은 아직 찾지 못한 바이옴의 후보를 우선 확인한다. 일부만 찾았다면 같은 블록에서
+같은 반경으로 다시 실행할 수 있다. 이전 좌표를 다시 확인해 먼저 보여 주고, 남은 구역을
+살핀 뒤에는 반경 안의 새 위치도 확인한다. 이어 찾기는 현재 월드의 최근 탐색 한 곳에 적용된다.
 
 One search runs per server, with the chosen admission/verification time budget,
 up to 81 climate patches, 256 detailed biome tiles or 128 structure-start requests.
@@ -2344,7 +2387,7 @@ all six scales; the nine-profile model atlas covered three seeds at scales
 4. **Freeze and review.** Integrate the small patches and their source reviews.
    Run the real modpack, settings, fresh generation and mandatory checks on
    the exact candidate. Prior screenshots are comparison material only. Send
-   the combined candidate to independent visual review; compare findings
+   the combined candidate to the player for visual review; compare findings
    against the baseline to distinguish a regression from an older unrelated
    defect. For a reported bug, use a scoped review: before the first attempt,
    pin the reported sites and positive controls, observable pass conditions,
@@ -2777,10 +2820,46 @@ tool checks again and writes `<mod.jar>.validation.json` beside the JAR, binding
 its exact hash to those results. A build without this option is still available
 for development, but has no validated-install permission.
 
+### Player photo review
+
+The player makes the visual release decision. For a focused change, photograph
+one representative location per affected biome or setting. Show its aerial view
+then its oblique view, one photograph at a time. Use the left and right keys or
+the previous/next buttons. Add a boundary or detail shot if the question needs it.
+Use matching cameras and light for before/after comparisons. Check animal spawn
+rules with the server diagnostic. Request extra photos when needed.
+
+Use the usual fixture and native schema-1 plan with `"playerPhotos": true`.
+List only the desired locations in `explicitSites`. Both cameras are automatic;
+an optional `fixedCamera` overrides the oblique view
+(`x,y,z,yaw,pitch`; its block x/z must match the site). Set
+`requiredBiomes` and use small whole-chunk windows around the locations. This
+mode takes two photos at each listed location and skips the automatic survey.
+Package the native capture with `tools/biome_review/bundle.py`. Existing native
+bundles can also supply photos, using repeated `--image SITE:VIEW` options.
+
+From the repository root in PowerShell:
+
+```powershell
+$env:PYTHONPATH = (Resolve-Path tools).Path + [IO.Path]::PathSeparator + $env:PYTHONPATH
+python -B -m biome_review.player present BUNDLE.json build/player-photos
+```
+
+Show `photos.html` to the player. The gallery embeds full-resolution previews and
+works offline. Only after the player explicitly accepts the photos, record their actual reply:
+
+```powershell
+python -B -m biome_review.player approve build/player-photos/photos.json --reply "PLAYER'S ACTUAL APPROVAL"
+```
+
+Supply the resulting `player-review.json` as `--biome-review` with the normal
+server validation. Build and install verify the selected native photos, gallery,
+source and exact JAR. A request for revisions leaves the candidate pending.
+
 ### Independent biome realism review
 
-Ecology-enabled releases normally require an independent Codex visual review of
-the exact candidate JAR. For a translation-only release, keep a separate copy of
+This section documents the earlier AI review workflow and historical receipts.
+Use the player photo workflow above for new decisions. For a translation-only release, keep a separate copy of
 the directly reviewed baseline JAR and its original review evidence. In place of
 `--biome-review`, pass `--biome-review-baseline BASELINE_REVIEW.json` and
 `--biome-review-baseline-jar BASELINE.jar` along with the candidate's normal

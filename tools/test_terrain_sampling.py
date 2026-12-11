@@ -13,6 +13,8 @@ PACKAGE+"/world/WorldScaleManager.java": "package com.github.xandergos.terraindi
 PACKAGE+"/config/TerrainDiffusionConfig.java": "package com.github.xandergos.terraindiffusionmc.config; public final class TerrainDiffusionConfig { public static int tileSize(){return 256;} public static int explorerPort(){return 0;} }",
 PACKAGE+"/pipeline/WorldPipelineModelConfig.java": "package com.github.xandergos.terraindiffusionmc.pipeline; public final class WorldPipelineModelConfig { public static float nativeResolution(){return 16;} static int latentCompression(){return 8;} }",
 PACKAGE+"/pipeline/OnnxModel.java": "package com.github.xandergos.terraindiffusionmc.pipeline; final class OnnxModel { static String getResolvedInferenceProvider(){return \"fixture\";} }",
+# This non-native fixture exercises EcologyDataCache's real Java fallback (no JNA or DLL).
+PACKAGE+"/pipeline/EcologyRustCodec.java": "package com.github.xandergos.terraindiffusionmc.pipeline; final class EcologyRustCodec { static byte[] tryPack(byte[] raw){return null;} static byte[] unpack(byte[] packed,int size){throw new AssertionError(\"native tile in Java fixture\");} }",
 PACKAGE+"/pipeline/PipelineModels.java": "package com.github.xandergos.terraindiffusionmc.pipeline; final class PipelineModels { static void awaitLoad(){} static void stopLoadingAndAwait(){} static PipelineModels getInstance(){return new PipelineModels();} }",
 PACKAGE+"/pipeline/CoarseBiomeHints.java": "package com.github.xandergos.terraindiffusionmc.pipeline; import com.github.xandergos.terraindiffusionmc.infinitetensor.FloatTensor; final class CoarseBiomeHints { CoarseBiomeHints(FloatTensor d,int x,int z,int w,int h,int b,float m){} }",
 PACKAGE+"/pipeline/WorldPipeline.java": r'''package com.github.xandergos.terraindiffusionmc.pipeline;
@@ -33,6 +35,16 @@ final class WorldPipeline {
     long getTotalComputedWindowCount() { return calls.get(); }
     java.util.Map<String,java.util.Map<String,Long>> windowTelemetry() { return java.util.Map.of(); }
     FloatTensor getCoarseSlice(int a,int b,int c,int d){return new FloatTensor(new int[]{7,c-a,d-b});}
+    record CoarseOverview(BroadEcologyClimate climate, FloatTensor raw, int row, int column, int height, int width) { }
+    CoarseOverview getCoarseOverview(int i,int j,int ei,int ej,int scale,int lapseHalo,boolean ecology){
+        int stride=256, radius=Math.max(lapseHalo,ecology ? BroadEcologyClimate.smoothingRadius(scale,stride) : 0);
+        int r0=BroadEcologyClimate.floorCoarse(i,scale,stride)-radius;
+        int c0=BroadEcologyClimate.floorCoarse(j,scale,stride)-radius;
+        int r1=BroadEcologyClimate.floorCoarse(ei-1,scale,stride)+2+radius;
+        int c1=BroadEcologyClimate.floorCoarse(ej-1,scale,stride)+2+radius;
+        return new CoarseOverview(ecology ? getBroadEcologyClimate(i,j,ei,ej,scale) : null,
+                getCoarseSlice(r0,c0,r1,c1),r0,c0,r1-r0,c1-c0);
+    }
     private static float elevation(int z, int x, int requestZ, int requestX,
                                    long seed, int h, int w) {
         if (wetlandFixture) {

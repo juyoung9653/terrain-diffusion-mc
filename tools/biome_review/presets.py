@@ -174,8 +174,8 @@ def verify_set(row, root, artifact, changed, verify_leaf):
     for ident, item in reviews.items():
         path = checked_file(item, root)
         leaf = read(path)
-        if leaf.get("kind") != "independent-biome-review":
-            raise ValueError("Expected a direct independent review of each preset")
+        if leaf.get("kind") not in {"independent-biome-review", "player-biome-review"}:
+            raise ValueError("Expected a direct review of each preset")
         verified = verify_leaf(path)
         if verified["sourceFingerprint"] != declaration["sourceFingerprint"] or verified["artifactSha256"] != artifact:
             raise ValueError("Preset member reviews have different sources or artifacts")

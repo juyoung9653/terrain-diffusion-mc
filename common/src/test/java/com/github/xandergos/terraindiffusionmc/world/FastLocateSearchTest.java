@@ -3,6 +3,7 @@ package com.github.xandergos.terraindiffusionmc.world;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static com.github.xandergos.terraindiffusionmc.world.FastLocateSearch.*;
@@ -10,8 +11,171 @@ import static com.github.xandergos.terraindiffusionmc.world.FastLocateSearch.*;
 /** Standalone deterministic tests: no Minecraft registry, server, GPU or native runtime. */
 public final class FastLocateSearchTest {
     public static void main(String[] args) throws Exception {
-        coordinates(); nativeRegions(); mixedPlacementCoverage(); rankingAndVerification(); cancellationAndDeadline(); limitsAndFailure();
+        surveyCoverageAndRetry();
+        distantVerification(); earlyVerification(); biomeHeights(); rememberedSamples(); coordinates(); nativeRegions(); mixedPlacementCoverage(); rankingAndVerification(); cancellationAndDeadline(); limitsAndFailure();
         System.out.println("PASS FastLocateSearchTest: deterministic hints, native region coverage, exact-only results, diverse fallback, negative coordinates, budgets, stale-result cancellation");
+    }
+
+    static void surveyCoverageAndRetry() {
+        var origin = new Point(-47, 95);
+        var key = new SurveyKey(origin, 64, 65536, 256);
+        var grid = patches(origin, key.radius());
+        var order = surveyOrder(grid, origin);
+        require(order.size() == grid.size() && Set.copyOf(order).size() == grid.size(), "all original survey patches");
+        for (int i = 0; i < order.size(); i++)
+            require(surveyPatch(grid, order, key, i).equals(grid.get(order.get(i))), "first circuit preserved");
+        var added = new java.util.HashSet<Point>();
+        for (int i = 0; i < 64; i++) {
+            Point p = surveyPatch(grid, order, key, grid.size() + i);
+            require(inside(p, origin, key.radius()), "retry stays in range");
+            if (!grid.contains(p)) added.add(p);
+        }
+        require(added.size() >= 46, "retry explores fresh positions");
+        var committed = new SurveyCursor<String, String>(key, null);
+        committed.next = 9;
+        committed.rows.put("forest", new BiomeSample<>(origin, 64, "column"));
+        var working = new SurveyCursor<>(key, committed);
+        working.next++; working.rows.clear();
+        require(committed.next == 9 && committed.rows.size() == 1, "cancelled job cannot edit saved progress");
+        var moved = new SurveyCursor<>(new SurveyKey(origin, 65, key.radius(), 256), committed);
+        require(moved.next == 0 && moved.rows.isEmpty(), "new geometry starts a new survey");
+
+        var pool = new SurveyTiles<String>(16, origin, null);
+        var forest = new Point(0, 0);
+        var tundra = new Point(160, 0);
+        pool.offer(List.of(new ProbeHint<>(forest, "forest"), new ProbeHint<>(tundra, "tundra")));
+        require(tundra.equals(pool.take(Set.of("tundra"), SurveyPass.FIRST_LOOK)), "prioritize still missing label");
+        require(forest.equals(pool.take(Set.of("marsh"), SurveyPass.EXPLORE)), "retain nonmatching hint as fallback");
+        require(pool.take(Set.of("marsh"), SurveyPass.DRAIN) == null, "never visit the same tile twice");
+    }
+
+    static void distantVerification() {
+        for (int patches = 1; patches <= PATCH_LIMIT; patches++) {
+            int count = Math.ceilDiv(patches, PATCH_BATCH);
+            var random = new java.util.Random(patches);
+            List<List<Candidate>> batches = new ArrayList<>();
+            for (int b = 0; b < count; b++) {
+                List<Candidate> raw = new ArrayList<>();
+                for (int i = 0; i < 88; i++) {
+                    // Vary overlap across adjacent and distant batches as well as scored ties.
+                    int x = 16 * (random.nextInt(b % 3 == 0 ? 6 : 150) - 70);
+                    int z = 16 * random.nextInt(b % 2 == 0 ? 2 : 6);
+                    raw.add(new Candidate(new Point(x, z), random.nextInt(4) == 0 ? 1 : 0, b));
+                }
+                batches.add(ranked(raw, new Point(0, 0), 16));
+            }
+            Set<Point> expected = new java.util.LinkedHashSet<>();
+            for (int b = 0; b < count; b++) {
+                int end = expected.size() + batchAllowance(TILE_LIMIT - expected.size(), patches - b * PATCH_BATCH);
+                for (Candidate c : batches.get(b)) {
+                    if (expected.size() == end) break;
+                    expected.add(c.point().tile(16));
+                }
+            }
+            var order = distanceBatches(count);
+            require(order.size() == count && new java.util.HashSet<>(order).size() == count, "distance order covers every batch once");
+            if (count > 1) require(order.getFirst() == 0 && order.get(1) == count - 1, "outer radius examined after local batch");
+            var plan = new BiomeTilePlan(16, count);
+            Set<Point> actual = new java.util.HashSet<>();
+            for (int b : order) {
+                for (Candidate c : plan.preview(batches.get(b))) {
+                    require(expected.contains(c.point().tile(16)), "every out-of-order verification was in the original plan");
+                    require(actual.add(c.point().tile(16)), "no duplicate preview");
+                }
+            }
+            for (int b = 0; b < count; b++)
+                for (Candidate c : plan.reserve(batches.get(b), patches - b * PATCH_BATCH)) actual.add(c.point().tile(16));
+            require(actual.size() <= TILE_LIMIT && actual.equals(expected), "identical full-search footprint with any short/overlapping batch");
+        }
+
+        Point origin = new Point(0, 0), distant = new Point(32768, 0);
+        List<List<Candidate>> batches = new ArrayList<>();
+        for (int b = 0; b < 9; b++) {
+            List<Candidate> batch = new ArrayList<>();
+            for (int i = 0; i < 81; i++) {
+                Point p = new Point(b * 4096 + 16 * i, 0);
+                batch.add(new Candidate(p, p.equals(distant) ? 1 : 0, b));
+            }
+            batches.add(ranked(batch, origin, 16));
+        }
+        int before = 0, after = 0;
+        var original = new BiomeTilePlan(16, 9);
+        originalSearch: for (int b = 0; b < 9; b++)
+            for (Candidate c : original.reserve(batches.get(b), 81 - b * 9)) {
+                before++;
+                if (c.point().equals(distant)) break originalSearch;
+            }
+        var wide = new BiomeTilePlan(16, 9);
+        wideSearch: for (int b : distanceBatches(9))
+            for (Candidate c : wide.preview(batches.get(b))) {
+                after++;
+                if (c.point().equals(distant)) break wideSearch;
+            }
+        require(before > 200 && after == 3, "sparse outer-ring target verified before scanning nearby fallback tiles");
+        System.out.println("  sparse 32768-block target: exact tiles " + before + " -> " + after);
+    }
+
+    static void earlyVerification() {
+        Point center = new Point(-3, 20);
+        var nearby = List.of(new Candidate(center.quart(), 1, 0),
+                new Candidate(new Point(-256, 0), 0, 0));
+        Candidate best = ranked(nearby, center, 256).getFirst();
+        var later = List.of(new Point(256, 0), new Point(0, -256), new Point(-8, 20));
+        require(guaranteedFirst(best, center, later.stream()), "nearby binary positive cannot lose first place");
+        for (int mask = 0; mask < (1 << later.size()); mask++) {
+            List<Candidate> batch = new ArrayList<>(nearby);
+            for (int n = 0; n < later.size(); n++) batch.add(new Candidate(later.get(n), mask >> n & 1, n + 1));
+            require(ranked(batch, center, 256).getFirst().equals(best), "early miss charges exactly the original first tile");
+        }
+        require(!guaranteedFirst(best, center, java.util.stream.Stream.of(new Point(-2, 20))),
+                "wait for a possible equal-distance tie");
+        require(!guaranteedFirst(new Candidate(center, 0, 0), center, later.stream()), "zero hint may be displaced");
+    }
+
+    static void biomeHeights() {
+        int[] heights = {32, 64, 0, 96, -32, 128, -64, 160};
+        int oldCalls = 0, newCalls = 0;
+        for (int ceiling : new int[]{-100, 1, 33, 97, 256}) {
+            for (boolean legacy : new boolean[]{false, true}) {
+                java.util.function.IntFunction<String> label = y -> y >= ceiling || (legacy && y < -60)
+                        ? "forest" : (y < 0 ? "cave2" : "cave1");
+                for (var accepted : List.of(Set.of("desert"), Set.of("forest"), Set.of("cave2"),
+                        Set.of("forest", "cave2"), Set.of("cave1", "cave2"))) {
+                    ColumnMatch<String> expected = null;
+                    for (int y : heights) {
+                        oldCalls++;
+                        if (accepted.contains(label.apply(y))) { expected = new ColumnMatch<>(y, label.apply(y)); break; }
+                    }
+                    Set<Integer> visited = new java.util.HashSet<>();
+                    var actual = findBiomeHeight(heights, 160, accepted.stream().anyMatch(b -> b.startsWith("cave")),
+                            b -> b.startsWith("cave"), accepted, y -> {
+                                require(visited.add(y), "an exact height is classified at most once");
+                                return label.apply(y);
+                            });
+                    require(java.util.Objects.equals(actual, expected), "same first exact surface, cave, or mixed tag match");
+                    newCalls += visited.size();
+                }
+            }
+        }
+        require(newCalls < oldCalls, "surface-only queries skip repeated exact work");
+        System.out.println("  identical column cases: exact Y classifications " + oldCalls + " -> " + newCalls);
+    }
+
+    static void rememberedSamples() {
+        var samples = new BiomeSamples<String, String>();
+        int[] copied = {0};
+        samples.remember("forest", new Point(-4, -4), 60, () -> { copied[0]++; return "near"; });
+        samples.remember("forest", new Point(-8, -4), 0, () -> { throw new AssertionError("duplicate column copy"); });
+        samples.remember("forest", new Point(700, 0), 64, () -> "far");
+        samples.remember("cave", new Point(4, 0), -48, () -> "cave");
+        Point origin = new Point(0, 0);
+        require(copied[0] == 1 && samples.nearest(Set.of("forest"), origin, 16).column().equals("near"),
+                "reuse one exact input per biome and region");
+        require(samples.nearest(Set.of("forest", "cave"), origin, 16).y() == -48, "tags can reuse a nearby cave");
+        require(samples.nearest(Set.of("desert"), origin, 1024) == null, "unknown biome falls through");
+        require(samples.nearest(Set.of("forest"), new Point(512, 0), 16) == null, "radius applies from new origin");
+        for (int n = 1; n <= 1024; n++) samples.remember("ocean", new Point(512*n, 0), 32, () -> "ocean");
+        require(samples.nearest(Set.of("forest"), origin, 1024) == null, "old samples evicted at the memory limit");
     }
 
     static void coordinates() {

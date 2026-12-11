@@ -76,9 +76,13 @@ of duplicating them here.
 
 ## Review evidence and avoid repeated work
 
-- Biome work targets realistic terrain. Use the mandatory independent visual
-  review and release guard in [README.md](README.md#independent-biome-realism-review);
-  capture completion or an implementer's approval is not visual acceptance.
+- For visual acceptance, show native photos one at a time in the keyboard gallery.
+  Capture an aerial view followed by an oblique view per representative site; for comparisons
+  use the same position, angle and lighting. Add a detail only when the change
+  cannot be judged in the main view or the player requests it. Skip independent
+  AI review. Wait for the player's explicit decision on the photos and use the
+  [player review workflow](README.md#player-photo-review) for build and install.
+  Keep technical checks proportional to the change.
 
 - Require process success and a fresh successful diagnostic receipt. A printed
   PASS or `BUILD SUCCESSFUL` is insufficient after a probe or ZIPFS failure;

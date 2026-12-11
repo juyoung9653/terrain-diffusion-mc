@@ -125,7 +125,7 @@ public final class BiomeVisualReview {
         try {
             if (!awaitClientSpectator()) throw new IllegalStateException("Client did not enter spectator mode for biome capture");
             for (Selected selected : selection.sites) {
-                sites.add(captureSite(server, level, selected, runId, plan.windows));
+                sites.add(captureSite(server, level, selected, runId, plan.windows, plan.playerPhotos));
             }
         } finally {
             observerState = server.submit(observer::restore).get(30, TimeUnit.SECONDS);
@@ -432,6 +432,12 @@ public final class BiomeVisualReview {
                 selected.stream().filter(s -> s.id.equals(site.id)).findFirst().orElseThrow().fixedCamera = site.fixedCamera;
             }
         }
+        if (plan.playerPhotos) {
+            for (String biome : plan.requiredBiomes)
+                if (selected.stream().noneMatch(site -> biome.equals(site.biome)))
+                    gaps.add("no player photo in required biome: " + biome);
+            return new Selection(selected, gaps);
+        }
         if (plan.scoped()) {
             for (String biome : plan.requiredBiomes)
                 if (columns.stream().noneMatch(column -> biome.equals(column.biome)))
@@ -656,7 +662,7 @@ public final class BiomeVisualReview {
         value ^= value >>> 33; value *= 0xff51afd7ed558ccdL; value ^= value >>> 33; return value;
     }
 
-    private static Map<String, Object> captureSite(MinecraftServer server, ServerLevel level, Selected selected, String runId, List<Window> windows) {
+    private static Map<String, Object> captureSite(MinecraftServer server, ServerLevel level, Selected selected, String runId, List<Window> windows, boolean playerPhotos) {
         Map<String, Object> result = new LinkedHashMap<>(); result.put("id", selected.id); result.put("x", selected.x); result.put("z", selected.z);
         result.put("biome", selected.biome); result.put("reasons", selected.reasons); result.put("column", selected.column.toMap());
         if (selected.inspection != null) result.put("inspectionRequest", selected.inspection.toMap());
@@ -710,7 +716,7 @@ public final class BiomeVisualReview {
             boolean underwaterDetail = captureActual.waterDepth > 0;
             boolean priorHud = setHudHidden(true);
             try {
-                if (selected.fixedCamera != null) {
+                if (!playerPhotos && selected.fixedCamera != null) {
                     FixedCamera camera = selected.fixedCamera;
                     images.add(capture(selected, runId, "reference", camera.x, camera.y, camera.z,
                             camera.yaw, camera.pitch, "fixed reference", null, null, null));
@@ -720,15 +726,26 @@ public final class BiomeVisualReview {
                 images.add(capture(selected, runId, "aerial", aerialX, aerialY, aerialZ,
                         aimYaw(aerialX, aerialZ, selected.x + .5, selected.z + .5),
                         aimPitch(aerialX, aerialY + 1.62, aerialZ, selected.x + .5, actual.groundY + .5, selected.z + .5), "none", null, null, null));
-                ViewTarget sideTarget = inspectionTarget(selected.inspection, actual, currentInspectionEndpoints, false);
-                List<Vec3> contextTargets = !currentProfile.isEmpty() ? profileTargets(currentProfile)
-                        : server.submit(() -> rootTargets(level, captureActual, selected.inspection)).get(30, TimeUnit.SECONDS);
-                Camera side = server.submit(() -> openSideCamera(level, sideTarget.x, sideTarget.z,
-                        (int) Math.floor(sideTarget.y), contextTargets)).get(30, TimeUnit.SECONDS);
-                images.add(capture(selected, runId, "side", side.x, side.y, side.z,
-                        aimYaw(side.x, side.z, sideTarget.x + .5, sideTarget.z + .5),
-                        aimPitch(side.x, side.y + 1.62, side.z, sideTarget.x + .5, sideTarget.y, sideTarget.z + .5), side.obstruction, side.lineOfSight,
-                        side.visibilityClearRays, side.visibilityRayCount));
+                if (playerPhotos && selected.fixedCamera != null) {
+                    FixedCamera camera = selected.fixedCamera;
+                    images.add(capture(selected, runId, "side", camera.x, camera.y, camera.z,
+                            camera.yaw, camera.pitch, "fixed reference", null, null, null));
+                } else {
+                    ViewTarget sideTarget = inspectionTarget(selected.inspection, actual, currentInspectionEndpoints, false);
+                    List<Vec3> contextTargets = !currentProfile.isEmpty() ? profileTargets(currentProfile)
+                            : server.submit(() -> rootTargets(level, captureActual, selected.inspection)).get(30, TimeUnit.SECONDS);
+                    Camera side = server.submit(() -> openSideCamera(level, sideTarget.x, sideTarget.z,
+                            (int) Math.floor(sideTarget.y), contextTargets)).get(30, TimeUnit.SECONDS);
+                    images.add(capture(selected, runId, "side", side.x, side.y, side.z,
+                            aimYaw(side.x, side.z, sideTarget.x + .5, sideTarget.z + .5),
+                            aimPitch(side.x, side.y + 1.62, side.z, sideTarget.x + .5, sideTarget.y, sideTarget.z + .5), side.obstruction, side.lineOfSight,
+                            side.visibilityClearRays, side.visibilityRayCount));
+                }
+                if (playerPhotos) {
+                    result.put("images", images);
+                    result.put("status", "captured");
+                    return result;
+                }
                 boolean waterline = selected.inspection != null
                         && "waterline".equals(selected.inspection.request.detailView);
                 CrownSample waterlineCrown = waterline
@@ -1169,7 +1186,7 @@ public final class BiomeVisualReview {
         Map<String,Object> toMap(){ Map<String,Object> out=new LinkedHashMap<>(); out.put("schema",1);out.put("coverageGaps",gaps);out.put("sites",sites.stream().map(Selection::siteMap).toList());return out; }
         private static Map<String,Object> siteMap(Selected site){ Map<String,Object> out=new LinkedHashMap<>();out.put("id",site.id);out.put("x",site.x);out.put("z",site.z);out.put("biome",site.biome);out.put("reasons",site.reasons);out.put("column",site.column.toMap());if(site.inspection!=null)out.put("inspectionRequest",site.inspection.toMap());return out; }
     }
-    private record Plan(long seed, int scale, String sourceFingerprint, String artifactSha256, List<String> requiredBiomes, List<Window> windows, List<Explicit> explicit, List<InspectionRequest> inspectionRequests, int maxSites, Set<String> scopedSiteIds) {
+    private record Plan(long seed, int scale, String sourceFingerprint, String artifactSha256, List<String> requiredBiomes, List<Window> windows, List<Explicit> explicit, List<InspectionRequest> inspectionRequests, int maxSites, Set<String> scopedSiteIds, boolean playerPhotos) {
         boolean scoped() { return !scopedSiteIds.isEmpty(); }
         static Plan parse(Map<String,Object> raw, long exactSeed) {
             if (!(raw.get("schema") instanceof Number schema) || schema.intValue()!=1) throw new IllegalArgumentException("biome review plan schema must be 1");
@@ -1187,7 +1204,7 @@ public final class BiomeVisualReview {
                         .filter(request -> scopedSiteIds.contains(request.id)).toList();
             }
             int max = raw.get("maxSites") instanceof Number n ? n.intValue() : 16; if (max < 1 || max > 64) throw new IllegalArgumentException("maxSites must be 1..64");
-            return new Plan(exactSeed, scale.intValue(), fingerprint, artifact, biomes, windows, explicit, inspectionRequests, max, scopedSiteIds);
+            return new Plan(exactSeed, scale.intValue(), fingerprint, artifact, biomes, windows, explicit, inspectionRequests, max, scopedSiteIds, Boolean.TRUE.equals(raw.get("playerPhotos")));
         }
         @SuppressWarnings("unchecked") static List<String> strings(Object raw,String name){ if (!(raw instanceof List<?> rows)) throw new IllegalArgumentException(name+" must be an array"); List<String> out=new ArrayList<>(); for(Object v:rows){if(!(v instanceof String s)||s.isBlank())throw new IllegalArgumentException(name+" contains invalid id");out.add(s);} return out; }
         @SuppressWarnings("unchecked") static List<Window> windows(Object raw){ if (!(raw instanceof List<?> rows)) throw new IllegalArgumentException("windows must be an array"); List<Window> out=new ArrayList<>(); Set<String> ids=new LinkedHashSet<>(); for(Object row:rows){if(!(row instanceof Map<?,?> map))throw new IllegalArgumentException("window must be an object");String id=text(map.get("id"),"window id");int minX=num(map.get("minX"),"minX"),maxX=num(map.get("maxX"),"maxX"),minZ=num(map.get("minZ"),"minZ"),maxZ=num(map.get("maxZ"),"maxZ");if(!ids.add(id)||minX>maxX||minZ>maxZ||Math.floorMod(minX,16)!=0||Math.floorMod(minZ,16)!=0||Math.floorMod(maxX+1,16)!=0||Math.floorMod(maxZ+1,16)!=0)throw new IllegalArgumentException("window bounds must be unique inclusive whole chunks");out.add(new Window(id,minX,maxX,minZ,maxZ));}return out; }

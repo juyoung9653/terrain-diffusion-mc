@@ -10,6 +10,8 @@ public final class ShoreClassifier {
 
     private ShoreClassifier() { }
 
+    public static boolean isGravel(short terrainId) { return terrainId == GRAVEL; }
+
     private static FastNoiseLite substrate() {
         FastNoiseLite noise = new FastNoiseLite(19073);
         noise.SetNoiseType(FastNoiseLite.NoiseType.Perlin);

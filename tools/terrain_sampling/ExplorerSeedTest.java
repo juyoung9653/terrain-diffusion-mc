@@ -24,6 +24,7 @@ public final class ExplorerSeedTest {
             WorldScaleManager.scale = 2;
             URI api = start();
             check("17".equals(json(client, api, "status", null, 200).get("seed").getAsString()), "initial seed");
+            json(client, api, "generated_biomes?x=0&z=0&_s=17", null, 409); // no live world bound
             short initial = detailHeight(client, api);
             float gameplay = LocalTerrainProvider.getPipelineData(-1, -1, 1, 1, false)[0][0];
             check(initial == Math.floor(gameplay), "initial detail matches gameplay");
@@ -57,6 +58,8 @@ public final class ExplorerSeedTest {
             check(detailHeight(client, api) == initial, "reopened explorer retained the old preview");
             check(Arrays.equals(fresh, LocalTerrainProvider.getPipelineData(-32, 64, -30, 66, false)[0]),
                     "fresh gameplay sample differs after reopen");
+            ExplorerServer.stop();
+            debugRoutes(client);
             System.out.println("ExplorerSeedTest: PASS");
         } finally {
             ExplorerServer.stop();
@@ -66,6 +69,40 @@ public final class ExplorerSeedTest {
 
     private static URI start() throws Exception {
         return URI.create("http://127.0.0.1:" + ExplorerServer.startIfNotRunning() + "/api/");
+    }
+
+    private static void debugRoutes(HttpClient client) throws Exception {
+        int[] calls = {0};
+        var adapter = new ExplorerServer.WorldBiomes() {
+            public long worldSeed() { return 17; }
+            public ExplorerServer.SurfaceReader openReader() {
+                check(LocalTerrainProvider.previewScale() == 3, "debug sample escaped preview");
+                return (x, z) -> {
+                    calls[0]++;
+                    return new ExplorerServer.Surface(z, x < -768 ? "test:left" : "test:right");
+                };
+            }
+            public ExplorerServer.Comparison compare(int x, int z) {
+                return new ExplorerServer.Comparison(openReader().at(x, z), new ExplorerServer.Surface(73, "test:stored"), "saved");
+            }
+        };
+        var api = URI.create("http://127.0.0.1:" + ExplorerServer.startIfNotRunning(adapter) + "/api/");
+        String route = "detail_biomes?ci=0&cj=-1&pan_i=4&pan_j=0&detail_size=8&_s=17";
+        var grid = json(client, api, route, null, 200);
+        check(grid.get("x0").getAsInt() == -780 && grid.get("z0").getAsInt() == 0, "scaled grid axes");
+        var cells = grid.getAsJsonArray("cells");
+        check(cells.size() == 36 && cells.get(2).getAsInt() == 0 && cells.get(3).getAsInt() == 1
+                && grid.getAsJsonArray("palette").size() == 2, "grid dimensions or palette order");
+        var point = json(client, api, "generated_biomes?x=-769&z=9&_s=17", null, 200);
+        check(point.getAsJsonObject("predicted").get("y").getAsInt() == 9
+                && point.getAsJsonObject("actual").get("id").getAsString().equals("test:stored"), "lost mismatch");
+        json(client, api, route.replace("size=8", "size=1024"), null, 400);
+        json(client, api, route.replace("cj=-1", "cj=2147483647"), null, 400);
+        json(client, api, route.replace("_s=17", "_s=123"), null, 409);
+        set(client, api, "123");
+        json(client, api, route, null, 409);
+        json(client, api, "generated_biomes?x=0&z=0&_s=123", null, 409);
+        check(calls[0] == 37 && LocalTerrainProvider.getSeed() == 17, "unbounded work or reseeded gameplay");
     }
 
     private static String set(HttpClient client, URI api, String value) throws Exception {

@@ -63,6 +63,11 @@ public final class LocalTerrainProvider {
             this.width     = width;
             this.height    = height;
         }
+
+        /** Copy one exact column without retaining the rest of its terrain tile. */
+        public HeightmapData column(int x, int z) {
+            return cropData(this, z, x, 1, 1);
+        }
     }
 
     private static record CacheKey(int i1, int j1, int i2, int j2, int scale) {}
@@ -770,6 +775,11 @@ public final class LocalTerrainProvider {
         return provider.submitToInferenceThread(() -> provider.pipeline.getBroadEcologyClimate(minZ, minX, maxZ, maxX, scale));
     }
 
+    public WorldPipeline.CoarseOverview locateOverview(int minX, int minZ, int maxX, int maxZ,
+                                                       int scale, int lapseHalo, boolean ecology) throws Exception {
+        return submitToInferenceThread(() -> pipeline.getCoarseOverview(minZ, minX, maxZ, maxX, scale, lapseHalo, ecology));
+    }
+
     /** Coarse-only hint batch. Exact terrain is still fetched for every accepted search result. */
     public static CoarseBiomeHints getCoarseBiomeHints(int minX, int minZ, int maxX, int maxZ, int scale)
             throws Exception {
@@ -798,6 +808,25 @@ public final class LocalTerrainProvider {
             CacheEntry cached = CACHE.get(new CacheKey(i1, j1, i2, j2, WorldScaleManager.getCurrentScale()));
             return cached != null && cached.valid ? cached.data : null;
         }
+    }
+
+    /** Read an aligned exact biome tile only if its classified terrain is already resident. */
+    public HeightmapData peekBiomeTile(int startX, int startZ) {
+        int scale = WorldScaleManager.getCurrentScale(), reference = TerrainDiffusionConfig.tileSize();
+        int size = sampleTileSize();
+        int refX = Math.floorDiv(startX, reference) * reference, refZ = Math.floorDiv(startZ, reference) * reference;
+        HeightmapData data;
+        synchronized (cacheLock) {
+            if (!legacySampling()) {
+                HeightmapData ready = partialCache.get(new PartialKey(new CacheKey(startZ, startX,
+                        startZ + size, startX + size, scale), true, reference));
+                if (ready != null) return ready;
+            }
+            CacheEntry complete = CACHE.get(new CacheKey(refZ, refX, refZ + reference, refX + reference, scale));
+            if (complete == null || !complete.valid) return null;
+            data = complete.data;
+        }
+        return size == reference ? data : cropData(data, startZ - refZ, startX - refX, size, size);
     }
 
     public HeightmapData fetchHeightmap(int i1, int j1, int i2, int j2) {

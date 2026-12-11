@@ -89,7 +89,7 @@ def main() -> int:
     parser.add_argument("--validation", type=Path, action="append", default=[],
                         help="successful probe validation-evidence.json; repeat for each required run")
     parser.add_argument("--biome-review", type=Path,
-                        help="passing independent biome review.json for this exact candidate JAR")
+                        help="player-review.json or an existing passing review for this exact candidate JAR")
     parser.add_argument("--biome-review-baseline", type=Path,
                         help="passing direct review.json for the exact baseline JAR; permits translation-only JAR changes")
     parser.add_argument("--biome-review-baseline-jar", type=Path,
