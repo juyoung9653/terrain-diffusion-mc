@@ -65,6 +65,21 @@ class PrepareScaleTest(unittest.TestCase):
         self.assertTrue((run / "world/data/terrain_diffusion_world_settings.dat").is_file())
         self.assertFalse((run / "world/datapacks/td-probe-world-preset").exists())
 
+    def test_native_streams_copies_both_migration_inputs_and_local_pack(self) -> None:
+        version = prepare.STREAMS_300
+        (self.source / f"mods/StreamsReflowing-1.21.1-neoforge-{version}.jar").write_bytes(b"fixture")
+        names = ["reflowing.properties", "streamsreflowing-packs.properties",
+                 "streamsreflowing/packs/td-natural-rivers.properties"]
+        for name in names:
+            path = self.source / "config" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(name)
+        run = self.prepare("--streams-version", version)
+        manifest = json.loads((run / "input-manifest.json").read_text())
+        for name in [*names, "streamsreflowing.properties"]:
+            self.assertEqual(manifest["configs"][name], prepare.digest(self.source / "config" / name))
+            self.assertEqual(prepare.digest(run / "config" / name), manifest["configs"][name])
+
     def test_scaled_terralith_preset_keeps_natural_biomes(self) -> None:
         for name in ("Terralith_1.21.1_fixture_Neoforge.jar", "lithostitched-fixture.jar"):
             (self.source / "mods" / name).write_bytes(name.encode())

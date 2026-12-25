@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
@@ -13,6 +13,7 @@ import subprocess
 import time
 from typing import Callable, Iterator
 from build_evidence import PROBE_RECEIPT, input_fingerprint, sha256, source_fingerprint
+import probe_reuse
 
 
 NAME = re.compile(r"[A-Za-z0-9_-]+\Z")
@@ -202,10 +203,13 @@ class Job:
     prepare: Callable[[], None] | None = None
     # Probe-only sources, such as diagnostic Java or a Gradle init script.
     diagnostic_inputs: tuple[Path, ...] = ()
+    preflight_only: Callable[[], None] | None = None
 
 
 def run_suite(root: Path, family: str, jobs: list[Job], env: dict[str, str], heartbeat_seconds: int = 30,
-              *, keep_inputs: bool = False, on_success: Callable[[], None] | None = None) -> int:
+              *, keep_inputs: bool = False, on_success: Callable[[], None] | None = None,
+              request: dict | None = None, force: bool = False, offline_only: bool = False,
+              plan: bool = False) -> int:
     """Run in order, retaining failure evidence and publishing one atomic status."""
     if not jobs:
         raise ValueError("suite needs at least one run")
@@ -214,8 +218,59 @@ def run_suite(root: Path, family: str, jobs: list[Job], env: dict[str, str], hea
     if is_link(status):
         raise ValueError(f"refusing symlinked status path: {status}")
     completed: list[dict[str, object]] = []
-    with exclusive_lock(root):
+    force, offline_only, plan = probe_reuse.modes(force, offline_only, plan)
+    with nullcontext() if plan else exclusive_lock(root):
         suite_source_before = source_fingerprint(root)
+        reused = []
+        pending = []
+        signatures = {}
+        runtime = None
+        # Never substitute a cached result for an explicit before/after restart,
+        # a recording finalizer, or an arbitrary stateful callback.
+        opts = (request or {}).get("options", {})
+        for job in jobs:
+            if os.path.lexists(job.run / ARCHIVED_MODEL_INPUTS):
+                raise ValueError("model inputs archived; restore using the marker's archive instructions before launching")
+            standard = job.prepare is None and job.check_receipt in (density_receipt, streams_receipt)
+            eligible = (on_success is None and not opts.get("verify_restart") and not opts.get("replay_terrain")
+                        and (request is not None or standard))
+            if eligible:
+                if runtime is None:
+                    runtime = probe_reuse.runtime_identity(env)
+                signatures[job.run] = probe_reuse.signature(
+                    family, job, runtime, request, suite_source_before, input_fingerprint(root, job.diagnostic_inputs))
+            hit = eligible and not force and probe_reuse.reusable(
+                root, family, job, suite_source_before, signatures[job.run])
+            if hit:
+                reused.append(job.run.name)
+            else:
+                pending.append(job)
+        if plan or offline_only or reused:
+            print(json.dumps({"suite": family, "status": "planned" if plan else "offline" if offline_only
+                              else "reused" if not pending else "partial", "reused": reused,
+                              "pending": [job.run.name for job in pending]}), flush=True)
+        if plan:
+            return 0
+        if offline_only:
+            for job in pending:
+                if job.preflight_only is not None:
+                    job.preflight_only()
+                elif job.prepare is not None:
+                    job.prepare()
+            return 0
+        if reused and keep_inputs:
+            from probe_storage import maintain
+            maintain(root, family, [j.run for j in jobs if j.run.name in reused], keep_inputs=True)
+        if not pending:
+            return 0
+        jobs = pending
+        for job in jobs:
+            if job.run in signatures:
+                memo = probe_reuse.record_path(root, family, job)
+                memo.parent.mkdir(exist_ok=True)
+                # Invalidate before preflight. A failed forced attempt must not
+                # fall back to the previous success, even if no child started.
+                atomic_json(memo, {"schema": 1, "status": "pending"})
         # Freeze probe-only sources before any preflight can compile or alter them.
         diagnostic_before = [input_fingerprint(root, job.diagnostic_inputs) for job in jobs]
         # Validate every job before launching any child, while fixture state is locked.
@@ -335,11 +390,38 @@ def run_suite(root: Path, family: str, jobs: list[Job], env: dict[str, str], hea
                 except (OSError, ValueError, RuntimeError) as exc:
                     success = False
                     storage = {"status": "failed", "error": f"{type(exc).__name__}: {exc}"}
+        elif not keep_inputs:
+            # Never advance the successful-run retention window after a failure.
+            # Only reclaim verified duplicates from an exited, failed job.
+            from idle_inputs import archive
+            for job, row in zip(jobs, completed):
+                if row["success"] or row["processExit"] is None or not (job.run / "input-manifest.json").is_file():
+                    continue
+                try:
+                    row["idleStorage"] = archive(root, job.run, failed_only=True)
+                except (KeyError, OSError, ValueError, RuntimeError, TypeError) as exc:
+                    row["idleStorage"] = {"status": "failed", "error": str(exc)}
         final = {"started": suite_started, "finished": utc_now(), "active": None,
                  "completed": completed, "success": success, "storage": storage,
                  "elapsedSeconds": round(time.monotonic() - suite_begun, 1)}
         if finalization_error is not None:
             final["finalizationError"] = finalization_error
+        if reused:
+            final["reused"] = reused
+        # A failed sibling does not invalidate a completed independent fixture.
+        # Never certify a failed run or a batch with broken storage/finalization.
+        if (signatures and (success or storage.get("reason") == "suite_failed")
+                and source_fingerprint(root) == suite_source_before and probe_reuse.runtime_identity(env) == runtime):
+            for job, row in zip(jobs, completed):
+                if (not row["success"] or job.run not in signatures
+                        or os.path.lexists(job.run / ARCHIVED_MODEL_INPUTS)):
+                    continue
+                latest = probe_reuse.signature(family, job, runtime, request, suite_source_before,
+                                               input_fingerprint(root, job.diagnostic_inputs))
+                if latest != signatures[job.run]:
+                    continue
+                memo = probe_reuse.record_path(root, family, job)
+                atomic_json(memo, probe_reuse.binding(root, job, suite_source_before, latest))
         atomic_json(status, final)
         print(json.dumps({"suite": family, "success": success, "storage": storage,
                           **({"finalizationError": finalization_error} if finalization_error else {})}), flush=True)

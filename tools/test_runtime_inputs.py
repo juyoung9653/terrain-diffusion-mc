@@ -1,10 +1,12 @@
 """File-lifecycle regressions for automatic bulk input retention."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from runtime_inputs import (GUARD, PIN, archived_model_sources, client_layout, copy_fps_template,
@@ -17,6 +19,13 @@ def write_json(path, data):
 
 
 class RuntimeInputsTest(unittest.TestCase):
+    CHUNK_EXTRAS = {
+        "config/super_resolution/libraries/scale.DLL": b"scaling library",
+        ".sable/natives/sable.dll": b"native library",
+        "resourcepacks/assets.zip": b"resource pack",
+        "shaderpacks/render.zip": b"shader",
+    }
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -51,10 +60,23 @@ class RuntimeInputsTest(unittest.TestCase):
             write_json(run / launch, {"exit_code":0})
         return json.loads((run/GUARD).read_text()) if (run/GUARD).exists() else None
 
+    def put_files(self, run, files):
+        for name, contents in files.items():
+            path = run / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(contents)
+
+    def old_chunk_archive(self, name):
+        run = self.fixture(name)
+        (run / "shaderpacks/render.zip").unlink()
+        record = self.finish(run)
+        self.put_files(run, self.CHUNK_EXTRAS)
+        return run, record
+
     def test_two_runs_share_objects_and_restart_retires_again(self):
         a, b = self.fixture("a"), self.fixture("b")
         first, second = self.finish(a), self.finish(b)
-        self.assertEqual(first["new_object_bytes"], sum(map(len, self.bin.values())))
+        self.assertEqual(first["new_object_bytes"], sum(map(len, self.bin.values())) + len(b"shader"))
         self.assertEqual(second["new_object_bytes"], 0)
         self.assertFalse((a/"mods/vendor.jar").exists())
         self.assertEqual((a/"mods/probe.jar").read_bytes(), b"diagnostic")
@@ -63,6 +85,7 @@ class RuntimeInputsTest(unittest.TestCase):
         with finished_client(self.root, a, "restart-launch-result.json", restart=True):
             for relative, expected in self.bin.items():
                 self.assertEqual((a/relative).read_bytes(), expected)
+            self.assertEqual((a/"shaderpacks/render.zip").read_bytes(), b"shader")
             self.assertFalse((a/GUARD).exists())
             self.assertNotEqual((a/"mods/vendor.jar").stat().st_ino,
                                 object_path(self.root, next(r for r in first["files"] if r["path"]=="mods/vendor.jar")).stat().st_ino)
@@ -70,8 +93,136 @@ class RuntimeInputsTest(unittest.TestCase):
             write_json(a/"restart-launch-result.json", {"exit_code":0})
         self.assertTrue((a/GUARD).is_file())
         self.assertFalse((a/"mods/vendor.jar").exists())
+        self.assertFalse((a/"shaderpacks/render.zip").exists())
         self.assertEqual((a/"saves/world/level.dat").read_bytes(), b"world")
         self.assertEqual((a/"config/settings").read_bytes(), b"config")
+
+    def test_finished_chunk_archives_only_direct_dlls_and_zips(self):
+        run = self.fixture("extra-inputs")
+        local = {
+            "config/super_resolution/libraries/nested/keep.dll": b"nested DLL",
+            "config/super_resolution/libraries/settings.json": b"settings",
+            ".sable/natives/nested/keep.dll": b"nested native",
+            "resourcepacks/unpacked/keep.zip": b"nested pack",
+            "resourcepacks/edited.zip": b"locally edited",
+            "shaderpacks/unpacked/keep.zip": b"nested shader",
+            "config/elsewhere/keep.dll": b"other DLL",
+        }
+        self.put_files(run, {**self.CHUNK_EXTRAS, **local})
+        manifest = run / "input-manifest.json"
+        hashes = json.loads(manifest.read_text())
+        hashes["files"].update({
+            "config\\super_resolution\\libraries\\scale.DLL": {"sha256": hashlib.sha256(b"scaling library").hexdigest()},
+            "resourcepacks/edited.zip": hashlib.sha256(b"original").hexdigest(),
+            "shaderpacks/unpacked/keep.zip": hashlib.sha256(b"nested shader").hexdigest(),
+        })
+        write_json(manifest, hashes)
+        times = {name: (run / name).stat().st_mtime_ns for name in self.CHUNK_EXTRAS}
+
+        record = self.finish(run)
+        rows = {row["path"]: row for row in record["files"]}
+        self.assertEqual(set(rows), self.bin.keys() | self.CHUNK_EXTRAS.keys())
+        for name, data in self.CHUNK_EXTRAS.items():
+            self.assertFalse((run / name).exists())
+            self.assertEqual(rows[name]["sha256"], hashlib.sha256(data).hexdigest())
+            self.assertEqual(object_path(self.root, rows[name], chunk=True).read_bytes(), data)
+        for name, data in local.items():
+            self.assertEqual((run / name).read_bytes(), data)
+
+        self.assertEqual(restore_client(self.root, run)["restored"], len(rows))
+        for name, data in self.CHUNK_EXTRAS.items():
+            dest = run / name
+            self.assertEqual(dest.read_bytes(), data)
+            self.assertEqual(dest.stat().st_mtime_ns, times[name])
+            self.assertEqual(dest.stat().st_nlink, 1)
+        self.assertFalse((run / GUARD).exists())
+
+    def test_rearchive_appends_chunk_assets_without_replacing_old_rows(self):
+        run, old = self.old_chunk_archive("old")
+        old.update(restore_command="original restore command", review_note="keep this metadata")
+        write_json(run / GUARD, old)
+        write_json(run / PIN, {"schema": 1, "kind": "probe-input-pin"})
+        self.assertEqual(retire(self.root, run)["status"], "protected")
+        self.assertTrue(all((run / name).is_file() for name in self.CHUNK_EXTRAS))
+
+        result = retire(self.root, run, release_pin=True)
+        record = json.loads((run / GUARD).read_text())
+        self.assertEqual(result["files"], len(old["files"]) + len(self.CHUNK_EXTRAS))
+        self.assertEqual(record["files"][:len(old["files"])], old["files"])
+        for key in ("kind", "fixture", "schema", "restore_command", "review_note"):
+            self.assertEqual(record[key], old[key])
+        self.assertEqual(record["input_bytes"], old["input_bytes"] + sum(map(len, self.CHUNK_EXTRAS.values())))
+        self.assertFalse((run / PIN).exists())
+        self.assertEqual((run / "mods/probe.jar").read_bytes(), b"diagnostic")
+        self.assertTrue(all(not (run / name).exists() for name in self.CHUNK_EXTRAS))
+        marker = (run / GUARD).read_bytes()
+        self.assertEqual(retire(self.root, run)["files"], result["files"])
+        self.assertEqual((run / GUARD).read_bytes(), marker)
+        restore_client(self.root, run)
+        for name, data in {**self.bin, **self.CHUNK_EXTRAS, "mods/probe.jar": b"diagnostic"}.items():
+            self.assertEqual((run / name).read_bytes(), data)
+
+    def test_rearchive_keeps_inputs_if_old_object_is_bad_or_guard_publication_fails(self):
+        run, old = self.old_chunk_archive("old-object")
+        marker = (run / GUARD).read_bytes()
+        obj = object_path(self.root, old["files"][0])
+        data = obj.read_bytes()
+        obj.write_bytes(bytes(v ^ 1 for v in data))  # Same size; SHA check must fail.
+        with self.assertRaisesRegex(ValueError, "archive content differs"):
+            retire(self.root, run)
+        self.assertEqual((run / GUARD).read_bytes(), marker)
+        self.assertTrue(all((run / name).read_bytes() == data for name, data in self.CHUNK_EXTRAS.items()))
+
+        obj.write_bytes(data)
+        with patch("runtime_inputs._atomic", side_effect=OSError("no marker write")):
+            with self.assertRaisesRegex(OSError, "no marker write"):
+                retire(self.root, run)
+        self.assertEqual((run / GUARD).read_bytes(), marker)
+        self.assertTrue(all((run / name).read_bytes() == data for name, data in self.CHUNK_EXTRAS.items()))
+        retire(self.root, run)
+        self.assertTrue(all(not (run / name).exists() for name in self.CHUNK_EXTRAS))
+
+    def test_restore_preflights_extra_conflict_and_out_of_scope_row(self):
+        run = self.fixture("extra-conflict")
+        self.put_files(run, self.CHUNK_EXTRAS)
+        record = self.finish(run)
+        dest = run / "shaderpacks/render.zip"
+        dest.write_bytes(b"edited")
+        with self.assertRaisesRegex(ValueError, "archive content differs"):
+            restore_client(self.root, run)
+        self.assertEqual(dest.read_bytes(), b"edited")
+        self.assertTrue((run / GUARD).is_file())
+        self.assertFalse((run / "mods/vendor.jar").exists())
+
+        dest.unlink()
+        row = next(row for row in record["files"] if row["path"] == "shaderpacks/render.zip")
+        for name in ("shaderpacks/nested/render.zip", "shaderpacks/../render.zip", "shaderpacks/NUL.zip"):
+            with self.subTest(name=name):
+                row["path"] = name
+                write_json(run / GUARD, record)
+                with self.assertRaisesRegex(ValueError, "invalid archived input"):
+                    restore_client(self.root, run)
+                self.assertTrue((run / GUARD).is_file())
+                self.assertFalse((run / "mods/vendor.jar").exists())
+
+    def test_chunk_does_not_archive_or_accept_hardlinked_extra(self):
+        run = self.fixture("extra-hardlink")
+        target = run / "shaderpacks/render.zip"
+        outside = self.root / "input.zip"
+        outside.write_bytes(b"shader")
+        target.unlink()
+        os.link(outside, target)
+        record = self.finish(run)
+        self.assertNotIn("shaderpacks/render.zip", {row["path"] for row in record["files"]})
+        self.assertEqual(target.read_bytes(), b"shader")
+        target.unlink()
+        target.write_bytes(b"shader")
+        retire(self.root, run)
+        os.link(outside, target)
+        with self.assertRaisesRegex(ValueError, "expected an independent file"):
+            restore_client(self.root, run)
+        self.assertTrue((run / GUARD).exists())
+        self.assertEqual(outside.read_bytes(), b"shader")
 
     def test_photon_windows_names_and_review_assets_and_fps_layout(self):
         p = self.fixture("photon", "photon-waving-9chunks-20261029/client-probe/runs")
@@ -80,7 +231,14 @@ class RuntimeInputsTest(unittest.TestCase):
         self.assertEqual((p/"mods/probe.jar").read_bytes(), b"diagnostic")
         self.assertEqual((p/"shaderpacks/render.zip").read_bytes(), b"shader")
         fps = self.fixture("trial", "custom-physics/runs")
+        self.put_files(fps, self.CHUNK_EXTRAS)
+        receipt = fps / "input-receipt.json"
+        hashes = json.loads(receipt.read_text())
+        hashes["files_sha256"].update({name: hashlib.sha256(data).hexdigest() for name, data in self.CHUNK_EXTRAS.items()})
+        write_json(receipt, hashes)
         self.finish(fps)
+        for name, data in self.CHUNK_EXTRAS.items():
+            self.assertEqual((fps / name).read_bytes(), data)
         self.assertFalse((fps/"mods/vendor.jar").exists())
         restore_client(self.root, fps)
         self.assertEqual((fps/"mods/vendor.jar").read_bytes(), b"vendor jar")
@@ -170,6 +328,12 @@ class RuntimeInputsTest(unittest.TestCase):
         write_json(archive/"files.json", {"references":{"hash":["build/chunk-profile/old-master/mods/vendor.jar",1,0]}})
         self.assertIsNone(self.finish(b))
         self.assertTrue((b/"mods/vendor.jar").exists())
+        old, _ = self.old_chunk_archive("old-extra-master")
+        marker = (old / GUARD).read_bytes()
+        write_json(archive / "extra-files.json", {"references":{"zip":["build/chunk-profile/old-extra-master/shaderpacks/render.zip", 6, 0]}})
+        self.assertEqual(retire(self.root, old)["status"], "protected")
+        self.assertEqual((old / GUARD).read_bytes(), marker)
+        self.assertEqual((old / "shaderpacks/render.zip").read_bytes(), b"shader")
 
     def test_corrupt_store_or_conflicting_target_keeps_guard(self):
         a = self.fixture("conflict")

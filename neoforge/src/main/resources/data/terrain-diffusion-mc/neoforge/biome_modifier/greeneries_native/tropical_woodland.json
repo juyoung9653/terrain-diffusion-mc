@@ -8,14 +8,9 @@
   "type": "terrain-diffusion-mc:greeneries_native_vegetation",
   "biomes": "terrain-diffusion-mc:ecology/tropical_woodland",
   "features": [
-    "terrain-diffusion-mc:greeneries_native/bamboo_light",
+    "terrain-diffusion-mc:greeneries_native/patch_tall_grass",
     "terrain-diffusion-mc:greeneries_native/flower_warm",
-    "terrain-diffusion-mc:greeneries_native/patch_grass_jungle",
-    "terrain-diffusion-mc:greeneries_native/brown_mushroom_normal",
-    "terrain-diffusion-mc:greeneries_native/red_mushroom_normal",
-    "terrain-diffusion-mc:greeneries_native/patch_sugar_cane",
-    "terrain-diffusion-mc:greeneries_native/patch_pumpkin",
-    "terrain-diffusion-mc:greeneries_native/vines",
-    "terrain-diffusion-mc:greeneries_native/patch_melon"
+    "terrain-diffusion-mc:greeneries_native/patch_grass_savanna",
+    "terrain-diffusion-mc:greeneries_native/patch_melon_sparse"
   ]
 }

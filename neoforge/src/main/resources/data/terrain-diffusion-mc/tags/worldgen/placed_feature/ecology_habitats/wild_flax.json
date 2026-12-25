@@ -1,0 +1,6 @@
+{
+  "replace": false,
+  "values": [
+    { "id": "supplementaries:wild_flax", "required": false }
+  ]
+}

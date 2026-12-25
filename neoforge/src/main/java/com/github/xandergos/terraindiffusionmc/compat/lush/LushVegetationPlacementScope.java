@@ -1,6 +1,7 @@
 package com.github.xandergos.terraindiffusionmc.compat.lush;
 
 import com.github.xandergos.terraindiffusionmc.TerrainDiffusionLifecycle;
+import com.github.xandergos.terraindiffusionmc.compat.greeneries.GreeneriesPlacementGuard;
 import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSource;
 import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSources;
 import com.github.xandergos.terraindiffusionmc.world.ecology.GreeneriesSoilPolicy;
@@ -39,7 +40,9 @@ public final class LushVegetationPlacementScope {
         return RANDOM.get() != null && !mushroom && GreeneriesSoilPolicy.isGroundcoverSupport(support);
     }
 
-    public static boolean allowsPlant(WorldGenLevel level, BlockPos pos) {
+    public static boolean allowsPlant(WorldGenLevel level, BlockPos pos, BlockState plant) {
+        // An attempt from a neighbouring non-TD biome can also land inside TD.
+        if (!GreeneriesPlacementGuard.allowsHabitat(level, pos, plant)) return false;
         RandomSource random = RANDOM.get();
         if (random == null) return true;
         // Lush chooses one biome at the placed-feature origin, but individual attempts

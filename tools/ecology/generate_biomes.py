@@ -2,6 +2,7 @@
 import argparse
 import copy
 import json
+from graphlib import TopologicalSorter
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -43,12 +44,32 @@ WETLAND_BIOMES = frozenset(("reed_marsh", "freshwater_swamp", "mangrove_swamp",
                             "riparian_forest"))
 WETLAND_IDS = frozenset(f"terrain-diffusion-mc:ecology/{name}" for name in WETLAND_BIOMES)
 
-# Between TD's temperate green and vanilla 1.21.1 savanna grass (#BFB755).
-# Use restrained steps even when the player turns biome blending off.
-DRY_GRASS_COLORS = {
-    "dry_woodland": 0x92AD57,   # 1/4 savanna
-    "steppe": 0xA1B056,         # 1/2 savanna
-    "dry_grassland": 0xABB256,  # 2/3 savanna
+# Grass and tintable leaves. Keep conifer needles, the sky and open water on
+# their own game palettes. Biome blending interpolates these muted local tints.
+VEGETATION_COLORS = {
+    "temperate_forest":       (0x83A957, 0x6B9847),
+    "temperate_woodland":     (0x90AD59, 0x779C47),
+    "temperate_grassland":    (0x89B65D, 0x75A050),
+    "boreal_forest":          (0x759866, 0x598459),
+    "boreal_woodland":        (0x839F6D, 0x668E5B),
+    "cold_grassland":         (0x92A77B, 0x719364),
+    "dry_woodland":           (0xA6AC50, 0x81933E),
+    "dry_grassland":          (0xBDB458, 0x919747),
+    "tropical_forest":        (0x71AA46, 0x509432),
+    "tropical_woodland":      (0x90B14A, 0x6C9F39),
+    "desert":                 (0xBEB66D, 0x969C50),
+    "snowy_boreal_forest":    (0x799571, 0x608467),
+    "temperate_rainforest":   (0x669C5B, 0x48864B),
+    "montane_forest":         (0x7CA265, 0x638F55),
+    "steppe":                 (0xAAA45F, 0x8D964E),
+    "snowy_boreal_woodland":  (0x889F78, 0x6A8E65),
+    "snowy_tundra":           (0x99A17C, 0x788D68),
+    "alpine_tundra":          (0x8E9C73, 0x728961),
+    "glacial_highlands":      (0x92A18C, 0x7B907C),
+    "reed_marsh":             (0x94A74B, 0x779640),
+    "freshwater_swamp":       (0x7B944A, 0x587F3D),
+    "mangrove_swamp":         (0x759443, 0x518239),
+    "riparian_forest":        (0x74AA54, 0x549440),
 }
 
 VEGETAL_FEATURES = [
@@ -63,6 +84,48 @@ CANOPY_FLOOR_FEATURES = {
     "patch_grass_plain", "patch_grass_savanna", "patch_grass_taiga_2",
     "patch_large_fern", "patch_tall_grass", "patch_tall_grass_2",
 }
+
+# Vanilla placed features to restore when Greeneries replaces eco_groundcover.
+# A source biome supplies terrain and tags, not a complete plant community.
+# Keep each tuple in decoration order, including where two habitats share a patch.
+# patch_grass_badlands is the single-attempt short grass variant, not a dry species.
+FOREST_MUSHROOMS = ("brown_mushroom_normal", "red_mushroom_normal")
+HUMID_MUSHROOMS = ("brown_mushroom_taiga", "red_mushroom_taiga")
+NATIVE_GROUNDCOVER = {
+    "temperate_forest": ("forest_flowers", "flower_default", "patch_grass_forest", *FOREST_MUSHROOMS),
+    "temperate_woodland": ("forest_flowers", "flower_default", "patch_grass_forest",
+                           *FOREST_MUSHROOMS, "patch_pumpkin"),
+    "temperate_grassland": ("patch_tall_grass_2", "flower_plains", "patch_grass_plain", "patch_pumpkin"),
+    "boreal_forest": ("patch_large_fern", "flower_default", "patch_grass_taiga_2",
+                      *HUMID_MUSHROOMS, "patch_berry_common"),
+    "boreal_woodland": ("patch_large_fern", "flower_default", "patch_grass_taiga_2",
+                        *FOREST_MUSHROOMS, "patch_berry_common"),
+    "cold_grassland": ("flower_default", "patch_grass_badlands"),
+    "dry_woodland": ("patch_tall_grass", "flower_warm", "patch_grass_savanna", "patch_dead_bush_2"),
+    "dry_grassland": ("patch_tall_grass", "flower_default", "patch_grass_savanna", "patch_dead_bush_2"),
+    "tropical_forest": ("bamboo_light", "flower_warm", "patch_grass_jungle",
+                        *FOREST_MUSHROOMS, "patch_sugar_cane", "vines", "patch_melon"),
+    "tropical_woodland": ("patch_tall_grass", "flower_warm", "patch_grass_savanna", "patch_melon_sparse"),
+    "desert": ("patch_dead_bush_2", "patch_cactus_desert"),
+    "snowy_boreal_forest": ("patch_grass_taiga_2", *HUMID_MUSHROOMS, "patch_berry_rare"),
+    "temperate_rainforest": ("patch_large_fern", "forest_flowers", "patch_grass_forest", *HUMID_MUSHROOMS),
+    "montane_forest": ("patch_large_fern", "flower_default", "patch_grass_taiga_2",
+                       *HUMID_MUSHROOMS, "patch_berry_common"),
+    "steppe": ("flower_default", "patch_grass_plain"),
+    "snowy_boreal_woodland": ("patch_grass_taiga_2", *FOREST_MUSHROOMS, "patch_berry_rare"),
+    "snowy_tundra": ("patch_grass_badlands",),
+    "alpine_tundra": ("patch_grass_badlands",),
+    "glacial_highlands": (),
+    # TD's separate wetland pass owns reeds and lily pads at actual water margins.
+    "reed_marsh": ("patch_grass_normal",),
+    "freshwater_swamp": ("flower_swamp", "patch_grass_normal", *FOREST_MUSHROOMS),
+    "mangrove_swamp": ("patch_grass_normal",),
+    "riparian_forest": ("patch_large_fern", "patch_grass_forest", *FOREST_MUSHROOMS),
+}
+
+# Keep previously shipped registry keys available to old saves and datapacks,
+# without adding these placements to any new biome's generation settings.
+LEGACY_NATIVE_PLACEMENTS = ("patch_sugar_cane_desert",)
 
 
 def write_groundcover_resources(output):
@@ -116,6 +179,8 @@ def generate(vanilla, output, neoforge_output=None):
         cache[value] = result
         return result
 
+    if neoforge_output is not None:
+        write_native_groundcover(neoforge_output, resources, tree_reference)
     report = {}
     names = {}
     for name, (source, tag_source, temperature) in SPECS.items():
@@ -125,13 +190,12 @@ def generate(vanilla, output, neoforge_output=None):
             removed += [f for f in features if tree_reference(f)]
             biome["features"][index] = [f for f in features if not tree_reference(f)]
         biome["features"][2].append("terrain-diffusion-mc:eco_surface")
-        if neoforge_output is not None:
-            write_native_groundcover(neoforge_output, name, biome["features"][9], resources)
         biome["features"][9] = list(VEGETAL_FEATURES)
         biome["temperature"] = temperature
         biome["downfall"] = .65
         biome["has_precipitation"] = name != "desert"
-        biome["effects"].update(grass_color=DRY_GRASS_COLORS.get(name, 0x83A957), foliage_color=0x6B9847,
+        grass, leaves = VEGETATION_COLORS[name]
+        biome["effects"].update(grass_color=grass, foliage_color=leaves,
                                 water_color=4159204, water_fog_color=329011,
                                 sky_color=7907327, fog_color=12638463)
         biome["effects"].pop("grass_color_modifier", None)
@@ -193,40 +257,46 @@ def write_village_compat_pack(common_output, neoforge_output):
         })
 
 
-def write_native_groundcover(output, name, features, resources):
+def write_native_groundcover(output, resources, tree_reference):
     """Use original providers and placements when Greeneries supplies its overrides.
 
     Distinct placed-feature holders avoid ordering cycles with vanilla biomes:
     NeoForge appends modifiers after the biome's existing features. Configured
     features stay native registry references, including datapack overrides.
     """
-    native = []
-    for feature in features:
-        if feature in VEGETAL_FEATURES:
-            continue
-        # Wetland water plants are produced by the universally appended TD
-        # feature, whose density follows the continuous hydrology fields.
-        # Keep Greeneries' optional per-label fallback grass-only.
-        if name in WETLAND_BIOMES and feature not in (
-                "minecraft:patch_grass_normal", "minecraft:patch_grass_forest"):
-            continue
-        path = feature.split(":", 1)[1]
-        native.append("terrain-diffusion-mc:greeneries_native/" + path)
+    if NATIVE_GROUNDCOVER.keys() != SPECS.keys():
+        raise ValueError("Every TD biome needs an explicit Greeneries plant list")
+    order = TopologicalSorter()
+    for path in LEGACY_NATIVE_PLACEMENTS:
+        order.add(path)
+    for name, paths in NATIVE_GROUNDCOVER.items():
+        if len(set(paths)) != len(paths):
+            raise ValueError(f"Duplicate plant patch in {name}")
+        for i, path in enumerate(paths):
+            order.add(path, *paths[:i])
+    # Resolve the complete graph before overwriting any resources.
+    copies = {}
+    for path in order.static_order():
+        if tree_reference("minecraft:" + path):
+            raise ValueError(f"Tree in groundcover: {path}")
         placed = copy.deepcopy(resources[f"data/minecraft/worldgen/placed_feature/{path}.json"])
         if path in CANOPY_FLOOR_FEATURES:
             for placement in placed["placement"]:
                 if placement["type"] == "minecraft:heightmap":
                     placement["heightmap"] = "MOTION_BLOCKING_NO_LEAVES"
-        write_json(output / f"data/terrain-diffusion-mc/worldgen/placed_feature/greeneries_native/{path}.json",
-                   placed)
+        copies[path] = placed
+    for path, placed in copies.items():
+        write_json(output / f"data/terrain-diffusion-mc/worldgen/placed_feature/greeneries_native/{path}.json", placed)
     conditions = [{"type": "neoforge:mod_loaded", "modid": "greeneries"}]
     modifier = output / "data/terrain-diffusion-mc/neoforge/biome_modifier"
-    write_json(modifier / f"greeneries_native/{name}.json", {
-        "neoforge:conditions": conditions,
-        "type": "terrain-diffusion-mc:greeneries_native_vegetation",
-        "biomes": "terrain-diffusion-mc:ecology/" + name,
-        "features": native,
-    })
+    for name, paths in NATIVE_GROUNDCOVER.items():
+        # An explicit empty list also overwrites a previous generation's lush palette.
+        write_json(modifier / f"greeneries_native/{name}.json", {
+            "neoforge:conditions": conditions,
+            "type": "terrain-diffusion-mc:greeneries_native_vegetation",
+            "biomes": "terrain-diffusion-mc:ecology/" + name,
+            "features": ["terrain-diffusion-mc:greeneries_native/" + path for path in paths],
+        })
     write_json(modifier / "greeneries_native/remove_climate_groundcover.json", {
         "neoforge:conditions": conditions,
         "type": "neoforge:remove_features",

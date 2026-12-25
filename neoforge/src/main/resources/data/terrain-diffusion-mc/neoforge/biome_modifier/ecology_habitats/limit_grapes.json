@@ -1,0 +1,19 @@
+{
+  "type": "neoforge:remove_features",
+  "biomes": {
+    "type": "neoforge:and",
+    "values": [
+      "#terrain-diffusion-mc:ecology",
+      {
+        "type": "neoforge:not",
+        "value": [
+          "terrain-diffusion-mc:ecology/temperate_forest",
+          "terrain-diffusion-mc:ecology/temperate_woodland",
+          "terrain-diffusion-mc:ecology/riparian_forest"
+        ]
+      }
+    ]
+  },
+  "features": "#terrain-diffusion-mc:ecology_habitats/grapes",
+  "steps": "vegetal_decoration"
+}

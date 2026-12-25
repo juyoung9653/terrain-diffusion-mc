@@ -15,6 +15,7 @@
     "IncendiumFunctionMixin",
     "IncendiumOriginLifecycleMixin",
     "GreeneriesSimpleBlockFeatureMixin",
+    "NativePlantColumnFeatureMixin",
     "GreeneriesPlacedFeatureMixin",
     "SnowUnderTreesFeatureMixin",
     "SimpleSnowyFixSnowMixin",

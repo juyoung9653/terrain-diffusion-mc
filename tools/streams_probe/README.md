@@ -1,9 +1,31 @@
 # Streams Reflowing integration probe
 
 Opt-in dedicated-server diagnostic for Minecraft 1.21.1 / NeoForge 21.1.249 (default),
-audited Streams Reflowing versions through 2.17.3 and the current Terrain Diffusion source tree. Normal
+audited Streams Reflowing 2.x versions through 2.17.3, native 3.0.0-pre218 and the current Terrain Diffusion source tree. Normal
 builds do not include the diagnostic Java directory. Do not package a release
 with `probe.init.gradle` enabled.
+
+### Streams 3.0.0-pre218
+
+Use a fresh fixture with the exact NeoForge distribution and its bundled
+Reflowing Core. Use `prepare.py --streams-version 3.0.0-pre218` for a small
+fixture or the normal `prepare_fixture.py --family streams-probe` workflow for
+a modpack. Start with no 2.x river markers or graph files. To test the
+[optional settings pack](../../compat/streams/README.md), include it in the
+source fixture before preparation. Keep a separate control without the pack.
+
+```powershell
+python -B tools/streams_probe/run_suite.py NAME --gradle-user-home .gradle --neoforge-version 21.1.264 --expect-river-cache fresh --native-streams-audit --settle-water --center-chunk=0,0 --max-chunks 12
+```
+
+Match the loader version to the manifest. Compare `native_streams_survey`
+across identical seeds, scales and centers. The 18 transects count inland
+crossings at four-block intervals. A meander may cross more than once, and a
+narrow channel can fall between samples. The trace follows a connected reach
+near the widest sample, not necessarily the full length from source to sea.
+Use `native_streams_water` for the actual cross-section after 100 ticks.
+If `widthClipped` is true, the observed width is a lower bound.
+Do not request a 2.x TD profile or use V14 regression coordinates here.
 
 To match a different installed loader, pass the same `--neoforge-version` to
 `prepare.py` and `run_suite.py`; the runner rejects a manifest/version mismatch.
@@ -90,12 +112,22 @@ classifier mapping and the Y71-to-Y72 quart boundary before game startup.
 Normal Gradle `runServer` already compiles diagnostic Java before launching the
 game; no additional full Gradle build is needed for this check.
 
-Validated builds targeting Streams 2.17.3 require this physical river receipt
-with settled water, matching prepared JAR bytes and frozen diagnostic inputs.
-The installer repeats that requirement against the destination's actual Streams
-JAR before copying files. Unrelated successful probes cannot replace it. Old
-receipts without diagnostic-input hashes remain historical evidence and must
-not be backfilled; obtain new evidence with the current runner for a new release.
+For Streams 2.17.3, supply this successful settled-water run as `--validation`
+on the first build and after river-relevant changes. The build records a local
+reference in `build/river-baselines/` after checking the prepared Streams JAR,
+production sources, frozen diagnostic inputs and physical results. Keep the
+original evidence, manifest and result file. Missing or changed evidence,
+a different Streams JAR or changed river inputs require a new audit.
+
+`tools/river_impact.py` compares production files including uncommitted
+additions and deletions. It includes noise, terrain height, drainage, water,
+bed and bank material, submerged features, shared writers and unknown inputs.
+It excludes reviewed above-water plant rules and presentation changes. Mixed
+biome files retain the other features and their generation stages.
+For a plant-only update, submit current plant validation as usual and omit
+the river run. The installer checks the destination's Streams JAR before
+copying. An explicitly submitted failing river check still blocks release.
+
 The 2026-11-15 `river-regression-fixed3` full-pipeline run passed on 12 fresh
 chunks after 100 actual ticks with the installed gameplay mods and 85 copied
 river graphs. At `-1009,971`, sand ended at Y71 with air at Y72–73, replacing

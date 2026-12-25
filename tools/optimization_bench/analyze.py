@@ -56,7 +56,8 @@ def summarize(run):
     if receipt['effectiveVsync'] or receipt['effectiveFpsLimit'] != 260:
         raise ValueError(f'{run.name}: capped render measurement')
     sample_start_s, sample_end_s, rss_window_method = log_anchored_sample_window(run, launch, receipt)
-    resources = list(csv.DictReader((run / 'resources.csv').open(encoding='utf-8')))
+    with (run / 'resources.csv').open(encoding='utf-8', newline='') as stream:
+        resources = list(csv.DictReader(stream))
     rss = [int(r['rss_bytes']) / 1048576 for r in resources
            if sample_start_s is not None and sample_start_s <= float(r['elapsed_seconds']) <= sample_end_s]
     p99 = sorted(frames)[min(len(frames)-1, int(len(frames)*0.99))] / 1e6

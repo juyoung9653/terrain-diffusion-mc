@@ -4,8 +4,9 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager, nullcontext
 import json
+import ntpath
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import shutil
 import stat
@@ -15,6 +16,7 @@ import uuid
 from build_evidence import sha256
 from probe_storage import (FAMILIES, GUARD, MANAGED, MODELS, PIN, RUNTIME_ARCHIVE_SCHEMA,
                            _atomic, _legacy_protected, _link, _read, _regular, _root, _validation)
+from probe_store import object_path as store_object
 from probe_suite import exclusive_lock
 
 
@@ -24,6 +26,12 @@ STORE = "runtime-objects"
 CACHE = re.compile(r"(?:base|coarse|decoder)-(?:unknown|[0-9.]+)-[0-9a-f]{16}\.onnx")
 HEX = re.compile(r"[0-9a-f]{64}")
 PHOTON = Path("photon-waving-9chunks-20261029/client-probe/runs")
+CHUNK_EXTRA_DIRS = {
+    ("config", "super_resolution", "libraries"): ".dll",
+    (".sable", "natives"): ".dll",
+    ("resourcepacks",): ".zip",
+    ("shaderpacks",): ".zip",
+}
 
 
 def require_live_inputs(source):
@@ -31,7 +39,13 @@ def require_live_inputs(source):
         raise ValueError(f"restore this source using the restore_command in {source / GUARD}")
 
 
-def category(name):
+def reserved_chunk_filename(name):
+    if hasattr(ntpath, "isreserved"):
+        return ntpath.isreserved(name)
+    return PureWindowsPath(name).is_reserved() or re.search(r'[<>"|?*\x00-\x1f]', name) is not None
+
+
+def category(name, *, chunk=False):
     if not isinstance(name, str) or "\\" in name:
         return None
     p = Path(name)
@@ -46,7 +60,24 @@ def category(name):
         return "mod"
     if len(parts) >= 2 and parts[0] in ("natives", "restart-natives", "purescale_natives") and p.suffix.lower() == ".dll":
         return "native"
+    if (chunk and CHUNK_EXTRA_DIRS.get(parts[:-1]) == p.suffix.lower()
+            and not reserved_chunk_filename(p.name)):
+        return "chunk-extra"
     return None
+
+
+def chunk_run(root, run):
+    return run.parent == root / "build/chunk-profile"
+
+
+def chunk_extra_paths(root, run):
+    names = set()
+    for parts in CHUNK_EXTRA_DIRS:
+        directory = _regular(run.joinpath(*parts), root)
+        if directory.is_dir():
+            names.update(name for entry in directory.iterdir()
+                         if category(name := entry.relative_to(run).as_posix(), chunk=True) == "chunk-extra")
+    return names
 
 
 def client_layout(root, run):
@@ -105,9 +136,9 @@ def copy_input(source, dest, row):
         temp.unlink(missing_ok=True)
 
 
-def object_path(root, row):
+def object_path(root, row, *, chunk=False, write=False):
     key = row["sha256"]
-    kind = category(row["path"])
+    kind = category(row["path"], chunk=chunk)
     if (not kind or not isinstance(key, str) or not HEX.fullmatch(key)
             or type(row.get("bytes")) is not int or row["bytes"] <= 0
             or type(row.get("mtime_ns")) is not int or row["mtime_ns"] < 0):
@@ -116,19 +147,29 @@ def object_path(root, row):
     pool = row["pool"]
     if pool not in pools.get(kind, (STORE,)):
         raise ValueError("invalid restoration pool")
-    name = key if pool == STORE else key + ".onnx"
-    return _regular(root / "build/probe-inputs" / pool / name, root)
+    return store_object(root, pool, key, write=write)
 
 
-def stage_inputs(root, run, hashes, *, exempt=(), server=False, declared_only=False, model_dir="terrain-diffusion-models"):
-    """Stage verified objects before writing a guard. Undeclared server files stay local."""
+def normalized_hashes(hashes, *, chunk=False):
+    if not isinstance(hashes, dict):
+        raise ValueError("invalid prepared input hashes")
     normalized = {}
     for name, expected in hashes.items():
         name = name.replace("\\", "/")
+        if chunk:
+            folded = os.path.normcase(name).replace("\\", "/")
+            if category(folded, chunk=True) == "chunk-extra":
+                name = folded
         if name in normalized and normalized[name] != expected:
             raise ValueError(f"conflicting prepared input hashes: {name}")
         normalized[name] = expected
-    hashes = normalized
+    return normalized
+
+
+def stage_inputs(root, run, hashes, *, exempt=(), server=False, declared_only=False,
+                 model_dir="terrain-diffusion-models", chunk=False):
+    """Stage verified objects before writing a guard. Undeclared server files stay local."""
+    hashes = normalized_hashes(hashes, chunk=chunk)
     names = {key for key in hashes if category(key) and (not server or category(key) in ("mod", "cache"))}
     if not server and not declared_only:
         names.update(model_dir + "/" + name for name in MODELS)
@@ -138,9 +179,15 @@ def stage_inputs(root, run, hashes, *, exempt=(), server=False, declared_only=Fa
                 for current, dirs, files in os.walk(directory, followlinks=False):
                     dirs[:] = [d for d in dirs if not _link(Path(current) / d)]
                     names.update((Path(current) / f).relative_to(run).as_posix() for f in files)
+    if chunk:
+        names.update(chunk_extra_paths(root, run))
+    return stage_files(root, run, names.difference(exempt), hashes, chunk=chunk)
+
+
+def stage_files(root, run, names, hashes, *, chunk=False):
     rows, verified, created = [], set(), 0
-    for name in sorted(names.difference(exempt)):
-        kind = category(name)
+    for name in sorted(names):
+        kind = category(name, chunk=chunk)
         if not kind:
             continue
         path = _regular(run / name, root)
@@ -151,16 +198,17 @@ def stage_inputs(root, run, hashes, *, exempt=(), server=False, declared_only=Fa
                 or getattr(s, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_READONLY", 1)):
             continue
         key = sha256(path)
-        expect = hashes.get(name)
+        hash_name = os.path.normcase(name).replace("\\", "/") if kind == "chunk-extra" else name
+        expect = hashes.get(hash_name)
         if isinstance(expect, dict):
             expect = expect.get("sha256")
-        if name in hashes and key != expect:
+        if hash_name in hashes and key != expect:
             continue
         pool = "models" if kind == "model" else STORE
-        if kind == "cache" and _regular(root / "build/probe-inputs/chunk-profile-onnx-cache" / (key + ".onnx"), root).is_file():
+        if kind == "cache" and store_object(root, "chunk-profile-onnx-cache", key, write=True).is_file():
             pool = "chunk-profile-onnx-cache"
         row = {"path":name, "sha256":key, "bytes":s.st_size, "mtime_ns":s.st_mtime_ns, "pool":pool}
-        obj = object_path(root, row)
+        obj = object_path(root, row, chunk=chunk, write=True)
         if obj not in verified:
             if os.path.lexists(obj):
                 confirm(obj, row)
@@ -173,22 +221,22 @@ def stage_inputs(root, run, hashes, *, exempt=(), server=False, declared_only=Fa
     return rows, created
 
 
-def remove_inputs(root, run, rows, *, recheck_objects=False):
+def remove_inputs(root, run, rows, *, recheck_objects=False, chunk=False):
     if recheck_objects:
         for row in rows:
-            confirm(object_path(root, row), row)
+            confirm(object_path(root, row, chunk=chunk), row)
     for row in rows:
-        object_path(root, row)
+        object_path(root, row, chunk=chunk)
         path = _regular(run / row["path"], root)
         if os.path.lexists(path):
             confirm(path, row)
             path.unlink()
 
 
-def restore_inputs(root, run, rows):
+def restore_inputs(root, run, rows, *, chunk=False):
     pending = []
     for row in rows:
-        obj = object_path(root, row)
+        obj = object_path(root, row, chunk=chunk)
         confirm(obj, row)
         dest = _regular(run / row["path"], run)
         if os.path.lexists(dest):
@@ -249,7 +297,7 @@ def extend_server_archive(root, run, record, hashes):
     for model in record["models"]:
         if model["name"] not in MODELS or not HEX.fullmatch(model["sha256"]):
             raise ValueError("invalid managed model")
-        obj = _regular(root / "build/probe-inputs/models" / (model["sha256"] + ".onnx"), root)
+        obj = store_object(root, "models", model["sha256"])
         confirm(obj, model)
     if "runtime_inputs" in record:
         remove_inputs(root, run, record["runtime_inputs"], recheck_objects=True)
@@ -263,7 +311,34 @@ def extend_server_archive(root, run, record, hashes):
     return {"status":"archived", "files":len(rows), "net_bytes":sum(row["bytes"] for row in rows)-created}
 
 
-def write_archive(root, run, rows, created, kind, **metadata):
+def extend_chunk_archive(root, run, record, hashes):
+    """Append only the extra chunk inputs; do not reconsider old mod exemptions."""
+    if record.get("schema") != 1:
+        raise ValueError("unrecognized chunk input archive schema")
+    existing = set()
+    for row in record["files"]:
+        confirm(object_path(root, row, chunk=True), row)
+        path = _regular(run / row["path"], run)
+        if os.path.lexists(path):
+            confirm(path, row)
+        existing.add(os.path.normcase(row["path"]))
+
+    hashes = normalized_hashes(hashes, chunk=True)
+    names = {name for name in chunk_extra_paths(root, run) if os.path.normcase(name) not in existing}
+    rows, created = stage_files(root, run, names, hashes, chunk=True)
+    if rows:
+        files = record["files"] + rows
+        _atomic(run / GUARD, {**record, "files":files, "input_bytes":sum(row["bytes"] for row in files),
+                              "new_object_bytes":record.get("new_object_bytes", 0) + created})
+    # If an unlink fails, the published guard already covers every staged input.
+    remove_inputs(root, run, record["files"] + rows, chunk=True)
+    result = {"status":"archived", "files":len(record["files"]) + len(rows)}
+    if rows:
+        result["net_bytes"] = sum(row["bytes"] for row in rows) - created
+    return result
+
+
+def write_archive(root, run, rows, created, kind, *, chunk=False, **metadata):
     if not rows:
         return {"status":"no-bulk-inputs"}
     relative = run.relative_to(root).as_posix()
@@ -271,7 +346,7 @@ def write_archive(root, run, rows, created, kind, **metadata):
               "new_object_bytes":created, "input_bytes":sum(row["bytes"] for row in rows),
               "restore_command":f'python -B tools/runtime_inputs.py restore "{relative}"'}
     _atomic(run / GUARD, record)
-    remove_inputs(root, run, rows)
+    remove_inputs(root, run, rows, chunk=chunk)
     return {"status":"archived", "files":len(rows), "net_bytes":record["input_bytes"] - created}
 
 
@@ -369,6 +444,7 @@ def retire(root, run, *, keep=False, release_pin=False):
     if is_fps_template(run):
         return archive_template(root, run, keep=keep, release_pin=release_pin)
     manifest_name, field, launch = client_layout(root, run)
+    chunk = chunk_run(root, run)
     relative = run.relative_to(root).as_posix()
     if historical_source(root, run) or (os.path.lexists(run / PIN) and not release_pin):
         return {"status":"protected"}
@@ -394,6 +470,8 @@ def retire(root, run, *, keep=False, release_pin=False):
             return extend_server_archive(root, run, record, manifest.get("sha256", {}))
         if record.get("kind") != KIND or record.get("fixture") != relative:
             return {"status":"existing-archive"}
+        if chunk:
+            return extend_chunk_archive(root, run, record, manifest.get(field, {}))
         remove_inputs(root, run, record["files"], recheck_objects=True)
         return {"status":"archived", "files":len(record["files"])}
     hashes = manifest.get(field, {})
@@ -412,8 +490,8 @@ def retire(root, run, *, keep=False, release_pin=False):
     for name in (manifest.get("probe_jar"), (manifest.get("terrain_diffusion_artifact") or {}).get("source_filename")):
         if isinstance(name, str):
             exempt.add("mods/" + name)
-    rows, created = stage_inputs(root, run, hashes, exempt=exempt, model_dir=model_dir)
-    return write_archive(root, run, rows, created, KIND)
+    rows, created = stage_inputs(root, run, hashes, exempt=exempt, model_dir=model_dir, chunk=chunk)
+    return write_archive(root, run, rows, created, KIND, chunk=chunk)
 
 
 def restore_client(root, run):
@@ -422,11 +500,20 @@ def restore_client(root, run):
     if is_fps_template(run):
         record = template_archive(root, run, template_inputs(root, run))
     else:
-        client_layout(root, run)
         record = _read(marker)
+        if "idle_manifest" in record:
+            from idle_inputs import layout
+            _, manifest = layout(root, run)
+            if (record["idle_manifest"] != manifest or
+                    sha256(_regular(run / manifest, root)) != record["idle_manifest_sha256"]):
+                raise ValueError("idle fixture manifest changed")
+            if any(category(row["path"]) not in ("model", "cache") for row in record["files"]):
+                raise ValueError("unexpected idle model path")
+        else:
+            client_layout(root, run)
         if record.get("kind") != KIND or record.get("fixture") != run.relative_to(root).as_posix():
             raise ValueError(f"follow the original restore_command in {marker}")
-    count = restore_inputs(root, run, record["files"])
+    count = restore_inputs(root, run, record["files"], chunk=chunk_run(root, run))
     marker.unlink()
     return {"restored":count}
 
@@ -483,11 +570,17 @@ def finished_client(root, run, result_name, *, keep=False, locked=False, restart
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("archive", "restore", "unpin"))
+    parser.add_argument("action", choices=("archive", "archive-idle", "restore", "unpin"))
     parser.add_argument("fixture", type=Path)
     args = parser.parse_args()
-    root = Path(__file__).resolve().parents[1]
+    root = _root(Path(__file__).absolute().parents[1])
     with exclusive_lock(root):
         run = root / args.fixture
-        result = restore_client(root, run) if args.action == "restore" else retire(root, run, release_pin=args.action == "unpin")
+        if args.action == "archive-idle":
+            from idle_inputs import archive
+            result = archive(root, run)
+        elif args.action == "restore":
+            result = restore_client(root, run)
+        else:
+            result = retire(root, run, release_pin=args.action == "unpin")
     print(json.dumps(result))

@@ -10,7 +10,7 @@ from pathlib import Path
 import struct
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import zipfile
 
 
@@ -24,7 +24,7 @@ ANALYZE_SPEC.loader.exec_module(ANALYZE)
 
 
 class JavaWorkloadTest(unittest.TestCase):
-    def test_only_version_queries_are_ignored(self):
+    def test_plain_version_queries_are_ignored(self):
         class Process:
             info = {'name': 'java.exe'}
             def __init__(self, args): self.args = args
@@ -37,6 +37,121 @@ class JavaWorkloadTest(unittest.TestCase):
             with self.subTest(args=args), patch.object(RUN.psutil, 'process_iter', return_value=[Process(args)]):
                 self.assertEqual(RUN.active_java_workload(), blocking)
 
+    def test_gradle_requires_an_unambiguous_live_idle_match(self):
+        for version in ('8.14', '9.2.1'):
+            lib = Path.home() / f'.gradle/wrapper/dists/gradle-{version}-bin/hash/gradle-{version}/lib'
+            daemon = Mock(info={'name': 'java.exe'}, pid=123)
+            args = ['java', '-Xmx512m', '-cp', str(lib / f'gradle-daemon-main-{version}.jar'),
+                    f'-javaagent:{lib / "agents" / f"gradle-instrumentation-agent-{version}.jar"}',
+                    'org.gradle.launcher.daemon.bootstrap.GradleDaemon', version]
+            daemon.cmdline.return_value = args
+            idle = f'  PID STATUS   INFO\n  123 IDLE     {version}\n  456 STOPPED  (stopped)\n'
+            with self.subTest(version=version), patch.object(Path, 'glob', return_value=[lib]), \
+                    patch.object(RUN.psutil, 'process_iter', return_value=[daemon]) as processes, \
+                    patch.object(RUN.subprocess, 'run') as status:
+                status.return_value.stdout = idle
+                self.assertFalse(RUN.active_java_workload())
+                self.assertIn('--status', status.call_args.args[0])
+                self.assertIn(lib / f'gradle-gradle-cli-main-{version}.jar', status.call_args.args[0])
+                self.assertTrue(status.call_args.kwargs['check'])
+                for output in ('', idle.replace('IDLE', 'BUSY'), idle.replace('IDLE', 'UNKNOWN'),
+                               idle.replace('123', '1234'), idle.replace(version, '1.0'),
+                               idle + f'123 BUSY {version}\n'):
+                    status.return_value.stdout = output
+                    self.assertTrue(RUN.active_java_workload(), output)
+                status.return_value.stdout = idle
+                daemon.cmdline.return_value = ['java', '-jar', 'server.jar', *args[1:]]
+                self.assertTrue(RUN.active_java_workload())
+                daemon.cmdline.return_value = args
+                server = Mock(info={'name': 'javaw.exe'}, pid=456)
+                server.cmdline.return_value = ['javaw', '-jar', 'server.jar']
+                processes.side_effect = [[daemon], [daemon, server]]
+                self.assertTrue(RUN.active_java_workload())
+                processes.side_effect = None
+                for failure in (PermissionError(), RUN.subprocess.TimeoutExpired('gradle', 15),
+                                RUN.subprocess.CalledProcessError(1, 'gradle')):
+                    status.side_effect = failure
+                    self.assertTrue(RUN.active_java_workload())
+
+
+class InstanceSettingsTest(unittest.TestCase):
+    def test_template_option_is_prepare_only_and_off_by_default(self):
+        with patch.object(RUN, 'exclusive_lock', return_value=contextlib.nullcontext()), \
+                patch.object(RUN, 'prepare') as prepare:
+            for extra in ([], ['--keep-structure-templates']):
+                with patch.object(RUN.sys, 'argv', ['run.py', 'prepare', 'fixture', *extra]):
+                    RUN.main()
+                self.assertEqual(prepare.call_args.args[0].keep_structure_templates, bool(extra))
+        for action in ('run', 'restart'):
+            with patch.object(RUN.sys, 'argv', ['run.py', action, 'fixture', '--keep-structure-templates']), \
+                    patch.object(RUN.sys, 'stderr'), self.assertRaises(SystemExit):
+                RUN.main()
+
+    def test_template_override_records_clone_only_and_rejects_duplicates(self):
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / 'source.properties'
+            key = 'mixin.perf.dynamic_structure_manager'
+            original = f'#  {key}=true # (default)\nother=true\n'
+            source.write_text(original, encoding='utf-8')
+            target = Path(temp) / 'clone'
+            relative = 'config/modernfix-mixins.properties'
+            clone = target / relative
+            clone.parent.mkdir(parents=True)
+            overrides = {}
+            with self.assertRaisesRegex(RuntimeError, 'absent'):
+                RUN._keep_structure_templates(target, overrides)
+            RUN.shutil.copy2(source, clone)
+            result = RUN._keep_structure_templates(target, overrides)
+            self.assertEqual(source.read_text(encoding='utf-8'), original)
+            self.assertEqual(clone.read_text(encoding='utf-8'), original + key + '=false\n')
+            self.assertEqual(overrides, {relative: RUN.launch.sha256(clone)})
+            self.assertEqual(result, {'path': relative, 'property': key, 'previous_override': None, 'value': 'false'})
+            duplicate = f'{key}=true\n{key}=false\n'
+            clone.write_text(duplicate, encoding='utf-8')
+            with self.assertRaisesRegex(RuntimeError, 'at most one'):
+                RUN._keep_structure_templates(target, {})
+            self.assertEqual(clone.read_text(encoding='utf-8'), duplicate)
+
+    def test_only_known_photo_settings_are_forwarded(self):
+        value = ('"-XX:+UseZGC -Dmarkernames.enabled=true -Dsabledistance.enabled=true '
+                 '-Dsablechunkallocation.enabled=true -Dresourcepathallocation.enabled=true '
+                 '-Dc2meallocation.enabled=true -Demfchildren.enabled=true -Dshadernames.enabled=true '
+                 '-Dsoundallocation.rayboxes=true -Dgamealloc.backpack=true"')
+        collector, props = RUN._instance_java_settings(value)
+        self.assertEqual('zgc-default', collector)
+        self.assertEqual(value[1:-1].split()[1:], ['-D' + prop for prop in props])
+        self.assertEqual(('zgc', []), RUN._instance_java_settings('-XX:+UseZGC -XX:+ZGenerational'))
+        self.assertEqual(('zgc-default', []), RUN._instance_java_settings('-XX:+UseZGC'))
+        for unknown in (None, value + ' -Xmx8G', value.replace('markernames', 'unknown')):
+            with self.assertRaises(RuntimeError):
+                RUN._instance_java_settings(unknown)
+
+    def test_exact_rpg_shenandoah_profile_only(self):
+        flags = ('markernames.enabled sabledistance.enabled sablechunkallocation.enabled '
+                 'resourcepathallocation.enabled c2meallocation.enabled emfchildren.enabled '
+                 'shadernames.enabled soundallocation.rayboxes gamealloc.backpack gamealloc.packed '
+                 'renderallocation.slabChecks renderallocation.villagerKeys renderallocation.releaseIdle '
+                 'voxycold.enabled').split()
+        value = '"' + ' '.join((*RUN.launch.RPG_SHENANDOAH, *(f'-D{k}=true' for k in flags))) + '"'
+        collector, props = RUN._instance_java_settings(value)
+        opts = RUN.launch.jvm_args(argparse.Namespace(collector=collector, heap_min_mib=3072, heap_max_mib=12000))
+        self.assertEqual(value[1:-1].split(), [*opts[2:], *('-D' + p for p in props)])
+        sound = value[:-1] + ' -Dsoundchunkindex.enabled=true"'
+        self.assertEqual((collector, [*props, 'soundchunkindex.enabled=true']), RUN._instance_java_settings(sound))
+        cursor = sound[:-1] + ' -Dsoundcursor.enabled=true"'
+        self.assertEqual([*props, 'soundchunkindex.enabled=true', 'soundcursor.enabled=true'],
+                         RUN._instance_java_settings(cursor)[1])
+        empty = cursor[:-1] + ' -Demfempty.enabled=true"'
+        self.assertEqual([*props, 'soundchunkindex.enabled=true', 'soundcursor.enabled=true', 'emfempty.enabled=true'],
+                         RUN._instance_java_settings(empty)[1])
+        for altered in (value.replace('=10000', '=100'), value.replace('packed=true', 'packed=false'),
+                        sound.replace('soundchunkindex.enabled', 'soundchunkindex.benchmark'),
+                        cursor.replace('soundcursor.enabled', 'soundcursor.debug'),
+                        empty.replace('emfempty.enabled', 'emfempty.verify'),
+                        value[:-1] + ' -Dother=true"'):
+            with self.assertRaises(RuntimeError):
+                RUN._instance_java_settings(altered)
+
 
 class StreamsCacheAndGenerationTraceTest(unittest.TestCase):
     def setUp(self):
@@ -48,6 +163,53 @@ class StreamsCacheAndGenerationTraceTest(unittest.TestCase):
     def tearDown(self):
         RUN.manifest_root = None
         self.temp.cleanup()
+
+    def test_addon_is_hash_bound_and_cannot_replace_a_mod(self):
+        RUN.manifest_root = self.path
+        files = {}
+        jar = self.path / 'addon.jar'
+        for name in ('unexpected', 'rpgterrain'):
+            with zipfile.ZipFile(jar, 'w') as archive:
+                archive.writestr('META-INF/neoforge.mods.toml', f'[[mods]]\nmodId="{name}"\n')
+            if name != 'rpgterrain':
+                with self.assertRaisesRegex(RuntimeError, 'rpgterrain'):
+                    RUN.stage_terrain_addon(jar, self.path, files)
+        row = RUN.stage_terrain_addon(jar, self.path, files)
+        self.assertEqual(files['mods/addon.jar']['sha256'], RUN.launch.sha256(jar))
+        self.assertEqual(row['sha256'], RUN.launch.sha256(self.path / 'mods/addon.jar'))
+        with self.assertRaisesRegex(RuntimeError, 'overwrite'):
+            RUN.stage_terrain_addon(jar, self.path, files)
+
+    def test_prep_needs_base_addon_and_cannot_replace_it(self):
+        RUN.manifest_root = self.path
+        jar = self.path / 'rpg-prep-0.1.0.jar'
+        with zipfile.ZipFile(jar, 'w') as archive:
+            archive.writestr('META-INF/neoforge.mods.toml', '[[mods]]\nmodId="rpgprep"\n')
+        files = {}
+        with self.assertRaisesRegex(RuntimeError, 'requires'):
+            RUN.stage_terrain_addon(jar, self.path, files)
+        files["mods/rpg-terrain-0.1.0.jar"] = {"sha256":"f"*64}
+        row = RUN.stage_terrain_addon(jar, self.path, files)
+        self.assertEqual(row["sha256"], RUN.launch.sha256(jar))
+        self.assertEqual(files["mods/rpg-terrain-0.1.0.jar"]["sha256"], "f"*64)
+        with self.assertRaisesRegex(RuntimeError, 'overwrite'):
+            RUN.stage_terrain_addon(jar, self.path, files)
+
+    def test_new_streams_world_rejects_existing_chunks_and_graphs(self):
+        data = {'streams_setup': {'kind': 'new-world-pre218',
+                                 'artifact': {'source_filename': 'streams.jar', 'sha256': RUN.STREAMS3_SHA}},
+                'files': {'mods/streams.jar': {'sha256': RUN.STREAMS3_SHA}}}
+        RUN._verify_staged_streams_cache(self.path, data)
+        for name in (*RUN.RIVER_MARKERS, 'region', 'poi', 'entities', 'streamsreflowing'):
+            path = self.path / 'saves/chunk-profile' / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+            with self.assertRaisesRegex(RuntimeError, 'Streams 3'):
+                RUN._verify_staged_streams_cache(self.path, data)
+            path.unlink()
+        data['files']['mods/streams.jar']['sha256'] = 'other'
+        with self.assertRaisesRegex(RuntimeError, 'Streams 3'):
+            RUN._verify_staged_streams_cache(self.path, data)
 
     def test_generation_trace_sites_are_bounded_coordinate_pairs(self):
         self.assertEqual(RUN._generation_trace_sites('582,254;-3,-4'), [(582, 254), (-3, -4)])
@@ -90,12 +252,56 @@ class TdJarIdentityTest(unittest.TestCase):
                 archive.writestr("META-INF/neoforge.mods.toml", toml)
         return path
 
+    def test_lane_requires_installed_base_and_matching_identity(self):
+        path = self.jar("rpg-lane-0.1.0.jar", '[[mods]]\nmodId="rpglane"\n')
+        target = self.path / "fixture"
+        files = {}
+        RUN.manifest_root = target
+        with self.assertRaises(RuntimeError):
+            RUN.stage_terrain_addon(path, target, files)
+        files["mods/rpg-terrain-0.1.0.jar"] = {}
+        wrong = self.jar("other.jar", '[[mods]]\nmodId="rpglane"\n')
+        with self.assertRaises(RuntimeError):
+            RUN.stage_terrain_addon(wrong, target, files)
+        result = RUN.stage_terrain_addon(path, target, files)
+        self.assertEqual(result["sha256"], RUN.launch.sha256(path))
+        with self.assertRaises(RuntimeError):
+            RUN.stage_terrain_addon(path, target, files)
+
     def test_accepts_declared_td_mod_and_returns_hash(self):
         path = self.jar("candidate.jar", '[[mods]]\nmodId="terrain_diffusion_mc"\n')
         value = RUN.td_identity(path)
         self.assertEqual(value["path"], str(path.resolve()))
         self.assertEqual(value["bytes"], path.stat().st_size)
         self.assertEqual(value["sha256"], RUN.launch.sha256(path))
+
+    def test_only_pinned_pre218_lane_can_collide(self):
+        saved=RUN.reuse.saved
+        source=self.path/"installed"
+        source.mkdir()
+        for name in (saved.STREAMS,saved.LANE,"rpg-terrain-0.1.0.jar"):
+            (source/name).write_bytes(name.encode())
+        mods=list(source.glob("*.jar"))
+        original=source/saved.LANE
+        pin=dict(sha256=RUN.launch.sha256(original),bytes=original.stat().st_size)
+        addon=self.jar(saved.LANE,'[[mods]]\nmodId="rpglane"\n')
+        args=argparse.Namespace(terrain_addon=addon, fresh_streams_3=True, without_streams=False,
+                                copy_streams_cache=False,td_jar=None)
+        with patch.object(saved,"STREAMS_SHA",RUN.launch.sha256(source/saved.STREAMS)):
+            with self.assertRaises(RuntimeError):
+                RUN.lane_candidate(args,mods)
+            with patch.object(saved,"LANE_SOURCE",pin):
+                replacement=RUN.lane_candidate(args,mods)
+                files={"mods/rpg-terrain-0.1.0.jar":{}}
+                self.assertEqual(RUN.stage_terrain_addon(addon,self.path/"copy",files,replacement),replacement)
+                self.assertEqual(original.read_bytes(),saved.LANE.encode())
+                for field,value in (("fresh_streams_3",False),("copy_streams_cache",True),
+                                    ("terrain_addon",original),("terrain_addon",source/saved.STREAMS)):
+                    with patch.object(args,field,value),self.assertRaises(RuntimeError):
+                        RUN.lane_candidate(args,mods)
+                self.jar(saved.LANE,'[[mods]]\nmodId="rpgterrain"\n')
+                with self.assertRaisesRegex(RuntimeError,"rpglane"):
+                    RUN.lane_candidate(args,mods)
 
     def test_rejects_missing_path_and_non_zip(self):
         with self.assertRaises(RuntimeError): RUN.td_identity(self.path / "missing.jar")

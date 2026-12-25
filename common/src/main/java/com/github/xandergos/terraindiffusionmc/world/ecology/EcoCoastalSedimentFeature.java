@@ -1,11 +1,13 @@
 package com.github.xandergos.terraindiffusionmc.world.ecology;
 
 import com.github.xandergos.terraindiffusionmc.TerrainDiffusionLifecycle;
+import com.github.xandergos.terraindiffusionmc.pipeline.ShoreClassifier;
 import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSources;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.WorldGenLevel;
+import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
@@ -17,11 +19,13 @@ import net.minecraft.world.level.levelgen.feature.configurations.NoneFeatureConf
 import java.util.List;
 
 /**
- * Late, once-per-chunk normalization of the shallow mangrove marine apron.
+ * Late, once-per-chunk treatment of the shore and shallow marine apron.
  * The source is a fixed kernel over immutable ecology data, so quart biome
  * ownership and pre-existing sand/dirt cannot make one-block material checks.
  */
 public final class EcoCoastalSedimentFeature extends Feature<NoneFeatureConfiguration> {
+    private static final ResourceLocation GRAVEL_BEACH =
+            ResourceLocation.fromNamespaceAndPath("terralith", "gravel_beach");
     private static final ResourceLocation IMMERSIVE_WEATHERING_SILT =
             ResourceLocation.fromNamespaceAndPath("immersive_weathering", "silt");
 
@@ -48,11 +52,16 @@ public final class EcoCoastalSedimentFeature extends Feature<NoneFeatureConfigur
         BlockState silt = BuiltInRegistries.BLOCK.getOptional(IMMERSIVE_WEATHERING_SILT)
                 .orElse(Blocks.CLAY).defaultBlockState();
         int seaLevel = generator.getSeaLevel();
-        boolean changed = false;
+        boolean changed = StreamsWetlandCleanup.clean(level, generator, startX, startZ, protectedPieces);
         for (int localZ = 0; localZ < 16; localZ++) for (int localX = 0; localX < 16; localX++) {
             int x = startX + localX, z = startZ + localZ;
             Bed bed = shallowBed(level, x, z, seaLevel, silt);
+            if (bed == null) bed = bareShore(level, x, z, seaLevel);
             if (bed == null || EcoSurfaceFeature.intersectsSedimentProtection(protectedPieces, bed.pos())) continue;
+            if (bed.depth() == 0 || bed.state().is(Blocks.GRAVEL)) {
+                changed |= dressMineral(level, samples, bed, protectedPieces);
+                continue;
+            }
             CoastalContext.Sample support = samples.sedimentSample(x, z, level.getSeed());
             // Mangrove habitat can extend inland. Its presence alone does not
             // turn an enclosed forest pool into a marine sand apron.
@@ -69,7 +78,10 @@ public final class EcoCoastalSedimentFeature extends Feature<NoneFeatureConfigur
             }
             long seed = level.getSeed();
             FeatureEcologyMath.CoastalSediment material = sedimentAt(support, bed.depth(), seed, x, z);
-            if (material == FeatureEcologyMath.CoastalSediment.NONE) continue;
+            if (material == FeatureEcologyMath.CoastalSediment.NONE) {
+                if (bed.state().is(Blocks.SAND)) changed |= dressMineral(level, samples, bed, protectedPieces);
+                continue;
+            }
             int sx = x + FeatureEcologyMath.contactOffset(seed ^ 0x53414e4458L, x, z);
             int sz = z + FeatureEcologyMath.contactOffset(seed ^ 0x53414e445aL, x, z);
             if (sx != x || sz != z) {
@@ -94,6 +106,59 @@ public final class EcoCoastalSedimentFeature extends Feature<NoneFeatureConfigur
             if (!bed.state().equals(target)) changed |= level.setBlock(bed.pos(), target, 2);
         }
         return changed;
+    }
+
+    private static Bed bareShore(WorldGenLevel level, int x, int z, int seaLevel) {
+        int y = level.getHeight(Heightmap.Types.WORLD_SURFACE_WG, x, z) - 1;
+        if (y < seaLevel - 1 || y > seaLevel + 6) return null;
+        BlockPos pos = new BlockPos(x, y, z);
+        BlockState cap = level.getBlockState(pos);
+        if (!cap.is(Blocks.SAND) && !cap.is(Blocks.GRAVEL)) return null;
+        return level.getBlockState(pos.above()).isAir() ? new Bed(pos, cap, 0) : null;
+    }
+
+    private static boolean dressMineral(WorldGenLevel level, CoastalContext samples, Bed bed,
+                                        List<EcoSurfaceFeature.StructureProtection> pieces) {
+        BlockPos pos = bed.pos();
+        if (EcoSurfaceFeature.intersectsStructureEnvelope(pieces, pos)) return false;
+        var biome = level.getBiome(pos);
+        boolean water = biome.is(Biomes.OCEAN) || biome.is(Biomes.COLD_OCEAN);
+        boolean shore = biome.is(Biomes.STONY_SHORE) || biome.is(Biomes.BEACH)
+                || biome.unwrapKey().map(key -> GRAVEL_BEACH.equals(key.location())).orElse(false);
+        if (!shore && !water) return false;
+        // Never claim a river, a flowing shelf, an occupied water column or a
+        // covered floor. The existing mangrove policy retains first refusal.
+        if (bed.depth() > 0) {
+            if (!level.getBlockState(pos.above(bed.depth() + 1)).isAir()) return false;
+            for (int step = 1; step <= bed.depth(); step++)
+                if (!level.getFluidState(pos.above(step)).isSource()) return false;
+        }
+        int x = pos.getX(), z = pos.getZ();
+        NaturalEcology.SurfaceSample original = samples.surface(x, z);
+        if (original == null || original.climate().biomeId() != 0) return false;
+        short id = original.terrainBiomeId();
+        CoastalSubstrate.Zone zone;
+        if (id == ShoreClassifier.STONY_SHORE) zone = CoastalSubstrate.Zone.ROCK;
+        else if (ShoreClassifier.isGravel(id)) zone = CoastalSubstrate.Zone.SHINGLE;
+        else if (id == ShoreClassifier.BEACH) zone = CoastalSubstrate.Zone.BEACH;
+        else if (water && bed.depth() > 0 && id == 0 && original.elevation() < 0)
+            zone = biome.is(Biomes.COLD_OCEAN) ? CoastalSubstrate.Zone.COLD : CoastalSubstrate.Zone.TEMPERATE;
+        else return false;
+
+        long seed = level.getSeed();
+        var support = samples.sedimentSample(x, z, seed);
+        if (support.peak() > .03F || !support.nextToMarineBed()) return false;
+        var material = CoastalSubstrate.select(zone, support.rockFraction(), support.gravelFraction(),
+                bed.depth(), seed, x, z);
+        BlockState target = switch (material) {
+            case KEEP -> bed.state();
+            case GRAVEL -> Blocks.GRAVEL.defaultBlockState();
+            case STONE -> Blocks.STONE.defaultBlockState();
+            case ANDESITE -> Blocks.ANDESITE.defaultBlockState();
+        };
+        if (target.equals(bed.state()) || net.minecraft.world.level.block.FallingBlock.isFree(
+                level.getBlockState(pos.below()))) return false;
+        return level.setBlock(pos, target, 2);
     }
 
     private static FeatureEcologyMath.CoastalSediment sedimentAt(CoastalContext.Sample support, int depth,
@@ -121,7 +186,7 @@ public final class EcoCoastalSedimentFeature extends Feature<NoneFeatureConfigur
         for (int y = seaLevel - 2; y >= seaLevel - 5; y--) {
             BlockPos bed = new BlockPos(x, y, z);
             BlockState state = level.getBlockState(bed);
-            if (!naturalSoftBed(state, silt)) continue;
+            if (!naturalSoftBed(state, silt) && !state.is(Blocks.GRAVEL)) continue;
             boolean water = true;
             for (int waterY = y + 1; waterY < seaLevel; waterY++) {
                 // Waterlogged roots/logs are deliberately not water here: they cover the bed.

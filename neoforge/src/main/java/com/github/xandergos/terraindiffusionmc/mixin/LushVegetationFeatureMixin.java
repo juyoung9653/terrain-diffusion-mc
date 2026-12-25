@@ -34,13 +34,15 @@ public abstract class LushVegetationFeatureMixin {
     @Inject(method = "placeShort", at = @At("HEAD"), cancellable = true, require = 1)
     private void terrainDiffusion$filterShortPlant(WorldGenLevel level, BlockPos pos, BlockState plant,
                                                     CallbackInfoReturnable<Boolean> callback) {
-        if (!LushVegetationPlacementScope.allowsPlant(level, pos)) callback.setReturnValue(false);
+        if (!LushVegetationPlacementScope.allowsPlant(level, pos, plant)) callback.setReturnValue(false);
     }
 
     @Inject(method = "placeTall", at = @At("HEAD"), cancellable = true, require = 1)
     private void terrainDiffusion$filterTallPlant(WorldGenLevel level, BlockPos pos, Block plant,
                                                    CallbackInfoReturnable<Boolean> callback) {
         // One decision guards the lower and upper writes performed by Lush.
-        if (!LushVegetationPlacementScope.allowsPlant(level, pos)) callback.setReturnValue(false);
+        if (!LushVegetationPlacementScope.allowsPlant(level, pos, plant.defaultBlockState())) {
+            callback.setReturnValue(false);
+        }
     }
 }

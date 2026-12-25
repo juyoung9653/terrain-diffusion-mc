@@ -160,6 +160,8 @@ can be visible.
 Existing worlds with natural rivers also require a Streams adapter that supports
 their saved river profile. For example, an enabled V8 save opens with its older
 adapter. The Streams 2.17.3 adapter in the current pack expects V14.
+Use a **new world** for [Streams 3.0.0-pre218](compat/streams/README.md).
+Keep the original mod combination for worlds with TD's 2.x river markers.
 
 Test worlds can enable individual terrain experiments with JVM properties. Each
 property below defaults to false.
@@ -390,6 +392,11 @@ gentle grades before Streams caches the graph. Existing worlds retain their
 previous profile; installing the JAR does not rewrite saved rivers. See the
 [Streams integration setup and validation](tools/streams_probe/README.md).
 The Streams mod is installed separately.
+
+Streams **3.0.0-pre218** on NeoForge 1.21.1 reads TD terrain itself. Its
+optional [river settings pack](compat/streams/README.md) favors longer main
+channels and thinner tributaries. TD supplies biome groups for hydraulic
+banks. The 2.x routing and carving hooks stay off.
 
 Streams **2.17.1 and 2.17.3** use their original engine with TD natural river profile **V14**
 in fresh TD worlds. TD supplies exact host terrain, binds asynchronous samplers,
@@ -679,12 +686,14 @@ world for comparison rather than mixing old and new generation.
 New compatibility-preset worlds enable `natural_biomes: true`. Their land uses
 23 ecological biomes controlled by a continuous TD climate field, with a filter
 radius of 512 model pixels (1024 game blocks at scale two, rounded up to coarse
-cells). Ecological biomes share a foliage tint and the ordered ecological vegetation list.
-Dry woodland, steppe and dry grassland shift the base grass tint toward vanilla savanna
-by 25%, 50% and about 67%, respectively. Minecraft's biome blend setting smooths their edges.
-Tree density, compatible species
-weights and broad soil patches depend on continuous climate controls, not biome
-labels. Saved biome IDs, F3 biome names, feature ownership and biome locate results
+cells). Ecological biomes share the ordered ecological vegetation list. Each
+has its own grass and tintable leaf colors in `tools/ecology/generate_biomes.py`.
+Minecraft's biome blend setting smooths their edges. Climate, elevation, slope
+and local patches control stand density, tree forms and understory. Glacial
+highlands can develop shallow snow and ice layers with narrow fissures, leaving
+steep rock exposed. Along rocky shores and gravel beaches, local sediment can
+extend into the first four blocks of water depth.
+Saved biome IDs, F3 biome names, feature ownership and biome locate results
 remain exact. The final TD soil pass feathers surface materials by up to two blocks
 across boundaries between natural TD land ecology biomes; it never borrows aquatic,
 cave or non-TD climate, and keeps the target column's elevation and slope. Terrain
@@ -693,7 +702,7 @@ heights and native Streams generation stay in their existing generation paths.
 The four appended wetland identities are `reed_marsh`, `freshwater_swamp`,
 `mangrove_swamp`, and `riparian_forest`; the original 19 numeric IDs stay stable.
 Their soil, canopy and plant blends use continuous habitat weights on both sides
-of biome boundaries, with the same grass, foliage and water tints. Immutable
+of biome boundaries. They retain a shared water tint. Immutable
 terrain samples estimate sheltered sea contact and valley-floor convergence;
 cold, arid and steep sites are excluded. This is a drainage-suitability proxy,
 not simulated groundwater, tidal salinity or an exact map of later Streams
@@ -1208,13 +1217,23 @@ apron and material transition grow with river width and use coherent variation;
 source, junction, structure and non-soil guards remain. Saved bank blocks are not
 rewritten. Earlier river profiles retain their previous bank geometry.
 
-With Greeneries on NeoForge, the 19 ecology biomes use their original source
-biomes' non-tree vegetation, including flowers, and Greeneries' native providers.
-The former TD grass/fern substitution pool and simultaneous climate groundcover
-pass are removed. Base vegetation runs in BEFORE_EVERYTHING, before the mod's
-additional ADD-phase patches; standard climate tags let Greeneries select its
-own common/rare species. Trees remain TD-controlled. Without Greeneries, TD's
-climate groundcover remains active.
+With Greeneries on NeoForge, `NATIVE_GROUNDCOVER` in
+`tools/ecology/generate_biomes.py` selects the vanilla patches for each of the
+23 ecology biomes. The glacial list is empty. Tundra gets sparse short grass,
+desert gets dead bushes and cactus, and pumpkins are limited to temperate
+grassland and woodland. Freshwater swamps gain blue orchids and riparian forests
+gain tall ferns. TD's wetland pass still checks actual water for reeds and lily
+pads. Base vegetation runs in BEFORE_EVERYTHING before Greeneries' ADD-phase
+patches. Without Greeneries, TD's climate groundcover remains active.
+
+TD's groundcover and wetland colonies check the biome at the target block.
+NeoForge also checks native patch spillover in WorldGenRegion, including Lush
+2.2 direct writes. In tundra the short native grass mask admits at most 8%
+of the coordinate range before existing climate and soil limits. The
+`ecology_habitats` biome modifiers remove out-of-habitat grape, tomato and
+flax patches only from TD ecology biomes. Optional placed-feature tags let
+these mods be absent. These rules concern fresh chunk decoration. They leave
+saved plants, player planting, bonemeal and subsequent growth alone.
 
 On NeoForge, installing Naturalist also enables TD's built-in wildlife habitat
 pack (checked against Naturalist 2.0.7). Ducks and catfish can use TD freshwater
@@ -1671,8 +1690,8 @@ and surface reconciliation, so repeated Lush attempts cannot bypass a rejection.
 The shared soil tags include the supported Immersive
 Weathering and Terrain Slabs variants, and one decision covers both halves of a
 tall plant. Other Lush versions fail closed. Installations without Greeneries
-retain the previous TD suppression, while Lush's rocks, mushrooms, non-TD
-biomes, providers and placement counts remain unchanged. This scoped adapter
+retain the previous TD suppression. Lush 2.2 mushroom scatter also checks the
+target habitat. Rocks, non-TD biomes, providers and placement counts remain unchanged. This scoped adapter
 does not assert vegetation-density parity between different biome types.
 
 Hybrid Aquatic `1.7.4` with Lithostitched `1.8.1` wraps the biome source.
@@ -2362,6 +2381,18 @@ all six scales; the nine-profile model atlas covered three seeds at scales
 
 ## Repeatable local validation
 
+### 같은 조건의 측정을 다시 요청할 때
+
+[공통 테스트 실행기](../실험자료/test-runner/README.md)에서 오프라인 검사를 먼저 진행합니다.
+이 폴더에서 `python -X utf8 -B ../실험자료/test-runner/run.py chunks server --offline-only`로
+청크·서버·구조물 실행기의 동작을 함께 확인합니다. 강 3.0.0 설치본과 이전 측정까지 확인하려면
+`terrain --offline-only`를 사용합니다.
+
+청크·벤치마크·강과 구조물 서버 실행기에서 `--plan`은 읽기 전용 조회이고
+`--offline-only`는 게임을 차단합니다. `--force`는 이전 결과를 무시합니다.
+구조물의 `run_fast_tests.py`는 변경된 검사만 실행하고 이전 결과를 다시 검사할 때도
+원래 보고서와 로그의 내용을 대조합니다. 재접속과 지형 기록·재생은 전용 절차를 유지합니다.
+
 ### Biome fix iteration
 
 1. **Reproduce the report.** Record seed, scale, settings, X/Z, failing block
@@ -2622,16 +2653,48 @@ receipt checks become failed suite results rather than leaving an active status.
 끝나면 모델·모드·실행 라이브러리의 중복 사본을 자동으로 정리합니다. 내용이 같은
 파일은 공용 폴더에 한 벌만 보관합니다. 검사 중에는 각 월드가 독립된 사본을 씁니다.
 청크 검사를 재시작하면 필요한 파일을 원래 내용과 수정 시각으로 복구하고 종료 후
-다시 정리합니다. 저장한 청크, 스크린샷, 검사 기록, 셰이더, 분석용 모드는
+다시 정리합니다. 저장한 청크, 스크린샷, 검사 기록, 셰이더 설정, 분석용 모드는
 실험 폴더에서 계속 볼 수 있습니다.
+
+`build/<이름>-release/` 바로 아래에 같은 프로젝트를 복사해 배포 검사를 해도
+복구 파일은 원본 프로젝트의 `build/probe-inputs/`에만 새로 저장합니다.
+`archive`와 `restore`는 배포본에서 그대로 실행하세요. 공용 폴더에 파일이 없을
+때만 배포본에 남은 사본을 SHA-256으로 확인해 복구합니다. 배포본을 옮길 때는
+원본의 공용 폴더와 각 검사의 복구 기록도 함께 보관하세요.
+
+`build/chunk-profile/` 직속 청크 검사에서는 `config/super_resolution/libraries/`와
+`.sable/natives/` 직속의 DLL, `resourcepacks/`와 `shaderpacks/` 직속의 ZIP도
+공용 저장소에 보관합니다. 검사 중 생성되어 입력 매니페스트에 없는 파일도 포함합니다.
+하위 폴더나 다른 검사 유형에는 이 규칙을 적용하지 않습니다. 같은 도구로 이미
+보관한 청크 검사도 `archive`를 다시 실행하면 기존 복구 기록을 유지하면서 이 파일을
+추가로 정리합니다. 보관 표시가 있거나 과거 복구의 원본으로 참조된 검사는 보호합니다.
+`restore`는 SHA-256으로 내용을 확인하며, 같은 경로에 다른 파일이 있으면 덮어쓰지
+않고 복구 기록을 남깁니다.
 
 디코더 입력 캡처와 CPU·CUDA 파이프라인 성능 검사도 기본 출력 폴더
 (`build/inference-bench/`)에서 완료되면 모델 사본을 정리합니다. 다음 성능
 검사는 보관된 캡처에서 필요한 모델과 초기 캐시만 새 검사 폴더로 복사합니다.
 디코더 단독 검사가 직접 읽는 모델은 캡처 폴더에 남습니다.
 
-실패 판정이 난 검사도 게임 종료가 확인되면 정리합니다. 실행 중인 게임, 준비만
-끝난 실행 폴더, 별도로 지정한 외부 성능 측정 폴더는 보존합니다.
+강·마을 검사에서 실패한 작업은 종료 기록과 준비 파일을 확인한 뒤 공용 폴더와
+내용이 같은 모델과 계산 파일만 자동 정리합니다. 성공 판정과 최근 성공 2개는
+그대로 유지합니다. 실행 중이거나 보관 표시가 있는 검사, 별도로 지정한 외부 성능
+측정 폴더는 건드리지 않습니다.
+
+아직 실행하지 않은 강·마을 검사나 디코더 입력 캡처는 준비 직후에 바로 쓸 수 있게
+둡니다. 당분간 쓰지 않을 때는 해당 폴더에만 `archive-idle`을 실행하세요.
+이미 끝난 실패 검사와 연구용 `build/research-*/pipeline-snapshot`도 지원합니다.
+연구 폴더의 측정 결과에 입력 기록과 표본 파일의 검증값이 있으면 두 파일이
+일치할 때만 정리합니다. 직접 만든 분석 스크립트를 실행하기 전에는 스크립트가
+참조하는 준비 폴더도 함께 복구하세요.
+다시 실행하기 전에는 그 폴더의 `archived-model-inputs.json`에 적힌 명령으로
+복구하세요. 예를 들어 다음 두 명령으로 정리하고 복구합니다.
+
+```text
+python -B tools/runtime_inputs.py archive-idle build/streams-probe/trial
+python -B tools/runtime_inputs.py restore build/streams-probe/trial
+```
+
 프로젝트 안에 만든 FPS 비교용 원본은 월드와 설정을 그대로 보관하고 모델과
 모드의 중복 사본을 정리합니다. 다음 FPS 검사 때 필요한 파일을 공용 폴더에서
 새 검사 폴더로 자동 복사합니다. 원본에도 모든 파일을 두려면 원본을 만들 때
@@ -2669,7 +2732,8 @@ copied back byte-for-byte on restore. Worlds, configuration, logs, screenshots
 and diagnostic receipts stay in their original locations.
 
 Only runs completed through the updated suite runners enter this policy; old
-unmanaged fixtures are not swept. Failed suites do not trigger retention. Changed
+unmanaged fixtures are not swept. Failed suites do not advance the successful-run
+window. The separate duplicate check above never registers failed jobs. Changed
 inputs or evidence, explicit pins and protection lists in earlier cleanup plans
 prevent archival. A storage or finalization error fails the suite and appears in
 `suite-status.json`; a successful diagnostic alone does not mean retention passed.
@@ -3083,12 +3147,13 @@ the profiler's restart path and bundle `--restart`; retain the original evidence
 Final acceptance still requires inspecting the actual images, physical evidence
 and all independent findings, not just the aggregate `pass` label.
 
-For Streams 2.17.3 fixtures, the build also requires the settled physical river
-regression receipt and diagnostic-input hashes for the exact prepared Streams
-JAR. The installer compares that coverage with the destination JAR before any
-copy; unknown future Streams versions need an explicit audited policy. See the
-[automatic checks and river fixture](tools/streams_probe/README.md) for the
-required run. This targeted requirement does not select other modpack tests.
+For Streams 2.17.3, run the [settled river check](tools/streams_probe/README.md)
+when noise, elevation, drainage, water, riverbeds, banks or other inputs that
+can affect rivers change. Builds and installs reuse a verified result for the
+same river inputs and Streams JAR across changes such as above-water plant
+placement, biome colors and translations. A missing or invalid baseline also
+requires a fresh check. The current build still needs its own successful
+`--validation` evidence and applicable photo review.
 
 Use `tools/memory_probe/disk_libraries.py RECEIPT LIBRARY MOD --install-mods DIR`
 for local disk-library updates. Under the shared lock it checks the validation

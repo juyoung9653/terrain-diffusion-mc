@@ -328,10 +328,19 @@ public final class StreamsReflowingProbe {
             HybridAquaticAudit.MarinePlan marinePlan = hybridMarineFixture
                     ? HybridAquaticAudit.selectMarineFixture(level) : null;
             if (Boolean.getBoolean("td.streamsProbe.cpuProfile")) cpuProfile = TerrainCpuProfile.start();
-            List<RouteCandidate> candidates = new ArrayList<>(hybridMarineFixture ? List.of() : (config.fixedCandidates.isEmpty()
+            ChunkPos origin = new ChunkPos(config.centerX, config.centerZ);
+            NativeStreamsAudit nativeAudit = Boolean.getBoolean("td.streamsProbe.nativeStreamsAudit")
+                    ? server.submit(() -> new NativeStreamsAudit(level, origin)).get(config.timeoutSeconds, TimeUnit.SECONDS)
+                    : null;
+            List<RouteCandidate> candidates = new ArrayList<>(hybridMarineFixture || nativeAudit != null ? List.of() : (config.fixedCandidates.isEmpty()
                     ? (riverPreview ? discoverRiverPreviewCandidates(level, config, receipts)
                     : (Boolean.getBoolean("td.streamsProbe.streamsTopologyAudit") ? discoverTopologyCandidates(level, config, receipts) : discoverRoutes(level, config, receipts)))
                     : config.fixedCandidates));
+            if (nativeAudit != null) {
+                emit(receipts, nativeAudit.discover(origin, config.maxChunks, config.timeoutSeconds));
+                for (ChunkPos pos : nativeAudit.selected)
+                    candidates.add(new RouteCandidate(pos.x, pos.z, -1, Integer.MIN_VALUE, "native_streams"));
+            }
             if (marinePlan != null) {
                 for (HybridAquaticAudit.FixtureTarget target : marinePlan.targets())
                     if (candidates.stream().noneMatch(candidate -> candidate.chunkX == target.chunkX()
@@ -695,6 +704,9 @@ public final class StreamsReflowingProbe {
                 emit(receipts, json("native_water_settled", "status", "passed", "startTick", startTick,
                         "endTick", settled.tick, "tickableChunks", settled.tickableCount,
                         "selectedChunks", selected.size()));
+                if (nativeAudit != null)
+                    emit(receipts, server.submit(() -> nativeAudit.inspect(level, selected, settled.tick - startTick))
+                            .get(config.timeoutSeconds, TimeUnit.SECONDS));
                 if (Boolean.getBoolean("td.streamsProbe.riverBedMaterialAudit")) {
                     emit(receipts, server.submit(() -> SubmergedRiverBedAudit.run(level, selected,
                             settled.tick - startTick)).get(config.timeoutSeconds, TimeUnit.SECONDS));

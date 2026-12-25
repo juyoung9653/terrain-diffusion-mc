@@ -47,7 +47,9 @@ public final class EcoGroundcoverFeature extends Feature<NoneFeatureConfiguratio
                 // ground remain obstructions; never dig down through or clear them.
                 BlockPos pos = new BlockPos(x,
                         level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z), z);
-                if (!freeDryAir(level, pos) || !isEcologyBiome(level, pos)) continue;
+                if (!freeDryAir(level, pos)) continue;
+                String biome = ecologyPath(level, pos);
+                if (biome == null) continue;
                 EcologyClassifier.Sample sample = NaturalEcology.sample(context.chunkGenerator(), x, z);
                 if (sample == null) continue;
                 RandomSource random = RandomSource.create(
@@ -58,22 +60,22 @@ public final class EcoGroundcoverFeature extends Feature<NoneFeatureConfiguratio
                 FeatureEcologyMath.GroundcoverKind kind = FeatureEcologyMath.groundcoverWeights(
                         sample.temperature(), sample.moisture(), sample.treeCover(), sample.slope())
                         .choose(random.nextFloat());
-                changed |= placeGroundcover(level, pos, kind, random);
+                if (PlantHabitat.allows(biome, kind))
+                    changed |= placeGroundcover(level, pos, kind, random);
             }
         }
         return changed;
     }
 
-    private static boolean isEcologyBiome(WorldGenLevel level, BlockPos pos) {
+    static String ecologyPath(WorldGenLevel level, BlockPos pos) {
         return level.getBiome(pos).unwrapKey().map(key -> key.location())
                 .filter(id -> id.getNamespace().equals(TerrainDiffusionLifecycle.MOD_ID)
                         && id.getPath().startsWith("ecology/"))
-                .isPresent();
+                .map(id -> id.getPath()).orElse(null);
     }
 
-    private static boolean placeGroundcover(WorldGenLevel level, BlockPos pos,
-                                            FeatureEcologyMath.GroundcoverKind kind,
-                                            RandomSource random) {
+    static boolean placeGroundcover(WorldGenLevel level, BlockPos pos,
+                                    FeatureEcologyMath.GroundcoverKind kind, RandomSource random) {
         if (kind == FeatureEcologyMath.GroundcoverKind.NONE) return false;
         BlockPos below = pos.below();
         BlockState soil = level.getBlockState(below);
@@ -97,7 +99,11 @@ public final class EcoGroundcoverFeature extends Feature<NoneFeatureConfiguratio
             case TALL_FERN -> Blocks.LARGE_FERN.defaultBlockState();
             case BERRY_BUSH -> Blocks.SWEET_BERRY_BUSH.defaultBlockState().setValue(SweetBerryBushBlock.AGE, 2);
             case AZALEA -> Blocks.AZALEA.defaultBlockState();
-            case FLOWER -> FLOWERS[random.nextInt(FLOWERS.length)].defaultBlockState();
+            case FLOWER -> {
+                float drift = FeatureEcologyMath.broadPatch(level.getSeed() ^ 0x424C4F4F4DL,
+                        pos.getX(), pos.getZ(), 14);
+                yield FLOWERS[Math.min(FLOWERS.length - 1, (int) (drift * FLOWERS.length))].defaultBlockState();
+            }
             case DEAD_BUSH -> Blocks.DEAD_BUSH.defaultBlockState();
             case CACTUS -> Blocks.CACTUS.defaultBlockState();
             case BAMBOO -> Blocks.BAMBOO.defaultBlockState();

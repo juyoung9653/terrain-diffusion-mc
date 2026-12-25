@@ -7,6 +7,8 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 from probe_suite import Job, environment, gradle_command, prepared_run, run_suite, streams_receipt
+from streams_probe.release_checks import diagnostic_inputs
+import probe_reuse
 
 
 def receipt(path, kelp=False):
@@ -27,6 +29,7 @@ def receipt(path, kelp=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    probe_reuse.add_controls(parser)
     parser.add_argument("name")
     parser.add_argument("--kelp", action="store_true")
     parser.add_argument("--keep-inputs", action="store_true", help="pin this run against automatic model archival")
@@ -36,8 +39,10 @@ def main():
         f"-PtdProbeDir={run}", "-PtdProbe.maxChunks=3", "-PtdProbe.timeoutSeconds=900",
         "-PtdProbe.hybridAquaticAudit=true", "-PtdProbe.hybridMarineAudit=true",
         "-PtdProbe.lushDensityAudit=true", *( ["-PtdProbe.hybridAquaticKelpAudit=true"] if args.kelp else [])], False)
-    return run_suite(ROOT, "streams-probe", [Job(run, command, run / "world/td-streams-probe.jsonl", lambda path: receipt(path, args.kelp))],
-                     environment("C:/Program Files/Java/jdk-21", str(ROOT / ".gradle")), keep_inputs=args.keep_inputs)
+    return run_suite(ROOT, "streams-probe", [Job(run, command, run / "world/td-streams-probe.jsonl",
+                     lambda path: receipt(path, args.kelp), diagnostic_inputs=diagnostic_inputs(ROOT))],
+                     environment("C:/Program Files/Java/jdk-21", str(ROOT / ".gradle")), keep_inputs=args.keep_inputs,
+                     **probe_reuse.controls(args, __file__))
 
 
 if __name__ == "__main__":

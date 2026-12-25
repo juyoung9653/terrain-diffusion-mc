@@ -1,0 +1,6 @@
+{
+  "replace": false,
+  "values": [
+    { "id": "farmersdelight:patch_wild_tomatoes", "required": false }
+  ]
+}

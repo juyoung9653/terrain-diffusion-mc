@@ -114,7 +114,7 @@ class LushCompatibilityTest(unittest.TestCase):
 
         self.assertIn('AUDITED_LUSH_VERSION = "2.2"', compatibility)
         self.assertIn('"greeneries".equals(mod.getModId())', compatibility)
-        self.assertEqual(["LushVegetationFeatureMixin"], config["mixins"])
+        self.assertEqual(["LushVegetationFeatureMixin", "LushMushroomScatterFeatureMixin"], config["mixins"])
         self.assertIn("LushVegetationMixinPlugin", config["plugin"])
         self.assertTrue(config["required"])
         self.assertIn("source.naturalBiomes()", scope)
@@ -126,7 +126,12 @@ class LushCompatibilityTest(unittest.TestCase):
                         guard.index("GreeneriesSoilPolicy.acceptance"))
         self.assertIn('method = "placeShort"', mixin)
         self.assertIn('method = "placeTall"', mixin)
-        self.assertEqual(2, mixin.count("LushVegetationPlacementScope.allowsPlant(level, pos)"))
+        self.assertIn("LushVegetationPlacementScope.allowsPlant(level, pos, plant)", mixin)
+        self.assertIn("LushVegetationPlacementScope.allowsPlant(level, pos, plant.defaultBlockState())", mixin)
+        self.assertLess(guard.index("GreeneriesPlacementGuard.allowsHabitat(level, pos, plant)"),
+                        guard.index("random == null"))
+        mushroom = (java / "mixin/LushMushroomScatterFeatureMixin.java").read_text(encoding="utf-8")
+        self.assertIn("GreeneriesPlacementGuard.allowsHabitat(level, pos, state)", mushroom)
 
 
 if __name__ == "__main__":

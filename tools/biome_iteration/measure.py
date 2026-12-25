@@ -68,13 +68,14 @@ def _palette(fields: dict, prefix: tuple) -> dict[int, tuple[str, bool]]:
 
 class SavedWorld:
     """Read-only cached Anvil access. Missing/non-FULL chunks are explicit."""
-    def __init__(self, world: Path):
+    def __init__(self, world: Path, *, read_fluid_levels: bool = False):
         self.world = world.resolve()
         if not (self.world / "level.dat").is_file():
             raise ValueError(f"expected saved world with level.dat: {self.world}")
         self.hashes: dict[str, str] = {}
         self.missing_chunks: set[tuple[int, int]] = set()
         self.non_full_chunks: dict[tuple[int, int], str] = {}
+        self.fluid_levels = {} if read_fluid_levels else None
 
     @functools.lru_cache(maxsize=64)
     def _region(self, rx: int, rz: int) -> bytes:
@@ -116,7 +117,21 @@ class SavedWorld:
             prefix, palette = key[:2], _palette(fields, key[:2])
             if palette:
                 sections[int(value[3])] = (palette, _packed(raw, fields.get(prefix + ("block_states", "data")), len(palette), 4096))
+                if self.fluid_levels is not None:
+                    for prop, item in fields.items():
+                        if (len(prop) == 7 and prop[:4] == prefix + ("block_states", "palette")
+                                and prop[-2:] == ("Properties", "level")):
+                            self.fluid_levels[cx, int(value[3]), cz, int(prop[4])] = item[3]
         return sections
+
+    def fluid_level(self, x: int, y: int, z: int) -> str | None:
+        """Read the literal saved level property, without treating missing data as a source."""
+        if self.fluid_levels is None:
+            raise ValueError("read_fluid_levels was not requested")
+        section = self._chunk(x >> 4, z >> 4).get(y >> 4)
+        if section is None: return None
+        index = (y & 15) * 256 + (z & 15) * 16 + (x & 15)
+        return self.fluid_levels.get((x >> 4, y >> 4, z >> 4, section[1][index]))
 
     def state(self, x: int, y: int, z: int) -> tuple[str, bool] | None:
         section = self._chunk(x >> 4, z >> 4).get(y >> 4)

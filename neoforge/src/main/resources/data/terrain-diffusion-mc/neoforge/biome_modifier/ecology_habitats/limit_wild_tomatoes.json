@@ -1,0 +1,19 @@
+{
+  "type": "neoforge:remove_features",
+  "biomes": {
+    "type": "neoforge:and",
+    "values": [
+      "#terrain-diffusion-mc:ecology",
+      {
+        "type": "neoforge:not",
+        "value": [
+          "terrain-diffusion-mc:ecology/dry_grassland",
+          "terrain-diffusion-mc:ecology/dry_woodland",
+          "terrain-diffusion-mc:ecology/tropical_woodland"
+        ]
+      }
+    ]
+  },
+  "features": "#terrain-diffusion-mc:ecology_habitats/wild_tomatoes",
+  "steps": "vegetal_decoration"
+}

@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT))
 from probe_suite import (Job, default_gradle_user_home, default_java_home, density_receipt,
                          environment, gradle_command, is_link, prepared_run, run_suite)
 from tools.structure_placement.terrain_snapshot import prepare_snapshot, seal_snapshot
+import probe_reuse
 
 
 def requested_receipt(path: Path, *, support: bool, well: bool, shore: bool,
@@ -57,6 +58,7 @@ def requested_receipt(path: Path, *, support: bool, well: bool, shore: bool,
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    probe_reuse.add_controls(parser)
     parser.add_argument("runs", nargs="+", help="prepared build/structure-density/<name> directories")
     parser.add_argument("--java-home", default=default_java_home())
     parser.add_argument("--gradle-user-home", default=default_gradle_user_home(ROOT))
@@ -88,7 +90,8 @@ def main(argv: list[str] | None = None) -> int:
         if any(not (run / "eula.txt").is_file() or is_link(run / "eula.txt") for run in runs):
             raise ValueError("each density run needs a real eula.txt")
         env = environment(args.java_home, args.gradle_user_home)
-        snapshot_id = prepare_snapshot(ROOT, runs[0], snapshot, terrain_mode) if snapshot else None
+        _, offline, plan = probe_reuse.modes(args.force, args.offline_only, args.plan)
+        snapshot_id = prepare_snapshot(ROOT, runs[0], snapshot, terrain_mode, dry_run=offline or plan) if snapshot else None
         jobs = []
         for run in runs:
             well = args.verify_well_support or (run / "verify-well-support.txt").is_file()
@@ -114,10 +117,13 @@ def main(argv: list[str] | None = None) -> int:
                             run / "world/density-audit.json",
                             partial(requested_receipt, support=support, well=well, shore=args.shore_audit,
                                     underground=args.underground_audit,
-                                    terrain_mode=terrain_mode, snapshot_id=snapshot_id)))
+                                    terrain_mode=terrain_mode, snapshot_id=snapshot_id),
+                            diagnostic_inputs=tuple(ROOT / "tools/structure_placement" / name
+                                                    for name in ("density.init.gradle", "probe-java", "probe-resources",
+                                                                 "terrain_snapshot.py", "run_suite.py"))))
         finalize = partial(seal_snapshot, args.record_terrain, jobs[0].receipt) if args.record_terrain else None
         return run_suite(ROOT, "structure-density", jobs, env,
-                         keep_inputs=args.keep_inputs, on_success=finalize)
+                         keep_inputs=args.keep_inputs, on_success=finalize, **probe_reuse.controls(args, __file__))
     except (OSError, ValueError, RuntimeError) as exc:
         parser.error(str(exc))
 

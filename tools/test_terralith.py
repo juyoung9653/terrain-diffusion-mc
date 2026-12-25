@@ -146,6 +146,11 @@ def main(argv: list[str] | None = None):
     sources.append(ROOT / "common/src/main/java" / world_package / "ExactBiomeSearch.java")
     sources.append(ROOT / "common/src/test/java" / world_package / "ExactBiomeSearchTest.java")
     ecology_package = world_package / "ecology"
+    landscape_rules = ("GlacialSurface", "CanopyPolicy", "Understory", "CoastalSubstrate",
+                       "PlantHabitat", "NativePlantHabitat")
+    for rule in landscape_rules:
+        sources.append(ROOT / "common/src/main/java" / ecology_package / f"{rule}.java")
+        sources.append(ROOT / "common/src/test/java" / ecology_package / f"{rule}Test.java")
     sources.append(ROOT / "common/src/main/java" / ecology_package / "FeatureEcologyMath.java")
     sources.append(ROOT / "common/src/main/java" / ecology_package / "SurfaceBoundaryDither.java")
     sources.append(ROOT / "common/src/test/java" / ecology_package / "FeatureEcologyMathTest.java")
@@ -161,8 +166,14 @@ def main(argv: list[str] | None = None):
     sources.append(ROOT / "common/src/main/java" / ecology_package / "WetlandPoolPlanner.java")
     sources.append(ROOT / "common/src/test/java" / ecology_package / "WetlandPoolPlannerTest.java")
     child = partial(run, environment=environment)
-    child(javac, "--release", "21", "-encoding", "UTF-8", "-d", target, *sources)
-    classpath = os.pathsep.join([str(target), str(ROOT / "common/src/main/resources")])
+    # EcologyDataCache uses the same JNA dependency as the 1.21.1 client.
+    jna = next((ROOT / ".gradle/caches/modules-2/files-2.1/net.java.dev.jna/jna").glob(
+        "5.14.0/*/jna-5.14.0.jar"), None)
+    if jna is None:
+        parser.error("JNA 5.14.0 is missing from the local Minecraft Gradle cache")
+    sources.append(ROOT / "common/src/main/java" / package / "EcologyRustCodec.java")
+    child(javac, "--release", "21", "-encoding", "UTF-8", "-cp", jna, "-d", target, *sources)
+    classpath = os.pathsep.join([str(target), str(ROOT / "common/src/main/resources"), str(jna)])
     child(java, "-cp", classpath, "com.github.xandergos.terraindiffusionmc.pipeline.TerralithBiomeClassifierTest", terralith)
     child(java, "-cp", classpath, "com.github.xandergos.terraindiffusionmc.pipeline.MacroBiomeContextTest")
     child(java, "-cp", classpath, "com.github.xandergos.terraindiffusionmc.pipeline.BroadEcologyClimateTest")
@@ -178,6 +189,8 @@ def main(argv: list[str] | None = None):
     child(java, "-cp", classpath, "com.github.xandergos.terraindiffusionmc.world.LowlandCarvingGuardTest")
     child(java, "-cp", classpath, "com.github.xandergos.terraindiffusionmc.world.ExactBiomeSearchTest")
     child(java, "-cp", classpath, "com.github.xandergos.terraindiffusionmc.world.ecology.FeatureEcologyMathTest")
+    for rule in landscape_rules:
+        child(java, "-cp", classpath, f"com.github.xandergos.terraindiffusionmc.world.ecology.{rule}Test")
     child(java, "-cp", classpath, "com.github.xandergos.terraindiffusionmc.world.ecology.ShoreTurfPolicyTest")
     child(java, "-cp", classpath, "com.github.xandergos.terraindiffusionmc.world.ecology.SurfaceBoundaryDitherTest")
     child(java, "-cp", classpath, "com.github.xandergos.terraindiffusionmc.world.ecology.EcotoneContinuityTest")

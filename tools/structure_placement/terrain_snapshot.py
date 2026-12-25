@@ -123,7 +123,7 @@ def _fingerprint(files: dict) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def prepare_snapshot(root: Path, run: Path, snapshot: Path, mode: str) -> str:
+def prepare_snapshot(root: Path, run: Path, snapshot: Path, mode: str, *, dry_run: bool = False) -> str:
     """Validate a fresh prepared run and create or verify its terrain snapshot."""
     if mode not in ("record", "replay"):
         raise ValueError(f"invalid terrain mode: {mode}")
@@ -146,6 +146,8 @@ def prepare_snapshot(root: Path, run: Path, snapshot: Path, mode: str) -> str:
     if mode == "record":
         if snapshot.exists():
             raise ValueError(f"snapshot already exists: {snapshot}")
+        if dry_run:
+            return fingerprint
         snapshots.mkdir(parents=True, exist_ok=True)
         snapshot.mkdir()
         (snapshot / "request.json").write_text(json.dumps(request, indent=2) + "\n",

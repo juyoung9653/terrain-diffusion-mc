@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 import gzip
 import importlib.util
 import json
@@ -12,6 +13,8 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
+from types import SimpleNamespace
 import time
 import tomllib
 import zipfile
@@ -27,13 +30,28 @@ from biome_review.contract import changed_biome_resource_ids, capture_tool_finge
 from biome_review.contract import fixed_camera_poses, matches_site_views
 from biome_review.budget import check_budget, scope as review_scope
 from biome_review.presets import verify_plan as verify_preset_plan
-import psutil
+try:
+    import psutil
+except ModuleNotFoundError:
+    _paths = sys.path.copy()
+    try:
+        sys.path.insert(0, str(ROOT.parent / '실험자료/test-runner/python-deps'))
+        import psutil
+    except ImportError:
+        psutil = None  # Only planning and read-only reuse work without the process guard.
+    finally:
+        sys.path[:] = _paths
+        del _paths
+
+from chunk_profile import reuse
 
 WORK = ROOT / 'build/chunk-profile'
 FLAGS = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 FP16_DECODER_SHA256 = 'af32fdd6955f15611c5fe4696f5a6c96dd008657b361f391db1c948739d125ee'
 FP16_DECODER_BYTES = 56077790
 PACK_AND_RENDER_INPUTS = ('globalresources', 'datapacks', 'moonlight-global-datapacks', 'purescale_natives')
+STREAMS3_SHA = 'd021190b5fc6375aaf17f8b5270a62a70ef914dd0a8335b13719d597898b37db'
+RIVER_MARKERS = ('data/terrain_diffusion_natural_rivers.dat', 'data/terrain_diffusion_streams_exact_v1.txt')
 
 
 def save(path, obj):
@@ -47,19 +65,14 @@ def helper():
     return module
 
 
+def copy_group(pairs, manifest):
+    staged = reuse.runner.copy_verified(pairs)
+    manifest.update((path.relative_to(manifest_root).as_posix(), entry) for path, entry in staged.items())
+
+
 def copy_checked(source, destination, manifest):
-    if source.is_symlink() or (hasattr(source, 'is_junction') and source.is_junction()):
-        raise RuntimeError(f'Linked input refused: {source}')
-    if source.is_dir():
-        for child in sorted(source.iterdir()):
-            copy_checked(child, destination / child.name, manifest)
-        return
-    digest = launch.sha256(source)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(source, destination)
-    if launch.sha256(destination) != digest:
-        raise RuntimeError(f'Input changed during copy: {source}')
-    manifest[destination.relative_to(manifest_root).as_posix()] = {'sha256': digest, 'bytes': source.stat().st_size}
+    relative = destination.relative_to(manifest_root)
+    copy_group(((path, manifest_root / name) for name, path in reuse.flatten(source, relative)), manifest)
 
 
 def td_identity(path):
@@ -74,6 +87,54 @@ def td_identity(path):
     if not re.search(r'(?m)^\s*modId\s*=\s*"terrain_diffusion_mc"\s*$', text):
         raise RuntimeError(f'--td-jar does not declare modId terrain_diffusion_mc: {path}')
     return {'path': str(path.resolve()), 'sha256': launch.sha256(path), 'bytes': path.stat().st_size}
+
+
+def lane_candidate(args, mods):
+    """The sole supported collision is an explicit clone-only replacement of the pinned lane JAR."""
+    saved = reuse.saved
+    names = {p.name: p for p in mods}
+    path = args.terrain_addon
+    original = names.get(saved.LANE)
+    if (not args.fresh_streams_3 or args.without_streams or args.copy_streams_cache or args.td_jar
+            or path.name != saved.LANE or not original or 'rpg-terrain-0.1.0.jar' not in names
+            or 'rpg-prep-0.1.0.jar' in names or saved.STREAMS not in names
+            or launch.sha256(names[saved.STREAMS]) != saved.STREAMS_SHA
+            or any(not p.is_file() or p.is_symlink() or p.stat().st_nlink != 1 for p in (path, original))
+            or path.samefile(original) or original.stat().st_size != saved.LANE_SOURCE['bytes']
+            or launch.sha256(original) != saved.LANE_SOURCE['sha256']):
+        raise RuntimeError('Terrain add-on would overwrite an installed mod')
+    with zipfile.ZipFile(path) as archive:
+        meta = tomllib.loads(archive.read('META-INF/neoforge.mods.toml').decode('utf-8'))
+        if [m.get('modId') for m in meta.get('mods', [])] != ['rpglane']:
+            raise RuntimeError('Expected only the rpglane mod')
+    return dict(filename=path.name, path=str(path.resolve()), bytes=path.stat().st_size,
+                sha256=launch.sha256(path), replaces_installed=dict(saved.LANE_SOURCE))
+
+
+def stage_terrain_addon(path, target, files, replacement=None):
+    """Include the opt-in performance mod without replacing the installed TD artifact."""
+    if not path.is_file() or path.is_symlink() or path.suffix.lower() != '.jar':
+        raise RuntimeError('Expected a regular --terrain-addon JAR')
+    destination = target / 'mods' / path.name
+    if destination.exists():
+        raise RuntimeError('Terrain add-on would overwrite an installed mod')
+    with zipfile.ZipFile(path) as archive:
+        metadata = tomllib.loads(archive.read('META-INF/neoforge.mods.toml').decode('utf-8'))
+        ids = [m.get('modId') for m in metadata.get('mods', [])]
+        extensions = {'rpgprep': 'rpg-prep-0.1.0.jar', 'rpglane': 'rpg-lane-0.1.0.jar'}
+        if len(ids) == 1 and ids[0] in extensions:
+            if (path.name != extensions[ids[0]] or 'mods/rpg-terrain-0.1.0.jar' not in files
+                    or any('mods/' + name in files for name in extensions.values())):
+                raise RuntimeError('This extension requires RPG Terrain and must be the only inference extension')
+        elif ids != ['rpgterrain']:
+            raise RuntimeError('Expected the rpgterrain mod')
+    files['mods/' + path.name] = reuse.runner.copy_verified([(path, destination)])[destination]
+    result = {'path': str(path.resolve()), 'filename': path.name, **files['mods/' + path.name]}
+    if replacement:
+        result['replaces_installed'] = dict(reuse.saved.LANE_SOURCE)
+        if result != replacement:
+            raise RuntimeError('Lane candidate changed while staging')
+    return result
 
 
 def streams_identity(path):
@@ -131,6 +192,19 @@ def property_value(path, key):
     return values[0] if values else None
 
 
+def _keep_structure_templates(target, overrides):
+    """Retain vanilla structure templates in this prepared clone only."""
+    relative = 'config/modernfix-mixins.properties'
+    config = target / relative
+    key = 'mixin.perf.dynamic_structure_manager'
+    if not config.is_file():
+        raise RuntimeError('ModernFix configuration is absent from clone')
+    previous = property_value(config, key)
+    set_property(config, key, 'false')
+    overrides[relative] = launch.sha256(config)
+    return {'path': relative, 'property': key, 'previous_override': previous, 'value': 'false'}
+
+
 def disable_natural_rivers(path):
     """Change only the clone's persisted natural-river enabled byte, preserving its identity fields."""
     raw = gzip.decompress(path.read_bytes())
@@ -156,7 +230,39 @@ def disable_natural_rivers(path):
 manifest_root = None
 
 
-def active_java_workload():
+def _idle_gradle_daemon(process, argv):
+    """Trust only the matching local Gradle distribution's live status report."""
+    if (len(argv) < 6 or argv[-2] != 'org.gradle.launcher.daemon.bootstrap.GradleDaemon'
+            or not re.fullmatch(r'[0-9]+\.[0-9]+(?:\.[0-9]+)?', argv[-1])
+            or argv[-5] != '-cp'
+            or any(not arg.startswith(('-D', '-X', '--add-opens=', '--add-exports=')) for arg in argv[1:-5])):
+        return False
+    version = argv[-1]
+    home = Path.home() / '.gradle'
+    # Never run a command supplied by the inspected process or download a wrapper.
+    cache = home / 'wrapper/dists' / f'gradle-{version}-bin'
+    try:
+        for lib in cache.glob(f'*/gradle-{version}/lib'):
+            agent = lib / 'agents' / f'gradle-instrumentation-agent-{version}.jar'
+            if (Path(argv[-4]) != lib / f'gradle-daemon-main-{version}.jar'
+                    or argv[-3] != f'-javaagent:{agent}'):
+                continue
+            cli = lib / f'gradle-gradle-cli-main-{version}.jar'
+            result = subprocess.run(
+                [launch.DEFAULT_JAVA.with_name('java.exe'), '-jar', cli, '--status', '--offline',
+                 '--console=plain', '--gradle-user-home', home],
+                capture_output=True, text=True, check=True, timeout=15, creationflags=FLAGS)
+            pid = str(process.pid)
+            rows = [line.split() for line in result.stdout.splitlines()]
+            return [row for row in rows if row and row[0] == pid] == [[pid, 'IDLE', version]]
+    except (OSError, UnicodeError, subprocess.SubprocessError):
+        return False
+    return False
+
+
+def _java_workloads():
+    if psutil is None:
+        raise RuntimeError('psutil is required to guard client preparation and launch')
     for process in psutil.process_iter(['name']):
         if (process.info['name'] or '').lower() not in ('java.exe', 'javaw.exe'):
             continue
@@ -164,13 +270,21 @@ def active_java_workload():
             argv = process.cmdline()
         except psutil.NoSuchProcess:
             continue
-        except psutil.AccessDenied:
-            return True
+        except (psutil.AccessDenied, OSError):
+            argv = []
         # Oracle's Windows javapath shim can linger after a version query.
-        # Any VM flags, unknown command, class, or jar still blocks the run.
         if argv[1:] not in (['-version'], ['--version']):
+            yield process, argv
+
+
+def active_java_workload():
+    idle = []
+    for process, argv in _java_workloads():
+        if not _idle_gradle_daemon(process, argv):
             return True
-    return False
+        idle.append((process, argv))
+    # A game or build may have started while the status clients were running.
+    return bool(idle) and any(item not in idle for item in _java_workloads())
 
 
 def _generation_trace_sites(value):
@@ -209,6 +323,14 @@ def _copy_streams_cache(source_world, output_world, files):
 
 def _verify_staged_streams_cache(target, manifest):
     cache = manifest.get('streams_cache', {'enabled': False})
+    if setup := manifest.get('streams_setup'):
+        world = target / 'saves/chunk-profile'
+        artifact = setup.get('artifact', {})
+        supplied = manifest['files'].get('mods/' + artifact.get('source_filename', ''), {})
+        if (setup.get('kind') != 'new-world-pre218' or artifact.get('sha256') != STREAMS3_SHA
+                or supplied.get('sha256') != STREAMS3_SHA or cache.get('enabled')
+                or any((world / p).exists() for p in (*RIVER_MARKERS, 'streamsreflowing', 'region', 'entities', 'poi'))):
+            raise RuntimeError('Streams 3 requires the verified pre218 mod and a new world without old rivers or chunks')
     if not cache.get('enabled'):
         return
     files, root = cache.get('source_files'), cache.get('staged_root')
@@ -221,7 +343,140 @@ def _verify_staged_streams_cache(target, manifest):
         raise RuntimeError('Prepared copied Streams cache changed')
 
 
+WORLD_METADATA = ['level.dat', 'data/terrain_diffusion_world_settings.dat',
+                'data/terrain_diffusion_natural_rivers.dat', 'data/terrain_diffusion_streams_exact_v1.txt',
+                'data/terrain_diffusion_hybrid_aquatic.properties', 'data/terrain_diffusion_river_preview.dat',
+                'data/td-structure-placement.json']
+
+
+def source_payload(source, world, args, missing_packs):
+    fresh_streams = getattr(args, 'fresh_streams_3', False)
+    for folder in ('config', 'defaultconfigs', 'terrain-diffusion-models', *PACK_AND_RENDER_INPUTS):
+        if (source / folder).exists():
+            yield source / folder, Path(folder)
+    yield source / 'options.txt', Path('options.txt')
+    options = dict(line.split(':', 1) for line in (source / 'options.txt').read_text(encoding='utf-8').splitlines() if ':' in line)
+    for name in json.loads(options.get('resourcePacks', '[]')):
+        if not name.startswith('file/'):
+            continue
+        relative = name[5:]
+        path = source / 'resourcepacks' / relative
+        if path.exists():
+            yield path, Path('resourcepacks') / relative
+        else:
+            missing_packs.append(relative)
+    iris = dict(line.split('=', 1) for line in (source / 'config/iris.properties').read_text(encoding='utf-8').splitlines() if '=' in line and not line.startswith('#'))
+    shader = iris.get('shaderPack')
+    if shader:
+        for name in (shader, shader + '.txt'):
+            if (source / 'shaderpacks' / name).exists():
+                yield source / 'shaderpacks' / name, Path('shaderpacks') / name
+    yield source.parent / 'instance.cfg', Path('source-instance.cfg')
+    for folder in ('datapacks', 'serverconfig'):
+        if (world / folder).exists():
+            yield world / folder, Path('saves/chunk-profile') / folder
+    excluded_streams_marker = 'data/terrain_diffusion_streams_exact_v1.txt'
+    for name in WORLD_METADATA:
+        if fresh_streams and name in RIVER_MARKERS:
+            continue
+        if args.without_streams and name == excluded_streams_marker:
+            continue
+        if (world / name).exists():
+            yield world / name, Path('saves/chunk-profile') / name
+
+
 def prepare(args):
+    if getattr(args, 'update_addon', False):
+        return _update_addon(args)
+    return reuse.prepare(args, globals())
+
+
+def _update_addon(args):
+    """Refresh only a same-named add-on in a never-launched pre218 clone.
+
+    Keep old inputs and provenance until both writes succeed. The ordinary
+    pre-launch hash check still covers every single staged file.
+    """
+    api = SimpleNamespace(**globals())
+    target = reuse.target_for(api, args.name)
+    file = target / 'input-manifest.json'
+    if (not args.terrain_addon or not args.fresh_streams_3 or args.force or args.offline_only
+            or not file.is_file() or file.resolve() != file or reuse.pending(target).exists()
+            or any((target / name).exists() for name in ('process.json', 'receipt.json', 'launch-result.json',
+                       'logs', 'saves/chunk-profile/region', 'saves/chunk-profile/poi', 'saves/chunk-profile/entities'))):
+        raise RuntimeError('Update requires a fresh, unrun pre218 profile with no prior attempt')
+    started = time.monotonic()
+    m = reuse.read(file)
+    previous = reuse.identity(m)
+    old = m.get('terrain_addon')
+    name = args.terrain_addon.name
+    dest = target / 'mods' / name
+    relative = 'mods/' + name
+    replacement = None
+    first = old is None
+    if name == reuse.saved.LANE and relative in m['source_files']:
+        replacement = lane_candidate(args, (launch.DEFAULT_INSTANCE / 'mods').glob('*.jar'))
+        if first:
+            old = dict(filename=name, **reuse.saved.LANE_SOURCE)
+        if m['files'].get(relative) != dict(sha256=old['sha256'], bytes=old['bytes']):
+            raise RuntimeError('Unexpected installed lane source')
+    if args.plan and not replacement:
+        raise RuntimeError('Update planning is only available for installed lane replacement')
+    if (not old or old['filename'] != name or not dest.is_file() or dest.resolve() != dest
+            or dest.stat().st_nlink != 1 or args.terrain_addon.resolve() == dest):
+        raise RuntimeError('Only an existing extra JAR with the same filename can be updated')
+    # Match all installed inputs including the world and the original staged JAR.
+    prior = argparse.Namespace(**vars(args))
+    prior.terrain_addon = None if first else dest
+    match = reuse.live_match(api, prior, target)
+    if not match or match[0] != target or reuse.identity(match[1]) != previous:
+        raise RuntimeError('Live inputs changed. Prepare a fresh profile.')
+    if replacement:
+        if launch.sha256(dest) != old['sha256']:
+            raise RuntimeError('Staged lane changed')
+        original_build = replacement['sha256'] == reuse.saved.LANE_SOURCE['sha256']
+        if args.plan:
+            records = {**m['files'], relative: dict(sha256=replacement['sha256'], bytes=replacement['bytes'])}
+            planned = dict(m, files=records, terrain_addon=replacement)
+            if original_build:
+                planned.pop('terrain_addon')
+            key = reuse.identity(planned)
+            return reuse.report(args, 'planned', key=key, changed=previous!=key)
+    with tempfile.TemporaryDirectory(dir=target) as tmp:
+        stage = Path(tmp)
+        records = dict(m['files'])
+        del records[relative]
+        current = stage_terrain_addon(args.terrain_addon, stage, records, replacement)
+        changed = dict(m, files=records, terrain_addon=current)
+        if replacement and original_build:
+            changed.pop('terrain_addon')
+        key = reuse.identity(changed)
+        if previous == key:
+            return reuse.report(args, 'unchanged', key=key)
+        archive = target / 'addon-builds' / old['sha256']
+        if archive.resolve() != archive:
+            raise RuntimeError('Linked archive refused')
+        archive.mkdir(parents=True, exist_ok=True)
+        for src, dst in [(dest, archive / name), (file, archive / 'input-manifest.json')]:
+            if not dst.exists():
+                reuse.runner.copy_verified([(src, dst)])
+            if dst.resolve() != dst or reuse.runner.sha256(src) != reuse.runner.sha256(dst):
+                raise RuntimeError('Previous add-on archive changed')
+        (stage / relative).replace(dest)
+        try:
+            save(file, changed)
+        except BaseException:
+            restore = stage / 'rollback.jar'
+            reuse.runner.copy_verified([(archive / name, restore)])
+            restore.replace(dest)
+            raise
+    receipt = dict(previous=previous, key=key, seconds=time.monotonic()-started,
+                   changed_input_bytes=current['bytes'], retained_files=len(records)-1)
+    save(target / 'addon-update.json', receipt)
+    return reuse.report(args, 'updated', **receipt)
+
+
+def _prepare(args):
     global manifest_root
     prepare_started = time.monotonic()
     if plan_path := getattr(args, 'biome_review_plan', None):
@@ -256,11 +511,26 @@ def prepare(args):
     if len(streams_sources) != 1:
         raise RuntimeError(f'Expected exactly one StreamsReflowing JAR filename, found: {[p.name for p in streams_sources]}')
     source_streams = streams_identity(streams_sources[0])
+    fresh_streams = getattr(args, 'fresh_streams_3', False)
+    if fresh_streams:
+        if source_streams['sha256'] != STREAMS3_SHA or args.without_streams or getattr(args, 'copy_streams_cache', False):
+            raise RuntimeError('Use installed Streams pre218 with fresh graph files')
+    addon = getattr(args, 'terrain_addon', None)
+    lane = lane_candidate(args, source_jars) if addon and any(jar.name == addon.name for jar in source_jars) else None
+    if lane and lane['sha256'] == reuse.saved.LANE_SOURCE['sha256']:
+        lane = addon = None
     copy_started = time.monotonic()
-    for jar in source_jars:
-        copy_checked(jar, target / 'mods' / jar.name, files)
+    copy_group(((jar, target / 'mods' / jar.name) for jar in source_jars
+                if not lane or jar.name != addon.name), files)
     copy_seconds = {'mods': time.monotonic() - copy_started}
     source_files = json.loads(json.dumps(files))
+    if lane:
+        source_files['mods/' + addon.name] = dict(lane['replaces_installed'])
+    river_setup = None
+    if fresh_streams:
+        river_setup = {'kind': 'new-world-pre218', 'artifact': source_streams,
+                       'excluded_metadata': list(RIVER_MARKERS)}
+    addon_identity = stage_terrain_addon(addon, target, files, lane) if addon else None
     streams_ablation = {'enabled': bool(args.without_streams), 'removed_artifact': None}
     if args.without_streams:
         staged = target / 'mods' / streams_sources[0].name
@@ -288,44 +558,14 @@ def prepare(args):
         relative = destination.relative_to(target).as_posix()
         files[relative] = {'sha256': candidate['sha256'], 'bytes': candidate['bytes']}
         selected_td = {'kind': 'replacement', 'source_filename': td_sources[0].name, **candidate}
-    for folder in ('config', 'defaultconfigs', 'terrain-diffusion-models', *PACK_AND_RENDER_INPUTS):
-        if (source / folder).exists():
-            copy_started = time.monotonic()
-            copy_checked(source / folder, target / folder, files)
-            copy_seconds[folder] = time.monotonic() - copy_started
-    copy_checked(source / 'options.txt', target / 'options.txt', files)
-    options = dict(line.split(':', 1) for line in (source / 'options.txt').read_text(encoding='utf-8').splitlines() if ':' in line)
-    missing_packs = []
-    for name in json.loads(options.get('resourcePacks', '[]')):
-        if not name.startswith('file/'):
-            continue
-        relative = name[5:]
-        path = source / 'resourcepacks' / relative
-        if path.exists():
-            copy_checked(path, target / 'resourcepacks' / relative, files)
-        else:
-            missing_packs.append(relative)
-    iris = dict(line.split('=', 1) for line in (source / 'config/iris.properties').read_text(encoding='utf-8').splitlines() if '=' in line and not line.startswith('#'))
-    shader = iris.get('shaderPack')
-    if shader:
-        for name in (shader, shader + '.txt'):
-            if (source / 'shaderpacks' / name).exists():
-                copy_checked(source / 'shaderpacks' / name, target / 'shaderpacks' / name, files)
-    copy_checked(source.parent / 'instance.cfg', target / 'source-instance.cfg', files)
     output_world = target / 'saves/chunk-profile'
-    for folder in ('datapacks', 'serverconfig'):
-        if (world / folder).exists():
-            copy_checked(world / folder, output_world / folder, files)
-    metadata = ['level.dat', 'data/terrain_diffusion_world_settings.dat',
-                'data/terrain_diffusion_natural_rivers.dat', 'data/terrain_diffusion_streams_exact_v1.txt',
-                'data/terrain_diffusion_hybrid_aquatic.properties', 'data/terrain_diffusion_river_preview.dat',
-                'data/td-structure-placement.json']
+    missing_packs = []
+    for src, relative in source_payload(source, world, args, missing_packs):
+        copy_started = time.monotonic()
+        copy_checked(src, target / relative, files)
+        group = relative.parts[0]
+        copy_seconds[group] = copy_seconds.get(group, 0) + time.monotonic() - copy_started
     excluded_streams_marker = 'data/terrain_diffusion_streams_exact_v1.txt'
-    for name in metadata:
-        if args.without_streams and name == excluded_streams_marker:
-            continue
-        if (world / name).exists():
-            copy_checked(world / name, output_world / name, files)
     streams_cache = {'enabled': False}
     if getattr(args, 'copy_streams_cache', False):
         streams_cache = _copy_streams_cache(world, output_world, files)
@@ -356,8 +596,11 @@ def prepare(args):
     saved_scale = settings.get(('data', 'scale'), (None, None, None, 2))[3]
     if type(saved_scale) is not int or not 1 <= saved_scale <= 6:
         raise RuntimeError(f'Invalid saved Terrain Diffusion scale: {saved_scale!r}')
-    source_metadata = {name: launch.sha256(world / name) for name in metadata if (world / name).is_file()}
+    source_metadata = {name: launch.sha256(world / name) for name in WORLD_METADATA if (world / name).is_file()}
     overrides = {}
+    template_override = None
+    if getattr(args, 'keep_structure_templates', False):
+        template_override = _keep_structure_templates(target, overrides)
     if args.without_streams:
         natural = output_world / 'data/terrain_diffusion_natural_rivers.dat'
         if not natural.is_file():
@@ -418,7 +661,8 @@ def prepare(args):
         config.write_text(content, encoding='utf-8')
         overrides['config/iris.properties'] = launch.sha256(config)
     active_mod_jars = len(list((target / 'mods').glob('*.jar')))
-    expected_active_mod_jars = len(source_jars) - int(args.without_streams)
+    extra = addon_identity is not None and 'replaces_installed' not in addon_identity
+    expected_active_mod_jars = len(source_jars) - int(args.without_streams) + int(extra)
     if active_mod_jars != expected_active_mod_jars:
         raise RuntimeError(f'Unexpected staged mod count: {active_mod_jars}, expected {expected_active_mod_jars}')
     save(target / 'input-manifest.json', {
@@ -427,7 +671,9 @@ def prepare(args):
         'expected_active_mod_jars': expected_active_mod_jars,
         'files': files, 'source_files': source_files,
         'streams_ablation': streams_ablation,
+        **({'streams_setup': river_setup} if river_setup else {}),
         'source_terrain_diffusion_artifact': source_td,
+        **({'terrain_addon': addon_identity} if addon_identity else {}),
         'terrain_diffusion_artifact': selected_td,
         'source_world_metadata_sha256': source_metadata,
         'fresh_level_dat_sha256': launch.sha256(output_world / 'level.dat'),
@@ -438,25 +684,38 @@ def prepare(args):
             + (['natural-river data.enabled=0 for Streams removal ablation',
                 'exclude Streams exact-terrain marker'] if args.without_streams else []),
         'input_overrides': overrides, 'shaders_disabled_for_diagnostic': args.no_shaders,
+        **({'keep_structure_templates': template_override} if template_override else {}),
         'decoder_precision': precision,
         'missing_selected_resourcepacks_in_source': missing_packs,
         'complete': True,
     })
     save(target / 'prepare-timing.json', {'throughManifestSeconds': time.monotonic() - prepare_started,
                                           'verifiedCopySecondsByGroup': copy_seconds})
-    print(json.dumps({'prepared': str(target), 'mods': active_mod_jars, 'seed': seed,
-                      'scale': saved_scale}, ensure_ascii=True), flush=True)
+    return target
 
 
-def build():
+def probe_sources():
     base = ROOT / 'tools/chunk_profile'
     hashes = {p.relative_to(base).as_posix(): launch.sha256(p) for folder in ('java', 'resources')
               for p in sorted((base / folder).rglob('*')) if p.is_file()}
+    return hashes
+
+
+def cached_probe(hashes):
     cache = WORK / 'compiled-probe.json'
     if cache.is_file():
         prior = json.loads(cache.read_text(encoding='utf-8'))
         if prior['sources'] == hashes and Path(prior['jar']).is_file() and launch.sha256(Path(prior['jar'])) == prior['sha256']:
             return Path(prior['jar'])
+    return None
+
+
+def build():
+    base = ROOT / 'tools/chunk_profile'
+    hashes = probe_sources()
+    if jar := cached_probe(hashes):
+        return jar
+    cache = WORK / 'compiled-probe.json'
     classes = WORK / f'classes-{time.time_ns()}'
     classes.mkdir(parents=True)
     sources = sorted((base / 'java').rglob('*.java'))
@@ -635,7 +894,7 @@ def _wetland_inputs(args, manifest, restart):
     return sites, None if baseline is None else str(baseline)
 
 
-def _audit_preflight(target, fastnoise, wetland):
+def _audit_preflight(target, fastnoise, wetland, *, request=None):
     """Cheap source/fixture checks fail closed before diagnostic build or GPU use."""
     checks = []
     if fastnoise:
@@ -648,15 +907,19 @@ def _audit_preflight(target, fastnoise, wetland):
     evidence = {'status': 'running', 'scope': 'repository source checks; runtime JAR audited in game',
                 'checks': []}
     for index, script in enumerate(checks):
-        log_path = target / f'audit-preflight-{index}.log'
-        with log_path.open('w', encoding='utf-8') as log:
-            completed = subprocess.run([sys.executable, '-B', str(ROOT / script)], cwd=ROOT,
-                                       stdout=log, stderr=subprocess.STDOUT, creationflags=FLAGS)
-        evidence['checks'].append({'script': script, 'exit_code': completed.returncode,
-                                   'log': log_path.name})
-        evidence['status'] = 'failed' if completed.returncode else 'running'
+        if request is not None:
+            log_path, code, status = reuse.check(ROOT, target, script, request, active_java_workload)
+        else:
+            log_path = target / f'audit-preflight-{index}.log'
+            with log_path.open('w', encoding='utf-8') as log:
+                code = subprocess.run([sys.executable, '-B', str(ROOT / script)], cwd=ROOT,
+                                      stdout=log, stderr=subprocess.STDOUT, creationflags=FLAGS).returncode
+            status = 'ran'
+        evidence['checks'].append({'script': script, 'exit_code': code,
+                                   'log': str(log_path) if request else log_path.name, 'status': status})
+        evidence['status'] = 'failed' if code else 'running'
         save(target / 'audit-preflight.json', evidence)
-        if completed.returncode:
+        if code:
             raise RuntimeError(f'Audit preflight failed before game launch: {script}; see {log_path}')
     evidence['status'] = 'passed'
     save(target / 'audit-preflight.json', evidence)
@@ -1007,14 +1270,199 @@ def _biome_visual_review_captured(receipt, target, plan):
 
 
 def run(args, restart=False):
+    if hasattr(args, 'plan'):
+        if os.getenv('MC_TEST_PLAN') == '1':
+            args.plan = True
+        if os.getenv('MC_TEST_OFFLINE_ONLY') == '1':
+            args.offline_only = True
+        return reuse.run(args, globals(), restart)
+    return _launch(args, restart)
+
+
+def _game_block(args):
+    """Also guard callers that construct their own Namespace without the CLI defaults."""
+    for flag in ('plan', 'offline_only'):
+        if getattr(args, flag, False) or os.getenv('MC_TEST_' + flag.upper()) == '1':
+            return flag
+    return None
+
+
+def _require_game(args, *, allow_preflight=False):
+    blocked = _game_block(args)
+    if blocked and not (allow_preflight and blocked == 'offline_only'):
+        raise RuntimeError(f"Game launch blocked by --{blocked.replace('_', '-')}")
+
+
+def _launch(args, restart=False):
     target = WORK / launch.safe_name(args.name)
+    if _game_block(args):
+        # Never restore or retire a client's archived inputs for a read-only request.
+        return _run_client(args, target, restart)
     result = 'restart-launch-result.json' if restart else 'launch-result.json'
     with finished_client(ROOT, target, result, keep=getattr(args, 'keep_inputs', False),
                          locked=True, restart=restart):
         _run_client(args, target, restart)
 
 
+def _instance_java_settings(value):
+    # Preserve only the known optimization switches from the Prism photo instance.
+    # Never forward arbitrary JVM options from a copied instance.cfg.
+    flags = ('markernames.enabled', 'sabledistance.enabled', 'sablechunkallocation.enabled',
+             'resourcepathallocation.enabled', 'c2meallocation.enabled', 'emfchildren.enabled',
+             'shadernames.enabled', 'soundallocation.rayboxes', 'gamealloc.backpack')
+    props = [f'{flag}=true' for flag in flags]
+    if value == '"-XX:+UseZGC ' + ' '.join('-D' + prop for prop in props) + '"':
+        return 'zgc-default', props
+    current = props + [f'{flag}=true' for flag in (
+        'gamealloc.packed', 'renderallocation.slabChecks', 'renderallocation.villagerKeys',
+        'renderallocation.releaseIdle', 'voxycold.enabled')]
+    indexed = [*current, 'soundchunkindex.enabled=true']
+    rays = [*indexed, 'soundcursor.enabled=true']
+    for approved in (current, indexed, rays, [*rays, 'emfempty.enabled=true']):
+        if value == '"' + ' '.join((*launch.RPG_SHENANDOAH, *('-D' + p for p in approved))) + '"':
+            return 'rpg-shenandoah', approved
+    if value == '-XX:+UseZGC -XX:+ZGenerational':
+        return 'zgc', []
+    if value == '-XX:+UseZGC':
+        return 'zgc-default', []
+    raise RuntimeError('Unexpected source JVM settings')
+
+
+def _launch_settings(cfg_path, args, manifest, restart):
+    cfg = dict(line.split('=', 1) for line in cfg_path.read_text(encoding='utf-8').splitlines() if '=' in line)
+    collector, instance_properties = _instance_java_settings(cfg.get('JvmArgs'))
+    if getattr(args, 'verify_terrain_columns', False):
+        if not manifest.get('terrain_addon') or restart:
+            raise RuntimeError('Column verification requires a fresh --terrain-addon clone')
+        instance_properties.append('rpgterrain.verifyColumns=true')
+    return cfg, collector, instance_properties
+
+
+def _process_settings(args, manifest, restart, diagnostic_sha256, cfg, collector,
+                      instance_properties, wetland_sites, wetland_baseline, biome_review):
+    streams_ablation = manifest.get('streams_ablation', {'enabled': False, 'removed_artifact': None})
+    fastnoise_biome_audit = getattr(args, 'fastnoise_biome_audit', False)
+    wetland_spatial_audit = getattr(args, 'wetland_spatial_audit', False)
+    wetland_terrain_review = getattr(args, 'wetland_terrain_review', False)
+    standalone_trace_sites = _generation_trace_sites(getattr(args, 'generation_trace_sites', None))
+    trace_only = getattr(args, 'generation_trace_only', False)
+    trace_min_y = getattr(args, 'generation_trace_min_y', None)
+    return {'timeout_seconds': args.timeout, 'diagnostic_sha256': diagnostic_sha256,
+        'collector': collector, 'instance_properties': instance_properties, 'java': str(launch.DEFAULT_JAVA),
+        'side': args.side, 'chunk_x': args.chunk_x, 'chunk_z': args.chunk_z, 'prefetch': 8,
+        'regions': args.regions, 'shaders_disabled_for_diagnostic': manifest.get('shaders_disabled_for_diagnostic', False),
+        'request_telemetry': args.request_telemetry,
+        'streams_settle_seconds': args.streams_settle_seconds,
+        'settle_seconds': args.settle,
+        'phase_timeout_seconds': args.phase_timeout,
+        'streams_ground_marine': args.streams_ground_marine,
+        'streams_batch_sampling': args.streams_batch_sampling,
+        'streams_ground_marine_audit': args.streams_ground_marine_audit,
+        'fastnoise_biome_audit': fastnoise_biome_audit,
+        'wetland_spatial_audit': wetland_spatial_audit,
+        'wetland_terrain_review': wetland_terrain_review,
+        'wetland_sites': wetland_sites,
+        'wetland_baseline': wetland_baseline,
+        'biome_review_plan': None if biome_review is None else str(biome_review['path']),
+        'biome_review_plan_sha256': None if biome_review is None else biome_review['sha256'],
+        'biome_capture_tool_fingerprint': None if biome_review is None else biome_review['capture_tool_fingerprint'],
+        'biome_review_diagnostic_jar_sha256': None if biome_review is None else biome_review['diagnostic_jar_sha256'],
+        'restart': restart,
+        'streams_ablation': streams_ablation,
+        'copied_streams_cache': manifest.get('streams_cache', {'enabled': False}),
+        'generation_trace_sites': standalone_trace_sites, 'generation_trace_only': trace_only,
+        'generation_trace_min_y': trace_min_y,
+        'heap_min_mib':int(cfg['MinMemAlloc']), 'heap_max_mib':int(cfg['MaxMemAlloc'])}
+
+
+def _runtime(args, target, cfg, collector, instance_properties, restart, wetland_sites, biome_review, jar):
+    receipt_name = 'restart-receipt.json' if restart else 'receipt.json'
+    progress_name = 'restart-progress.json' if restart else 'progress.json'
+    fastnoise_biome_audit = getattr(args, 'fastnoise_biome_audit', False)
+    wetland_spatial_audit = getattr(args, 'wetland_spatial_audit', False)
+    wetland_terrain_review = getattr(args, 'wetland_terrain_review', False)
+    trace_only = getattr(args, 'generation_trace_only', False)
+    runtime = argparse.Namespace(width=854, height=480, timeout=args.timeout,
+        libraries=launch.DEFAULT_LIBRARIES, assets=launch.DEFAULT_ASSETS, java=launch.DEFAULT_JAVA,
+        collector=collector, heap_min_mib=int(cfg['MinMemAlloc']), heap_max_mib=int(cfg['MaxMemAlloc']), property=[
+            *instance_properties,
+            'td.inference.metrics=true', 'chunkprofile.world=chunk-profile',
+            f'chunkprofile.output={target / receipt_name}', f'chunkprofile.side={args.side}',
+            f'chunkprofile.progress={target / progress_name}',
+            f'chunkprofile.chunkX={args.chunk_x}', f'chunkprofile.chunkZ={args.chunk_z}',
+            'chunkprofile.prefetch=8', f'chunkprofile.settleSeconds={args.settle}',
+            f'chunkprofile.streamsSettleSeconds={args.streams_settle_seconds}',
+            f'chunkprofile.timeoutSeconds={args.phase_timeout}'])
+    if fastnoise_biome_audit:
+        runtime.property.append('chunkprofile.fastnoiseBiomeAudit=true')
+    if wetland_spatial_audit and not restart:
+        runtime.property.append('chunkprofile.wetlandSpatialAudit=true')
+    if wetland_terrain_review and not restart:
+        runtime.property.extend(('chunkprofile.wetlandTerrainReview=true',
+                                 'chunkprofile.wetlandTerrainReviewScale=1'))
+    if biome_review is not None:
+        if biome_review['capture_tool_fingerprint'] != capture_tool_fingerprint(ROOT):
+            raise RuntimeError('Biome review tool changed after plan staging')
+        biome_review['diagnostic_jar_sha256'] = launch.sha256(jar)
+        runtime.property.extend(('chunkprofile.biomeVisualReview=true',
+                                 f'chunkprofile.biomeReviewPlan={biome_review["path"]}',
+                                 f'chunkprofile.biomeCaptureToolFingerprint={biome_review["capture_tool_fingerprint"]}',
+                                 f'chunkprofile.biomeReviewDiagnosticJarSha256={biome_review["diagnostic_jar_sha256"]}'))
+        runtime.width, runtime.height = 1600, 900
+        trace_sites = biome_review['data'].get('terrainTraceSites', [])
+        if trace_sites:
+            if len(trace_sites) > 8 or any(not isinstance(s, dict) or type(s.get('x')) is not int or type(s.get('z')) is not int for s in trace_sites):
+                raise RuntimeError('terrainTraceSites requires at most 8 integer x/z positions')
+            runtime.property.append('td.wetland.tracePositions=' + ';'.join(f"{s['x']},{s['z']}" for s in trace_sites))
+        generation_trace_sites = biome_review['data'].get('generationTraceSites', [])
+        if generation_trace_sites:
+            if (len(generation_trace_sites) > 8
+                    or any(not isinstance(s, dict) or type(s.get('x')) is not int
+                           or type(s.get('z')) is not int for s in generation_trace_sites)):
+                raise RuntimeError('generationTraceSites requires at most 8 integer x/z positions')
+            # The diagnostic trace records stage-local block writes during normal
+            # generation.  It does not query the provider before generation, so
+            # it preserves the candidate's cache warm-up order.
+            runtime.property.append('td.generation.tracePositions='
+                                    + ';'.join(f"{s['x']},{s['z']}" for s in generation_trace_sites))
+            runtime.property.append('td.wetland.shapeTracePositions='
+                                    + ';'.join(f"{s['x']},{s['z']}" for s in generation_trace_sites))
+    standalone_trace_sites = _generation_trace_sites(getattr(args, 'generation_trace_sites', None))
+    if trace_only:
+        runtime.property.append('chunkprofile.generationTraceOnly=true')
+    if standalone_trace_sites and biome_review is not None and biome_review['data'].get('generationTraceSites'):
+        raise RuntimeError('--generation-trace-sites conflicts with biome review generationTraceSites')
+    if standalone_trace_sites:
+        positions = ';'.join(f'{x},{z}' for x, z in standalone_trace_sites)
+        runtime.property.extend(('td.generation.tracePositions=' + positions,
+                                 'td.wetland.shapeTracePositions=' + positions))
+    trace_min_y = getattr(args, 'generation_trace_min_y', None)
+    if trace_min_y is not None:
+        if not standalone_trace_sites and not (biome_review and biome_review['data'].get('generationTraceSites')):
+            raise RuntimeError('--generation-trace-min-y requires generation trace sites')
+        runtime.property.append(f'td.generation.traceMinY={trace_min_y}')
+    if wetland_sites is not None and not restart:
+        runtime.property.append(f'chunkprofile.wetlandSites={wetland_sites}')
+    if restart:
+        runtime.property.extend(('chunkprofile.verifyRestart=true',
+                                 f'chunkprofile.priorReceipt={target / "receipt.json"}'))
+    if args.request_telemetry:
+        runtime.property.append('td.inference.requestTelemetry=true')
+    if args.streams_ground_marine is not None:
+        runtime.property.append(f'td.streams.groundMarine={args.streams_ground_marine}')
+    if args.streams_batch_sampling is not None:
+        runtime.property.append(f'td.streams.batchSampling={args.streams_batch_sampling}')
+    if args.streams_ground_marine_audit:
+        runtime.property.append('td.streams.groundMarineAudit=true')
+    if args.regions:
+        if not re.fullmatch(r'-?\d+,-?\d+(;-?\d+,-?\d+)*', args.regions):
+            raise RuntimeError('Regions must be a semicolon-separated list of chunk X,Z pairs')
+        runtime.property.append(f'chunkprofile.regions={args.regions}')
+    return runtime
+
+
 def _run_client(args, target, restart):
+    _require_game(args, allow_preflight=not restart)
     manifest = json.loads((target / 'input-manifest.json').read_text(encoding='utf-8'))
     if not manifest['complete'] or (not restart and (target / 'process.json').exists()):
         raise RuntimeError('Run requires a prepared, unrun fixture')
@@ -1028,11 +1476,11 @@ def _run_client(args, target, restart):
     if active_java_workload():
         raise RuntimeError('Java is running; inspect before starting the GPU workload')
     if not restart:
-        for relative, entry in manifest['files'].items():
-            normalized = Path(relative).as_posix()
-            expected = manifest['fresh_level_dat_sha256'] if normalized == 'saves/chunk-profile/level.dat' else manifest.get('input_overrides', {}).get(normalized, entry['sha256'])
-            if launch.sha256(target / relative) != expected:
-                raise RuntimeError(f'Prepared input changed: {relative}')
+        validation_start = time.monotonic()
+        reuse.validate_files(target, manifest)
+        save(target / 'fixture-validation.json', {
+            'seconds': time.monotonic() - validation_start, 'file_count': len(manifest['files']),
+            'bytes': sum(info['bytes'] for info in manifest['files'].values())})
     fastnoise_biome_audit = getattr(args, 'fastnoise_biome_audit', False)
     wetland_spatial_audit = getattr(args, 'wetland_spatial_audit', False)
     wetland_terrain_review = getattr(args, 'wetland_terrain_review', False)
@@ -1125,122 +1573,28 @@ def _run_client(args, target, restart):
         _verify_restart_inputs(target, snapshot)
         jar = diagnostic
     else:
-        _audit_preflight(target, fastnoise_biome_audit, wetland_spatial_audit or wetland_terrain_review or biome_review is not None)
+        if not getattr(args, '_checks_passed', False):
+            _audit_preflight(target, fastnoise_biome_audit, wetland_spatial_audit or wetland_terrain_review or biome_review is not None)
+    _require_game(args)
+    cfg, collector, instance_properties = _launch_settings(target / 'source-instance.cfg', args, manifest, restart)
+    if not restart:
         jar = build()
         shutil.copy2(jar, target / 'mods' / jar.name)
-    cfg = dict(line.split('=', 1) for line in (target / 'source-instance.cfg').read_text(encoding='utf-8').splitlines() if '=' in line)
-    collectors = {'-XX:+UseZGC -XX:+ZGenerational': 'zgc', '-XX:+UseZGC': 'zgc-default'}
-    if cfg.get('JvmArgs') not in collectors:
-        raise RuntimeError('Unexpected source JVM settings')
-    runtime = argparse.Namespace(width=854, height=480, timeout=args.timeout,
-        libraries=launch.DEFAULT_LIBRARIES, assets=launch.DEFAULT_ASSETS, java=launch.DEFAULT_JAVA,
-        collector=collectors[cfg['JvmArgs']], heap_min_mib=int(cfg['MinMemAlloc']), heap_max_mib=int(cfg['MaxMemAlloc']), property=[
-            'td.inference.metrics=true', 'chunkprofile.world=chunk-profile',
-            f'chunkprofile.output={target / receipt_name}', f'chunkprofile.side={args.side}',
-            f'chunkprofile.progress={target / progress_name}',
-            f'chunkprofile.chunkX={args.chunk_x}', f'chunkprofile.chunkZ={args.chunk_z}',
-            'chunkprofile.prefetch=8', f'chunkprofile.settleSeconds={args.settle}',
-            f'chunkprofile.streamsSettleSeconds={args.streams_settle_seconds}',
-            f'chunkprofile.timeoutSeconds={args.phase_timeout}'])
-    if fastnoise_biome_audit:
-        runtime.property.append('chunkprofile.fastnoiseBiomeAudit=true')
-    if wetland_spatial_audit and not restart:
-        runtime.property.append('chunkprofile.wetlandSpatialAudit=true')
-    if wetland_terrain_review and not restart:
-        runtime.property.extend(('chunkprofile.wetlandTerrainReview=true',
-                                 'chunkprofile.wetlandTerrainReviewScale=1'))
-    if biome_review is not None:
-        if biome_review['capture_tool_fingerprint'] != capture_tool_fingerprint(ROOT):
-            raise RuntimeError('Biome review tool changed after plan staging')
-        biome_review['diagnostic_jar_sha256'] = launch.sha256(jar)
-        runtime.property.extend(('chunkprofile.biomeVisualReview=true',
-                                 f'chunkprofile.biomeReviewPlan={biome_review["path"]}',
-                                 f'chunkprofile.biomeCaptureToolFingerprint={biome_review["capture_tool_fingerprint"]}',
-                                 f'chunkprofile.biomeReviewDiagnosticJarSha256={biome_review["diagnostic_jar_sha256"]}'))
-        runtime.width, runtime.height = 1600, 900
-        trace_sites = biome_review['data'].get('terrainTraceSites', [])
-        if trace_sites:
-            if len(trace_sites) > 8 or any(not isinstance(s, dict) or type(s.get('x')) is not int or type(s.get('z')) is not int for s in trace_sites):
-                raise RuntimeError('terrainTraceSites requires at most 8 integer x/z positions')
-            runtime.property.append('td.wetland.tracePositions=' + ';'.join(f"{s['x']},{s['z']}" for s in trace_sites))
-        generation_trace_sites = biome_review['data'].get('generationTraceSites', [])
-        if generation_trace_sites:
-            if (len(generation_trace_sites) > 8
-                    or any(not isinstance(s, dict) or type(s.get('x')) is not int
-                           or type(s.get('z')) is not int for s in generation_trace_sites)):
-                raise RuntimeError('generationTraceSites requires at most 8 integer x/z positions')
-            # The diagnostic trace records stage-local block writes during normal
-            # generation.  It does not query the provider before generation, so
-            # it preserves the candidate's cache warm-up order.
-            runtime.property.append('td.generation.tracePositions='
-                                    + ';'.join(f"{s['x']},{s['z']}" for s in generation_trace_sites))
-            runtime.property.append('td.wetland.shapeTracePositions='
-                                    + ';'.join(f"{s['x']},{s['z']}" for s in generation_trace_sites))
-    standalone_trace_sites = _generation_trace_sites(getattr(args, 'generation_trace_sites', None))
-    if trace_only:
-        runtime.property.append('chunkprofile.generationTraceOnly=true')
-    if standalone_trace_sites and biome_review is not None and biome_review['data'].get('generationTraceSites'):
-        raise RuntimeError('--generation-trace-sites conflicts with biome review generationTraceSites')
-    if standalone_trace_sites:
-        positions = ';'.join(f'{x},{z}' for x, z in standalone_trace_sites)
-        runtime.property.extend(('td.generation.tracePositions=' + positions,
-                                 'td.wetland.shapeTracePositions=' + positions))
-    trace_min_y = getattr(args, 'generation_trace_min_y', None)
-    if trace_min_y is not None:
-        if not standalone_trace_sites and not (biome_review and biome_review['data'].get('generationTraceSites')):
-            raise RuntimeError('--generation-trace-min-y requires generation trace sites')
-        runtime.property.append(f'td.generation.traceMinY={trace_min_y}')
-    if wetland_sites is not None and not restart:
-        runtime.property.append(f'chunkprofile.wetlandSites={wetland_sites}')
-    if restart:
-        runtime.property.extend(('chunkprofile.verifyRestart=true',
-                                 f'chunkprofile.priorReceipt={target / "receipt.json"}'))
-    if args.request_telemetry:
-        runtime.property.append('td.inference.requestTelemetry=true')
-    if args.streams_ground_marine is not None:
-        runtime.property.append(f'td.streams.groundMarine={args.streams_ground_marine}')
-    if args.streams_batch_sampling is not None:
-        runtime.property.append(f'td.streams.batchSampling={args.streams_batch_sampling}')
-    if args.streams_ground_marine_audit:
-        runtime.property.append('td.streams.groundMarineAudit=true')
-    if args.regions:
-        if not re.fullmatch(r'-?\d+,-?\d+(;-?\d+,-?\d+)*', args.regions):
-            raise RuntimeError('Regions must be a semicolon-separated list of chunk X,Z pairs')
-        runtime.property.append(f'chunkprofile.regions={args.regions}')
+    runtime = _runtime(args, target, cfg, collector, instance_properties, restart, wetland_sites, biome_review, jar)
     _, native_jars, _ = launch.production_libraries(runtime.libraries)
     # The extractor deliberately requires a new directory. Keep the first
     # lifecycle's native files intact when launching the independent reload.
     natives = target / ('restart-natives' if restart else 'natives')
     launch.extract_natives(native_jars, natives)
     command = launch.make_command(runtime, target, natives)
+    settings = _process_settings(args, manifest, restart, launch.sha256(jar), cfg, collector,
+                                 instance_properties, wetland_sites, wetland_baseline, biome_review)
+    settings['runtime'] = reuse.runtime_evidence(launch, command, target)
     (target / 'logs').mkdir(exist_ok=True)
     with (target / 'logs' / launcher_name).open('w', encoding='utf-8') as log:
+        _require_game(args)
         process = subprocess.Popen(command, cwd=target, stdout=log, stderr=subprocess.STDOUT, creationflags=FLAGS)
-    save(target / process_name, {'pid': process.pid, 'start_epoch': time.time(), 'diagnostic_sha256': launch.sha256(jar),
-        'side': args.side, 'chunk_x': args.chunk_x, 'chunk_z': args.chunk_z, 'prefetch': 8,
-        'regions': args.regions, 'shaders_disabled_for_diagnostic': manifest.get('shaders_disabled_for_diagnostic', False),
-        'request_telemetry': args.request_telemetry,
-        'streams_settle_seconds': args.streams_settle_seconds,
-        'settle_seconds': args.settle,
-        'phase_timeout_seconds': args.phase_timeout,
-        'streams_ground_marine': args.streams_ground_marine,
-        'streams_batch_sampling': args.streams_batch_sampling,
-        'streams_ground_marine_audit': args.streams_ground_marine_audit,
-        'fastnoise_biome_audit': fastnoise_biome_audit,
-        'wetland_spatial_audit': wetland_spatial_audit,
-        'wetland_terrain_review': wetland_terrain_review,
-        'wetland_sites': wetland_sites,
-        'wetland_baseline': wetland_baseline,
-        'biome_review_plan': None if biome_review is None else str(biome_review['path']),
-        'biome_review_plan_sha256': None if biome_review is None else biome_review['sha256'],
-        'biome_capture_tool_fingerprint': None if biome_review is None else biome_review['capture_tool_fingerprint'],
-        'biome_review_diagnostic_jar_sha256': None if biome_review is None else biome_review['diagnostic_jar_sha256'],
-        'restart': restart,
-        'streams_ablation': streams_ablation,
-        'copied_streams_cache': manifest.get('streams_cache', {'enabled': False}),
-        'generation_trace_sites': standalone_trace_sites, 'generation_trace_only': trace_only,
-        'generation_trace_min_y': trace_min_y,
-        'heap_min_mib':runtime.heap_min_mib, 'heap_max_mib':runtime.heap_max_mib})
+    save(target / process_name, {'pid': process.pid, 'start_epoch': time.time(), **settings})
     print(f'Launched isolated chunk profile PID {process.pid}', flush=True)
     gpu = None
     gpu_stream = (target / gpu_name).open('w', encoding='utf-8')
@@ -1338,9 +1692,19 @@ def main():
     p.add_argument('action',choices=['prepare','run','restart'])
     p.add_argument('name')
     p.add_argument('--keep-inputs', action='store_true', help='keep the completed fixture runtime files for an active comparison')
+    p.add_argument('--archive-trial', action='store_true',
+                   help='archive the measured chunks of a newly completed one-shot pre218 run and remove its private world')
     p.add_argument('--world')
     p.add_argument('--no-shaders', action='store_true', help='disable only Iris shaders in the prepared private clone')
+    p.add_argument('--keep-structure-templates', action='store_true',
+                   help='retain vanilla structure templates by disabling ModernFix dynamic loading only in this clone')
     p.add_argument('--td-jar', help='built Terrain Diffusion NeoForge JAR to use only in this new clone')
+    p.add_argument('--terrain-addon', type=Path, help='add a terrain extension or replace the pinned installed rpg-lane only in a fresh pre218 clone')
+    p.add_argument('--update-addon', action='store_true', help='refresh only the add-on of a never-launched pre218 clone')
+    p.add_argument('--fresh-streams-3', action='store_true',
+                        help='start a new pre218 world with the same seed but no old 2.x river markers')
+    p.add_argument('--verify-terrain-columns', action='store_true',
+                   help='run both terrain column algorithms during an add-on correctness trial')
     p.add_argument('--decoder-fp16', help='reviewed FP16 decoder .onnx used only in this new clone')
     p.add_argument('--decoder-precision', choices=('fp32',),
                    help='force this decoder precision only in a new clone')
@@ -1385,7 +1749,27 @@ def main():
     p.add_argument('--chunk-z',type=int,default=1024)
     p.add_argument('--settle',type=int,choices=range(0,301),default=45)
     p.add_argument('--timeout',type=int,default=1500)
+    for flag, help_text in (('force', 'measure again in a fresh fixture without overwriting retained results'),
+                            ('offline-only', 'only validate inputs, prior evidence and offline checks'),
+                            ('plan', 'inspect inputs and matching evidence without executing or writing')):
+        p.add_argument('--' + flag, action='store_true', help=help_text,
+                       default=os.getenv('MC_TEST_' + flag.upper().replace('-', '_')) == '1')
     args=p.parse_args()
+    if args.archive_trial and (args.keep_inputs or args.action == 'restart' or
+            (args.action == 'prepare' and not (args.offline_only or args.plan))):
+        p.error('--archive-trial is for one-shot runs, not restarts or retained input copies')
+    if args.terrain_addon and args.action != 'prepare':
+        p.error('--terrain-addon belongs to prepare')
+    if args.fresh_streams_3 and args.action != 'prepare':
+        p.error('--fresh-streams-3 belongs to prepare')
+    if args.verify_terrain_columns and args.action != 'run' and not (
+            args.action == 'prepare' and (args.offline_only or args.plan)):
+        p.error('--verify-terrain-columns belongs to run')
+    if args.action != 'prepare' and any((args.world, args.no_shaders, args.td_jar,
+                                         args.decoder_fp16, args.decoder_precision, args.without_streams)):
+        p.error('world, shaders, TD, decoder and Streams removal options belong to prepare')
+    if args.timeout <= 0:
+        p.error('--timeout must be positive')
     if args.action == 'prepare' and args.keep_inputs:
         p.error('--keep-inputs belongs to run or restart')
     if args.generation_trace_only and (args.action != 'run' or not args.generation_trace_sites):
@@ -1394,14 +1778,19 @@ def main():
         p.error('--generation-trace-sites is only valid with run')
     if args.generation_trace_min_y is not None and (args.action != 'run' or not -2032 <= args.generation_trace_min_y <= 2011):
         p.error('--generation-trace-min-y requires run and a 21-block window within -2032..2031')
+    if args.update_addon and args.action != 'prepare':
+        p.error('--update-addon is only valid with prepare')
     if args.action != 'prepare' and args.copy_streams_cache:
         p.error('--copy-streams-cache is only valid with prepare')
+    if args.action != 'prepare' and args.keep_structure_templates:
+        p.error('--keep-structure-templates is only valid with prepare')
     if not 0 <= args.streams_settle_seconds <= 900:
         p.error('--streams-settle-seconds must be from 0 through 900')
     if not 30 <= args.phase_timeout <= 1800:
         p.error('--phase-timeout must be from 30 through 1800')
-    WORK.mkdir(parents=True,exist_ok=True)
-    with exclusive_lock(ROOT):
+    if not args.plan:
+        WORK.mkdir(parents=True,exist_ok=True)
+    with nullcontext() if args.plan else exclusive_lock(ROOT):
         if args.action == 'prepare':
             prepare(args)
         else:

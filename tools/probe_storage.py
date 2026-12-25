@@ -11,6 +11,7 @@ import re
 import json
 import os
 import shutil
+import stat
 import sys
 import time
 import uuid
@@ -26,9 +27,15 @@ SCHEMA = 1
 RUNTIME_ARCHIVE_SCHEMA = 2
 
 def _link(path: Path) -> bool:
-    return path.is_symlink() or (hasattr(path, 'is_junction') and path.is_junction())
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 def _root(root: Path) -> Path:
+    if '..' in root.parts:
+        raise ValueError('path traversal is not allowed')
     for component in (root.absolute(), *root.absolute().parents):
         if _link(component):
             raise ValueError('linked workspace root')
@@ -131,14 +138,10 @@ def _models(root: Path, run: Path) -> list[dict]:
         models.append({'path': _rel(root, path), 'name': name, 'bytes': before.st_size, 'mtime_ns': before.st_mtime_ns, 'sha256': digest})
     return models
 
-def _objects(root: Path, *, create: bool = False) -> Path:
-    p = _regular(root / 'build' / 'probe-inputs' / 'models', root)
-    if create:
-        p.mkdir(parents=True, exist_ok=True)
-    return p
-
 def _object(root: Path, model: dict) -> int:
-    p = _objects(root, create=True) / (model['sha256'] + '.onnx')
+    from probe_store import object_path
+    p = object_path(root, 'models', model['sha256'], write=True)
+    p.parent.mkdir(parents=True, exist_ok=True)
     if os.path.lexists(p):
         if _link(p) or p.stat().st_nlink != 1 or p.stat().st_size != model['bytes'] or (sha256(p) != model['sha256']):
             raise ValueError('corrupt retained model')
@@ -288,6 +291,7 @@ def maintain(root: Path, family: str, runs: list[Path], *, keep_inputs: bool=Fal
             'keep_latest': keep_latest}
 
 def restore(root: Path, run: Path) -> dict:
+    from probe_store import object_path
     from runtime_inputs import restore_inputs
     root = _root(root)
     family = run.parent.name
@@ -310,9 +314,8 @@ def restore(root: Path, run: Path) -> dict:
             raise ValueError('invalid archive model path')
         seen.add(item['name'])
         target = root / item['path']
-        source = _objects(root) / (item['sha256'] + '.onnx')
+        source = object_path(root, 'models', item['sha256'])
         _regular(target, root)
-        _regular(source, root)
         if _link(source) or not source.is_file() or source.stat().st_nlink != 1 or (source.stat().st_size != item['bytes']) or (sha256(source) != item['sha256']):
             raise ValueError('retained model mismatch')
         if os.path.lexists(target):
@@ -399,7 +402,7 @@ def main() -> None:
         sub.add_parser(name).add_argument('run')
     sub.add_parser('inventory')
     args = parser.parse_args()
-    root = Path(__file__).resolve().parents[1]
+    root = _root(Path(__file__).absolute().parents[1])
     from probe_suite import exclusive_lock
     if args.command == 'inventory':
         result = inventory(root)

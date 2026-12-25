@@ -25,9 +25,18 @@ public class TerrainDiffusionMc {
     public static final String MOD_ID = "terrain-diffusion-mc";
     public static final String FML_MOD_ID = "terrain_diffusion_mc";
     private static final Logger LOG = LoggerFactory.getLogger(TerrainDiffusionMc.class);
+    private final boolean nativeStreams;
 
     public TerrainDiffusionMc(IEventBus modEventBus) {
         LOG.info("Initializing terrain-diffusion-mc for NeoForge");
+        var mods = net.neoforged.fml.loading.FMLLoader.getLoadingModList().getMods();
+        nativeStreams = java.util.stream.Stream.of("streamsreflowing", "reflowing").allMatch(id ->
+                mods.stream().anyMatch(mod -> id.equals(mod.getModId())
+                        && "3.0.0-pre218".equals(mod.getVersion().toString())));
+        if (nativeStreams) {
+            com.github.xandergos.terraindiffusionmc.world.ecology.StreamsWetlandCleanup.enable();
+            new com.github.xandergos.terraindiffusionmc.compat.streams.StreamsFallGrass();
+        }
         com.github.xandergos.terraindiffusionmc.world.ecology.GreeneriesSoilPolicy.setNativeWorldgenPolicyEnabled(
                 net.neoforged.fml.loading.FMLLoader.getLoadingModList().getMods().stream()
                         .anyMatch(mod -> "greeneries".equals(mod.getModId())));
@@ -68,6 +77,16 @@ public class TerrainDiffusionMc {
                 net.minecraft.server.packs.repository.PackSource.BUILT_IN,
                 net.neoforged.fml.ModList.get().isLoaded("t_and_t"),
                 net.minecraft.server.packs.repository.Pack.Position.TOP);
+
+        // Core 3 supplies the hydraulic bank styles. Older carvers also read
+        // no_bank_grass, so keep these tags out of their saved worlds.
+        if (nativeStreams) {
+            event.addPackFinders(ResourceLocation.fromNamespaceAndPath(FML_MOD_ID, "compat/td_streams_banks"),
+                    net.minecraft.server.packs.PackType.SERVER_DATA,
+                    net.minecraft.network.chat.Component.literal("Terrain Diffusion 강변 지형"),
+                    net.minecraft.server.packs.repository.PackSource.BUILT_IN, true,
+                    net.minecraft.server.packs.repository.Pack.Position.BOTTOM);
+        }
 
         if (net.neoforged.fml.ModList.get().isLoaded("naturalist")) {
             event.addPackFinders(ResourceLocation.fromNamespaceAndPath(FML_MOD_ID, "compat/td_naturalist_habitats"),

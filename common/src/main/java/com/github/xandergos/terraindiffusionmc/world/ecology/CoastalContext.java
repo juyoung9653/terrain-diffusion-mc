@@ -1,5 +1,6 @@
 package com.github.xandergos.terraindiffusionmc.world.ecology;
 
+import com.github.xandergos.terraindiffusionmc.pipeline.ShoreClassifier;
 import com.github.xandergos.terraindiffusionmc.pipeline.WetlandEcology;
 import com.github.xandergos.terraindiffusionmc.world.HeightConverter;
 import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSources;
@@ -8,11 +9,12 @@ import net.minecraft.world.level.chunk.ChunkGenerator;
 import java.util.HashMap;
 import java.util.Map;
 
-/** Immutable, tile-stable mangrove coast field shared by sediment and lilies. */
+/** Immutable, tile-stable coast field shared by sediment and lilies. */
 final class CoastalContext {
     private static final int SEDIMENT_LATTICE = 12;
 
-    record Sample(float weighted, float peak, float concavity, float marineFraction) {
+    record Sample(float weighted, float peak, float concavity, float marineFraction,
+                  float rockFraction, float gravelFraction) {
         float affinity(int depth) {
             return FeatureEcologyMath.coastalMangroveAffinity(weighted, peak, depth, concavity);
         }
@@ -39,7 +41,7 @@ final class CoastalContext {
         int dz = Math.round(18 * (FeatureEcologyMath.broadPatch(seed ^ 0x53484f52455aL, x, z, 28) - .5f));
         float[] field = new float[49];
         float peak = 0, heights = 0, total = 0, center = 0;
-        float marine = 0;
+        float marine = 0, rock = 0, gravel = 0;
         for (int iz = 0; iz < 7; iz++) for (int ix = 0; ix < 7; ix++) {
             NaturalEcology.SurfaceSample surface = surface(x + (ix - 3) * 6, z + (iz - 3) * 6);
             if (surface == null) continue;
@@ -48,6 +50,10 @@ final class CoastalContext {
             float weight = (ix == 3 ? 4 : ix < 3 ? ix + 1 : 7 - ix)
                     * (iz == 3 ? 4 : iz < 3 ? iz + 1 : 7 - iz);
             if (surface.climate().biomeId() == 0 && surface.elevation() < 0) marine += weight;
+            // Reuse the bathymetry footprint. Nearby bare rock and shingle can
+            // supply the shallows even when the destination itself is ocean.
+            if (surface.terrainBiomeId() == ShoreClassifier.STONY_SHORE) rock += weight;
+            if (ShoreClassifier.isGravel(surface.terrainBiomeId())) gravel += weight;
             // SurfaceSample elevation is pipeline metres. Convert each sample
             // through the active world scale before comparing local relief.
             short meters = (short) surface.elevation();
@@ -65,7 +71,8 @@ final class CoastalContext {
             peak = Math.max(peak, mangrove);
         }
         return new Sample(FeatureEcologyMath.coastalMangroveSupport(field), peak,
-                total == 0 ? 0 : heights / total - center, total == 0 ? 0 : marine / total);
+                total == 0 ? 0 : heights / total - center, total == 0 ? 0 : marine / total,
+                total == 0 ? 0 : rock / total, total == 0 ? 0 : gravel / total);
     }
 
     /** Sediment-only interpolation; groundcover retains {@link #sample}. */
@@ -79,8 +86,9 @@ final class CoastalContext {
         return new Sample(bilerp(nw.weighted, ne.weighted, sw.weighted, se.weighted, localX, localZ),
                 bilerp(nw.peak, ne.peak, sw.peak, se.peak, localX, localZ),
                 bilerp(nw.concavity, ne.concavity, sw.concavity, se.concavity, localX, localZ),
-                bilerp(nw.marineFraction, ne.marineFraction, sw.marineFraction, se.marineFraction,
-                        localX, localZ));
+                bilerp(nw.marineFraction, ne.marineFraction, sw.marineFraction, se.marineFraction, localX, localZ),
+                bilerp(nw.rockFraction, ne.rockFraction, sw.rockFraction, se.rockFraction, localX, localZ),
+                bilerp(nw.gravelFraction, ne.gravelFraction, sw.gravelFraction, se.gravelFraction, localX, localZ));
     }
 
     private Sample sedimentNode(int cellX, int cellZ, long seed) {
@@ -98,7 +106,7 @@ final class CoastalContext {
         return north + (south - north) * z;
     }
 
-    private NaturalEcology.SurfaceSample surface(int x, int z) {
+    NaturalEcology.SurfaceSample surface(int x, int z) {
         long key = ((long) x << 32) ^ (z & 0xffffffffL);
         NaturalEcology.SurfaceSample result = cache.get(key);
         if (result != null) return result;

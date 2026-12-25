@@ -4,12 +4,15 @@ Run from any directory: ``python tools/structure_placement/run_fast_tests.py``.
 Use ``--only placement village`` for a fixed subset, or ``--jobs 1`` for a
 sequential baseline. Each child keeps its existing output directory; the lock
 prevents two instances of this launcher from writing those directories at once.
+Verified logs can be reused. Use --force to repeat unchanged checks or --plan
+to inspect what would run. All these checks are offline, including Java tests.
 """
 
 from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import nullcontext
 from dataclasses import dataclass
 import json
 import os
@@ -19,6 +22,11 @@ import sys
 import threading
 import time
 import uuid
+
+if __package__:
+    from . import fast_test_inputs
+else:
+    import fast_test_inputs
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -127,38 +135,52 @@ class LauncherLock:
 
 
 def run_checks(checks: list[Check], jobs: int, report_dir: Path,
-               streams_jar: Path | None) -> tuple[list[dict], int]:
+               streams_jar: Path | None, *, plan: bool = False, force: bool = False,
+               require_report: bool = False) -> tuple[list[dict], int]:
     """Run all selected checks, preserving selection order in the results."""
     active = 0
     maximum = 0
     guard = threading.Lock()
+    inventory = fast_test_inputs.Inventory(_cache_dirs())
+    plan = plan or os.getenv("MC_TEST_PLAN") == "1"
 
     def run_one(check: Check) -> dict:
-        nonlocal active, maximum
         argv = command(check, streams_jar)
         log = report_dir / f"{check.id}.log"
         started = time.monotonic()
-        with guard:
-            active += 1
-            maximum = max(maximum, active)
-        try:
-            with log.open("wb") as output:
-                try:
-                    process = subprocess.run(
-                        argv, cwd=ROOT, stdout=output, stderr=subprocess.STDOUT,
-                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
-                        check=False,
-                    )
-                    code = process.returncode
-                except OSError as exc:
-                    output.write(f"Unable to start {argv[0]}: {exc}\n".encode("utf-8", errors="replace"))
-                    code = 127
-        finally:
+
+        def launch() -> int:
+            nonlocal active, maximum
             with guard:
-                active -= 1
-        return {"id": check.id, "status": "passed" if code == 0 else "failed",
+                active += 1
+                maximum = max(maximum, active)
+            try:
+                with log.open("xb") as output:
+                    try:
+                        process = subprocess.run(
+                            argv, cwd=ROOT, stdout=output, stderr=subprocess.STDOUT,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
+                            check=False,
+                        )
+                        code = process.returncode
+                    except OSError as exc:
+                        output.write(f"Unable to start {argv[0]}: {exc}\n".encode("utf-8", errors="replace"))
+                        code = 127
+            finally:
+                with guard:
+                    active -= 1
+            return code
+
+        result = fast_test_inputs.execute(check, argv, streams_jar, report_dir, inventory, launch,
+                                          force=force, plan=plan, require_report=require_report)
+        origin = result.pop("status")
+        if plan:
+            return dict(id=check.id, status="planned", command=argv,
+                        reason=result.pop("reason", "재사용 가능" if "source_log" in result else "실행 필요"), **result)
+        code = result.pop("exit_code", 0)
+        return {"id": check.id, "status": "passed" if code == 0 else "failed", "verification": origin,
                 "exit_code": code, "elapsed_seconds": round(time.monotonic() - started, 3),
-                "command": argv, "log": str(log)}
+                "command": argv, "log": str(log), **result}
 
     by_id = {}
     with ThreadPoolExecutor(max_workers=jobs) as pool:
@@ -169,10 +191,12 @@ def run_checks(checks: list[Check], jobs: int, report_dir: Path,
                 by_id[check.id] = future.result()
             except Exception as exc:
                 log = report_dir / f"{check.id}.log"
-                log.write_text(f"Launcher error: {exc!r}\n", encoding="utf-8")
+                if not plan and not log.exists():
+                    with log.open("x", encoding="utf-8") as output:
+                        output.write(f"Launcher error: {exc!r}\n")
                 by_id[check.id] = {"id": check.id, "status": "failed", "exit_code": 127,
                                    "elapsed_seconds": None, "command": command(check, streams_jar),
-                                   "log": str(log)}
+                                   "log": None if plan else str(log), "reason": str(exc)}
     return [by_id[check.id] for check in checks], maximum
 
 
@@ -184,7 +208,11 @@ def main(argv: list[str] | None = None) -> int:
                         metavar="ID", help="run exactly these check IDs; missing prerequisites are errors")
     parser.add_argument("--streams-jar", type=Path, help="inspected Streams Reflowing JAR for preflight")
     parser.add_argument("--list", action="store_true", help="list check IDs and availability, then exit")
+    parser.add_argument("--plan", action="store_true", help="check reuse without launching tests or writing reports")
+    parser.add_argument("--force", action="store_true", help="ignore previously verified results")
+    parser.add_argument("--offline-only", action="store_true", help="all checks here are offline")
     args = parser.parse_args(argv)
+    plan = args.plan or os.getenv("MC_TEST_PLAN") == "1"
     if not 1 <= args.jobs <= MAX_JOBS:
         parser.error(f"--jobs must be between 1 and {MAX_JOBS}")
     if args.only and len(args.only) != len(set(args.only)):
@@ -207,25 +235,30 @@ def main(argv: list[str] | None = None) -> int:
                for check, reason in missing if reason]
 
     try:
-        with LauncherLock(REPORT_ROOT / ".launcher.lock"):
+        with nullcontext() if plan else LauncherLock(REPORT_ROOT / ".launcher.lock"):
             report_dir = REPORT_ROOT / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
-            report_dir.mkdir(parents=True)
+            if not plan:
+                report_dir.mkdir(parents=True)
             start = time.monotonic()
-            results, maximum = run_checks(runnable, args.jobs, report_dir, streams_jar)
+            results, maximum = run_checks(runnable, args.jobs, report_dir, streams_jar,
+                                          plan=plan, force=args.force, require_report=True)
             ordered = {row["id"]: row for row in (*results, *skipped)}
             report = {"jobs": args.jobs, "max_concurrency": maximum,
                       "wall_seconds": round(time.monotonic() - start, 3),
                       "results": [ordered[check.id] for check in selected]}
             report_file = report_dir / "report.json"
-            report_file.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+            if not plan:
+                report_file.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     except RuntimeError as exc:
         print(f"fast-tests: {exc}", file=sys.stderr)
         return 2
 
     for row in report["results"]:
         detail = row.get("reason") or f"exit={row['exit_code']} elapsed={row['elapsed_seconds']}s"
+        if "verification" in row:
+            detail += " " + row["verification"]
         print(f"{row['id']}: {row['status']} ({detail})")
-    print(f"wall={report['wall_seconds']}s max_concurrency={maximum} report={report_file}")
+    print(f"wall={report['wall_seconds']}s max_concurrency={maximum} report={'-' if plan else report_file}")
     return 1 if any(row["status"] == "failed" for row in results) else 0
 
 

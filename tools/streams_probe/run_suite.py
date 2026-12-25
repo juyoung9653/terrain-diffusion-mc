@@ -22,8 +22,9 @@ from streams_probe.preflight import coordinate_pairs, select_chunks, validate_fi
 from streams_probe.restart_snapshot import capture_snapshot, compare_snapshots
 from streams_probe.tree_ground_runtime import validate_tree_ground_runtime
 from streams_probe.aquatic_preflight import validate_aquatic_fixture
-from streams_probe.compat_preflight import validate_streams_compat
+from streams_probe.compat_preflight import STREAMS_300, validate_streams_compat
 from streams_probe.release_checks import diagnostic_inputs
+import probe_reuse
 
 
 def cold_audit_receipt(path: Path, *, weather: bool, spatial: bool,
@@ -80,6 +81,40 @@ def native_water_settlement_receipt(path: Path, *, expected: set[str]) -> str:
     if tickable != len(expected) or selected != len(expected):
         return "native_water_settlement_chunk_count_mismatch"
     return "success"
+
+
+def native_streams_receipt(path: Path, *, count: int) -> str:
+    """Match the plan transects to FULL chunks and post-settlement water evidence."""
+    try:
+        rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        survey, = [row for row in rows if row["event"] == "native_streams_survey"]
+        water, = [row for row in rows if row["event"] == "native_streams_water"]
+        settled, = [row for row in rows if row["event"] == "native_water_settled"]
+        chunks = [row["chunk"] for row in rows if row["event"] == "chunk"]
+        if (len(set(chunks)) != count or len(chunks) != count or chunks != water["chunks"]
+                or f'{survey["x"] // 16},{survey["z"] // 16}' not in chunks):
+            return "native_streams_chunk_mismatch"
+        spans = [n for line in survey["lines"] for n in line["sampledSpans"]]
+        if (survey["status"] != "selected" or len(survey["lines"]) != 18
+                or survey["platesReady"] is not True or survey["surveyPlates"] < 1
+                or survey["samples"] != 18432 or survey["step"] != 4 or survey["radius"] != 2048
+                or not 0 < survey["crossings"] == len(spans)
+                or any(type(n) is not int or not 0 < n <= 4096 or n % 4 for n in spans)
+                or not 0 < survey["channelSamples"] == sum(spans) // 4 <= survey["samples"]
+                or not survey["plannedFullWidthBlocks"] == 2 * survey["planWidth"] > 0
+                or not survey["tracedBlocks"] >= 0):
+            return "native_streams_survey_invalid"
+        if (water["status"] != "passed" or rows.index(water) <= rows.index(settled)
+                or water["settledTicks"] != int(settled["endTick"]) - int(settled["startTick"])
+                or type(water["waterAtPlannedY"]) is not int or type(water["plannedInlandColumns"]) is not int
+                or not 0 < water["waterAtPlannedY"] <= water["plannedInlandColumns"] <= count * 256
+                or water["centerWet"] is not True or not water["wetWidthBlocks"] >= 1
+                or type(water["widthClipped"]) is not bool or water["centerY"] <= survey["seaLevel"]
+                or not 0.5 < water["wetFraction"] == water["waterAtPlannedY"] / water["plannedInlandColumns"]):
+            return "native_streams_water_missing"
+        return native_water_settlement_receipt(path, expected=set(chunks))
+    except (OSError, UnicodeError, ValueError, KeyError, TypeError):
+        return "native_streams_receipt_invalid"
 
 
 def river_regression_receipt(path: Path, *, expected: set[str]) -> str:
@@ -424,6 +459,9 @@ def surface_checks(run: Path, args, check_receipt):
                 raise ValueError("runtime preflight requires --java-home with a JDK containing javap")
             java_home = str(Path(javap).resolve().parent.parent)
         state["streams_compat_preflight"] = validate_streams_compat(ROOT, run, Path(java_home))
+        if (getattr(args, "native_streams_audit", False)
+                and state["streams_compat_preflight"]["version"] != STREAMS_300):
+            raise ValueError(f"native-streams-audit requires Streams {STREAMS_300}")
         if not dry_run:
             atomic_json(run / "streams-compat-preflight.json", state["streams_compat_preflight"])
         if getattr(args, "aquatic_placement_audit", False):
@@ -503,7 +541,11 @@ def surface_checks(run: Path, args, check_receipt):
             status = plan_audit_receipt(path, expected=expected, started_ns=state["started_ns"])
             if status != "success":
                 return status
-        if getattr(args, "settle_water", False):
+        if getattr(args, "native_streams_audit", False):
+            status = native_streams_receipt(path, count=args.max_chunks)
+            if status != "success":
+                return status
+        elif getattr(args, "settle_water", False):
             status = native_water_settlement_receipt(path, expected=expected)
             if status != "success":
                 return status
@@ -640,6 +682,7 @@ def short_tunnel_receipt(path: Path) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    probe_reuse.add_controls(parser)
     parser.add_argument("names", nargs="+", help="prepared names under build/streams-probe")
     parser.add_argument("--gradle-user-home", required=True)
     parser.add_argument("--java-home", default=default_java_home())
@@ -688,7 +731,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--plan-audit", action="store_true",
                         help="record native channel distance, width, and water evidence")
     parser.add_argument("--settle-water", action="store_true",
-                        help="require native water settlement for 100 ticks in fixed chunks")
+                        help="require native water settlement for 100 ticks")
+    parser.add_argument("--native-streams-audit", action="store_true",
+                        help="discover inland Streams 3 channels and measure actual water after settlement")
     parser.add_argument("--river-bed-material-audit", action="store_true",
                         help="after --settle-water, reject actual water bottoms on grass blocks")
     parser.add_argument("--structure-spacing-site", metavar="STRUCTURE@CHUNK_X,CHUNK_Z",
@@ -737,7 +782,10 @@ def main(argv: list[str] | None = None) -> int:
         explicit_chunks = args.chunks
         args.chunks = select_chunks(args.chunks, args.block_sites, args.max_chunks)
         args.surface_audit = args.surface_audit or args.verify_restart
-        if args.settle_water and not args.chunks:
+        if args.native_streams_audit and (not args.settle_water or args.chunks or args.plan_audit
+                or args.surface_audit or args.network_audit or args.topology_audit or args.natural_rivers is not None):
+            raise ValueError("native-streams-audit requires --settle-water and automatic route discovery without 2.x audits")
+        if args.settle_water and not args.chunks and not args.native_streams_audit:
             raise ValueError("settle-water requires fixed chunks or block-sites")
         if args.river_bed_material_audit and (not args.settle_water or not args.chunks):
             raise ValueError("river-bed-material-audit requires --settle-water and fixed chunks or block-sites")
@@ -845,6 +893,8 @@ def main(argv: list[str] | None = None) -> int:
                             f"-PtdProbe.bankTraceMaxY={args.bank_trace_max_y}"))
         if args.plan_audit:
             options.append("-PtdProbe.planAudit=true")
+        if args.native_streams_audit:
+            options.append("-PtdProbe.nativeStreamsAudit=true")
         if args.settle_water:
             options.append("-PtdProbe.settleWater=true")
         if args.river_bed_material_audit:
@@ -911,7 +961,7 @@ def main(argv: list[str] | None = None) -> int:
             check_receipt = short_tunnel_receipt
         jobs = []
         checks = [surface_checks(run, args, check_receipt) for run in runs]
-        if args.preflight_only:
+        if args.preflight_only and not probe_reuse.modes(plan=args.plan)[2]:
             with exclusive_lock(ROOT):
                 for run, (prepare, _) in zip(runs, checks):
                     prepare(dry_run=True)
@@ -925,9 +975,9 @@ def main(argv: list[str] | None = None) -> int:
                                                        f"-PtdProbeDir={run}", *run_options], args.daemon,
                                            neoforge_version=args.neoforge_version),
                             run / "world/td-streams-probe.jsonl", check, prepare,
-                            diagnostic_inputs=diagnostic_inputs(ROOT)))
+                            diagnostic_inputs=diagnostic_inputs(ROOT), preflight_only=partial(prepare, dry_run=True)))
         return run_suite(ROOT, "streams-probe", jobs, environment(args.java_home, args.gradle_user_home),
-                         keep_inputs=args.keep_inputs)
+                         keep_inputs=args.keep_inputs, **probe_reuse.controls(args, __file__))
     except (ValueError, RuntimeError, OSError, KeyError, TypeError) as exc:
         parser.error(str(exc))
 

@@ -60,6 +60,16 @@ class CompatPreflightTest(unittest.TestCase):
             compat_preflight.validate_streams_compat(self.root, self.run, self.jdk, execute=execute)
         self.assertEqual(len(calls), 2)
 
+    def test_native_preview_requires_reviewed_bytes_without_legacy_hooks(self):
+        jar = self.streams(version=compat_preflight.STREAMS_300)
+        with self.assertRaisesRegex(ValueError, "reviewed distribution"):
+            compat_preflight.validate_streams_compat(self.root, self.run, self.jdk)
+        with mock.patch.object(compat_preflight, "STREAMS_300_SHA256", compat_preflight._sha256(jar)):
+            child = mock.Mock()
+            result = compat_preflight.validate_streams_compat(self.root, self.run, self.jdk, execute=child)
+            self.assertEqual(result["status"], "passed")
+            child.assert_not_called()
+
     def test_missing_duplicate_and_future_versions_are_rejected(self):
         self.assertIsNone(compat_preflight.find_streams_jar(self.root / "absent-mods"))
         with self.assertRaisesRegex(ValueError, "no Streams"):

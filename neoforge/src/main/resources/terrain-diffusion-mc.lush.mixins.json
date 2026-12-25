@@ -4,6 +4,6 @@
   "package": "com.github.xandergos.terraindiffusionmc.mixin",
   "plugin": "com.github.xandergos.terraindiffusionmc.compat.lush.LushVegetationMixinPlugin",
   "compatibilityLevel": "JAVA_21",
-  "mixins": ["LushVegetationFeatureMixin"],
+  "mixins": ["LushVegetationFeatureMixin", "LushMushroomScatterFeatureMixin"],
   "injectors": { "defaultRequire": 1 }
 }

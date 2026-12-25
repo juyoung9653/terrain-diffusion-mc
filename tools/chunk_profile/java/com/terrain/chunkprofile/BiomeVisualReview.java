@@ -732,10 +732,12 @@ public final class BiomeVisualReview {
                             camera.yaw, camera.pitch, "fixed reference", null, null, null));
                 } else {
                     ViewTarget sideTarget = inspectionTarget(selected.inspection, actual, currentInspectionEndpoints, false);
+                    // The first aerial frame can arrive while the integrated server is
+                    // still waiting for surrounding chunks after the teleport.
                     List<Vec3> contextTargets = !currentProfile.isEmpty() ? profileTargets(currentProfile)
-                            : server.submit(() -> rootTargets(level, captureActual, selected.inspection)).get(30, TimeUnit.SECONDS);
+                            : server.submit(() -> rootTargets(level, captureActual, selected.inspection)).get(120, TimeUnit.SECONDS);
                     Camera side = server.submit(() -> openSideCamera(level, sideTarget.x, sideTarget.z,
-                            (int) Math.floor(sideTarget.y), contextTargets)).get(30, TimeUnit.SECONDS);
+                            (int) Math.floor(sideTarget.y), contextTargets)).get(120, TimeUnit.SECONDS);
                     images.add(capture(selected, runId, "side", side.x, side.y, side.z,
                             aimYaw(side.x, side.z, sideTarget.x + .5, sideTarget.z + .5),
                             aimPitch(side.x, side.y + 1.62, side.z, sideTarget.x + .5, sideTarget.y, sideTarget.z + .5), side.obstruction, side.lineOfSight,

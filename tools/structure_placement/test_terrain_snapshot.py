@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from prepare_fixture import _sha256
@@ -70,6 +71,18 @@ class TerrainSnapshotTest(unittest.TestCase):
         request = json.loads((self.snapshot / "request.json").read_text())
         self.assertIn("mods/infinitetensor.jar", request["files"]["fixture"])
         self.assertNotIn("config/terrain-diffusion-structures.json", request["files"]["fixture"])
+
+    def test_offline_plan_does_not_make_a_recording(self) -> None:
+        planned = prepare_snapshot(self.root, self.run, self.snapshot, "record", dry_run=True)
+        self.assertFalse(self.snapshot.parent.exists())
+        self.assertEqual(planned, self._record())
+        self.assertEqual(planned, prepare_snapshot(self.root, self.run, self.snapshot, "replay", dry_run=True))
+
+    def test_reported_tile_link_is_refused_without_link_privileges(self) -> None:
+        self._record()
+        with patch("terrain_snapshot.is_link", side_effect=lambda path: path.name == "0_0.tile"):
+            with self.assertRaisesRegex(ValueError, "unexpected snapshot entry"):
+                prepare_snapshot(self.root, self.run, self.snapshot, "replay", dry_run=True)
 
     def test_protected_source_changes_and_new_inputs_invalidate(self) -> None:
         self._record()

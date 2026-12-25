@@ -9,6 +9,11 @@ from pathlib import Path
 import re
 import shutil
 
+if __package__:
+    from .compat_preflight import STREAMS_300
+else:
+    from compat_preflight import STREAMS_300
+
 ROOT = Path(__file__).resolve().parents[2]
 RUNS = ROOT / "build" / "streams-probe"
 NEOFORGE_VERSION = re.compile(r"\d+\.\d+\.\d+")
@@ -66,7 +71,7 @@ def main() -> None:
     parser.add_argument("--scale", type=int, choices=SCALE_RANGE, default=2,
                         help="Explicit TD world scale for this fresh fixture (default: 2)")
     parser.add_argument("--streams-version", default="2.13.1",
-                        choices=["2.13.1", "2.13.5", "2.13.8", "2.15.2", "2.16.2", "2.17.1", "2.17.3"])
+                        choices=["2.13.1", "2.13.5", "2.13.8", "2.15.2", "2.16.2", "2.17.1", "2.17.3", STREAMS_300])
     parser.add_argument("--neoforge-version", default="21.1.249",
                         help="NeoForge major.minor.patch version recorded in the fixture")
     parser.add_argument("--dry-floor", type=float)
@@ -84,6 +89,8 @@ def main() -> None:
         parser.error("dry-floor must be between 0 and 1")
     if args.fixed_biome and args.terralith:
         parser.error("fixed-biome and Terralith are separate experiments")
+    if args.streams_version == STREAMS_300 and (args.disable_waterways or args.dry_floor is not None):
+        parser.error("2.x properties overrides do not apply to native Streams 3")
     source = args.source.resolve(strict=True)
     run = (RUNS / args.name).resolve()
     if not run.is_relative_to(RUNS.resolve()) or run.exists():
@@ -137,8 +144,18 @@ def main() -> None:
         streams_config = properties.name
     elif args.streams_version == "2.15.2" and properties.is_file():
         streams_config = properties.name
-    for name in ["terrain-diffusion-mc.properties", streams_config]:
+    streams_configs = [streams_config]
+    if args.streams_version == STREAMS_300:
+        # Preserve native defaults, or let Core migrate the copied 2.x settings itself.
+        streams_configs = [name for name in ("reflowing.properties", "streamsreflowing.properties",
+                                            "streamsreflowing-packs.properties")
+                           if (source / "config" / name).is_file()]
+        packs = source / "config/streamsreflowing/packs"
+        streams_configs.extend(path.relative_to(source / "config").as_posix()
+                               for path in sorted(packs.glob("*.properties")) if path.is_file())
+    for name in ["terrain-diffusion-mc.properties", *streams_configs]:
         target = run / "config" / name
+        target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source / "config" / name, target)
         if name == streams_config and args.dry_floor is not None:
             content, count = re.subn(r"(?m)^(\s*wetnessDryFloor\s*=\s*)[^\r\n]+",

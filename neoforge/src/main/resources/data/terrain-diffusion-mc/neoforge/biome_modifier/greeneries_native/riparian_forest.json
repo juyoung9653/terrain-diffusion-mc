@@ -8,6 +8,9 @@
   "type": "terrain-diffusion-mc:greeneries_native_vegetation",
   "biomes": "terrain-diffusion-mc:ecology/riparian_forest",
   "features": [
-    "terrain-diffusion-mc:greeneries_native/patch_grass_forest"
+    "terrain-diffusion-mc:greeneries_native/patch_large_fern",
+    "terrain-diffusion-mc:greeneries_native/patch_grass_forest",
+    "terrain-diffusion-mc:greeneries_native/brown_mushroom_normal",
+    "terrain-diffusion-mc:greeneries_native/red_mushroom_normal"
   ]
 }

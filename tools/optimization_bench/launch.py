@@ -16,6 +16,13 @@ WORK = ROOT / "build" / "optimization-bench"; TEMPLATE = WORK / "template"; RUNS
 MC, NEO, FML, NEOFORM, ASSET_INDEX = "1.21.1", "21.1.264", "4.0.45", "20240808.144430", "17"
 OFFLINE_NAME, OFFLINE_UUID = "OptBench", "00000000-0000-0000-0000-000000000001"
 DEFAULT_JVM = ("-Xms12000M", "-Xmx12000M", "-XX:+UseZGC", "-XX:+ZGenerational")
+RPG_SHENANDOAH = (
+    "-XX:+UnlockExperimentalVMOptions", "-XX:+UseShenandoahGC",
+    "-XX:ShenandoahGCMode=generational", "-XX:+UseCompactObjectHeaders",
+    "-XX:+UseStringDeduplication", "-XX:SoftMaxHeapSize=6144M",
+    "-XX:ShenandoahUncommitDelay=10000", "-XX:ShenandoahGuaranteedYoungGCInterval=2000",
+    "-XX:ConcGCThreads=2",
+)
 
 def fail(message: str) -> None: raise RuntimeError(message)
 def require_file(path: Path, label: str) -> Path:
@@ -36,6 +43,7 @@ def jvm_args(args: argparse.Namespace) -> tuple[str, ...]:
         "g1": ("-XX:+UseG1GC",),
         "zgc": ("-XX:+UseZGC", "-XX:+ZGenerational"),
         "zgc-default": ("-XX:+UseZGC",),
+        "rpg-shenandoah": RPG_SHENANDOAH,
     }[args.collector]
     return (f"-Xms{minimum}M", f"-Xmx{maximum}M", *collector)
 def sha256(path: Path) -> str:
@@ -198,12 +206,20 @@ def reject_duplicate_onnx(target: Path, extras: list[Path]) -> None:
     if retained:
         fail("Disk ONNX companion conflicts with retained ONNX content in staged mods: " + ", ".join(retained))
 
+def runtime_folders(args: argparse.Namespace, target: Path) -> Iterable[Path]:
+    source = args.instance.resolve()
+    for folder in ("terrain-diffusion-models", "globalresources", "datapacks"):
+        origin = source / folder
+        if not origin.is_dir() or (target / folder).exists():
+            continue
+        if folder == "terrain-diffusion-models" or sum(p.stat().st_size for p in origin.rglob("*") if p.is_file()) <= 128 * 1024 * 1024:
+            yield origin
+
 def add_runtime_inputs(args: argparse.Namespace, target: Path) -> list[str]:
-    source = args.instance.resolve(); copied: list[str] = []
-    for folder in ("terrain-diffusion-models",):
-        if (origin := source / folder).is_dir() and not (target / folder).exists(): shutil.copytree(origin, target / folder); copied.append(folder)
-    for folder in ("globalresources", "datapacks"):
-        if (origin := source / folder).is_dir() and not (target / folder).exists() and sum(p.stat().st_size for p in origin.rglob("*") if p.is_file()) <= 128 * 1024 * 1024: shutil.copytree(origin, target / folder); copied.append(folder)
+    copied: list[str] = []
+    for origin in runtime_folders(args, target):
+        shutil.copytree(origin, target / origin.name)
+        copied.append(origin.name)
     replacements = [replace_mod(target, specification) for specification in args.replace_mod]
     config_updates = [set_config_line(target, specification) for specification in args.config_line]
     # Exact replacements must run before this guard, otherwise a same-named old
@@ -246,18 +262,24 @@ def make_command(args: argparse.Namespace, target: Path, natives: Path) -> list[
     return [str(args.java), *jvm_args(args), f"-Djava.library.path={natives}", *properties(args.property), *neo_jvm, "-cp", os.pathsep.join(map(str, cp)), neo["mainClass"], *[values.get(item, item) for item in mc_args], '--width', str(args.width), '--height', str(args.height), *neo["arguments"]["game"]]
 def command(args: argparse.Namespace) -> None:
     target = fresh_run(args.name); print(json.dumps(make_command(args, target, target / "natives"), indent=2))
-def clone_template(template: Path, target: Path) -> None:
+def selected_packs(template: Path) -> set[str]:
     # Only enabled file packs participate in this test. Unselected unpacked
     # resource archives contain tens of thousands of files and add minutes of
     # unrelated preparation I/O to every fresh launch.
     options = dict(line.split(':', 1) for line in (template / 'options.txt').read_text(encoding='utf-8').splitlines() if ':' in line)
-    selected = {entry[5:] for entry in json.loads(options.get('resourcePacks', '[]')) if entry.startswith('file/')}
+    return {entry[5:] for entry in json.loads(options.get('resourcePacks', '[]')) if entry.startswith('file/')}
+
+def clone_template(template: Path, target: Path) -> None:
+    selected = selected_packs(template)
     def ignored(directory, names):
         if Path(directory) == template / 'resourcepacks':
             return [name for name in names if name not in selected]
         return []
     shutil.copytree(template, target, ignore=ignored)
 def run(args: argparse.Namespace) -> None:
+    if (getattr(args, "plan", False) or getattr(args, "offline_only", False)
+            or os.getenv("MC_TEST_PLAN") == "1" or os.getenv("MC_TEST_OFFLINE_ONLY") == "1"):
+        fail("계획 또는 오프라인 전용 모드에서는 게임 복사와 실행을 차단합니다")
     if (WORK / 'hold-new-launches').exists():
         fail('New launches held for benchmark instrumentation review; active run is unaffected.')
     template = args.template.resolve()
@@ -268,7 +290,12 @@ def run(args: argparse.Namespace) -> None:
     staged_mod_hashes = {jar.name: sha256(jar) for jar in sorted((target / "mods").glob("*.jar"))}
     retained_onnx = [jar.name for jar in sorted((target / "mods").glob("*.jar")) if jar_contains_onnx(jar)]
     _, native_jars, _ = production_libraries(args.libraries); natives = target / "natives"; extract_natives(native_jars, natives); cmd = make_command(args, target, natives)
-    receipt = {"command": cmd, "started_utc": datetime.now(timezone.utc).isoformat(), "runtime_inputs": additions, "staged_mod_sha256": staged_mod_hashes, "staged_onnx_content_mods": retained_onnx, "width": args.width, "height": args.height, "timeout_seconds": args.timeout}; (target / "run-manifest.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+    receipt = {"command": cmd, "started_utc": datetime.now(timezone.utc).isoformat(), "runtime_inputs": additions, "staged_mod_sha256": staged_mod_hashes, "staged_onnx_content_mods": retained_onnx, "width": args.width, "height": args.height, "timeout_seconds": args.timeout}
+    if hasattr(args, "measurement_key"):
+        if staged_mod_hashes != args.expected_mods:
+            fail("Staged mods changed after the offline check")
+        receipt["measurement_key"] = args.measurement_key
+    (target / "run-manifest.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
     logs = target / "logs"; logs.mkdir(); flags = getattr(subprocess, "CREATE_NO_WINDOW", 0); timed_out = False
     with (logs / "launcher-stdout-stderr.log").open("w", encoding="utf-8") as log:
         process = subprocess.Popen(cmd, cwd=target, stdout=log, stderr=subprocess.STDOUT, creationflags=flags)
@@ -293,14 +320,32 @@ def run(args: argparse.Namespace) -> None:
         if timed_out: process.kill()
         exit_code = process.wait()
     receipt.update({"finished_utc": datetime.now(timezone.utc).isoformat(), "exit_code": exit_code, "timed_out": timed_out}); (target / "launch-receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8"); raise SystemExit(exit_code if not timed_out else 124)
+def run_cli(args: argparse.Namespace) -> None:
+    # Keep run(args) available for callers with their own evidence contract.
+    if __package__:
+        from . import bench_runner
+    else:
+        import bench_runner
+    print(json.dumps(bench_runner.execute(args), ensure_ascii=False))
+
+def add_modes(parser: argparse.ArgumentParser):
+    for switch in ("--plan", "--offline-only", "--force"):
+        parser.add_argument(switch, action="store_true", default=argparse.SUPPRESS)
+
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description=__doc__); result.add_argument("--instance", type=Path, default=DEFAULT_INSTANCE); result.add_argument("--libraries", type=Path, default=DEFAULT_LIBRARIES); result.add_argument("--assets", type=Path, default=DEFAULT_ASSETS); result.add_argument("--java", type=Path, default=DEFAULT_JAVA); sub = result.add_subparsers(dest="action", required=True)
+    add_modes(result)
     prep = sub.add_parser("prepare"); prep.add_argument("--exclude-prefix", action="append", default=[]); prep.set_defaults(func=prepare)
-    for action, func in (("command", command), ("run", run)):
+    for action, func in (("command", command), ("run", run_cli)):
         item = sub.add_parser(action); item.add_argument("name"); item.add_argument("--exclude-prefix", action="append", default=[]); item.add_argument("--template", type=Path, default=TEMPLATE); item.add_argument("--probe-jar", type=Path); item.add_argument("--extra-mod", type=Path, action="append", default=[]); item.add_argument("--property", action="append", default=[]); item.add_argument("--replace-mod", action="append", default=[]); item.add_argument("--config-line", action="append", default=[]); item.add_argument("--heap-min-mib", type=int, default=12000); item.add_argument("--heap-max-mib", type=int, default=12000); item.add_argument("--collector", choices=("zgc", "g1"), default="zgc"); item.add_argument("--width", type=int, default=1920); item.add_argument("--height", type=int, default=1080); item.add_argument("--timeout", type=int, default=600); item.set_defaults(func=func)
+        if action == "run":
+            add_modes(item)
     cp = sub.add_parser("compile-classpath"); cp.set_defaults(func=lambda args: print(compile_classpath(args.libraries))); return result
 def main() -> None:
     args = parser().parse_args()
+    if args.action == "prepare" and (getattr(args, "plan", False) or os.getenv("MC_TEST_PLAN") == "1"):
+        print(json.dumps({"status": "planned", "template": str(TEMPLATE)}))
+        return
     try: args.func(args)
-    except RuntimeError as error: print(f"error: {error}", file=sys.stderr); raise SystemExit(2)
+    except (RuntimeError, OSError, ValueError) as error: print(f"error: {error}", file=sys.stderr); raise SystemExit(2)
 if __name__ == "__main__": main()

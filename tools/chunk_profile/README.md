@@ -1,5 +1,66 @@
 # Full-modpack chunk generation diagnosis
 
+## 이전 측정 확인
+
+현재 설치본과 같은 입력으로 끝낸 측정이 있으면 게임을 다시 켜지 않습니다.
+아래 명령은 파일을 읽어 계획만 보여 줍니다. 자바 설치 경로도 당시와 같아야 합니다.
+
+```powershell
+$env:JAVA_HOME = Join-Path $env:APPDATA 'PrismLauncher/java/temurin-25.0.5.1+2'
+python -X utf8 -B tools/chunk_profile/run.py prepare plan1 --fresh-streams-3 '--regions=1024,1024;-768,2032' --side 4 --settle 45 --timeout 1800 --plan
+```
+
+마지막 줄은 JSON입니다. `source.name`과 `source.path`가 실제 측정 위치이며
+`source.elapsed_seconds`는 구역별 시간입니다. 서로 다른 이름으로 요청해도
+같은 기록이 나오면 한 번으로 셉니다. `source.measurement`가 `diagnostic`이면
+검증용 기록입니다. `source`가 비어 있으면 조건에 맞는 측정이 없습니다.
+
+- `--plan`은 파일을 쓰거나 검사를 시작하지 않습니다.
+- `--offline-only`는 게임을 켜지 않습니다. 일치하는 기록을 찾으면 `reused`,
+  없으면 필요한 사전 검사만 거쳐 `offline`을 표시합니다. 습지와 Fast Noise
+  검사에는 자바가 필요할 수 있습니다. 위 두 옵션으로 새 이름을 조회할 때는
+  `prepare` 한 번에 실행 조건도 함께 적습니다.
+- 일반 `prepare`는 같은 입력이 있으면 복사를 미루고 `deferred`를 표시합니다.
+  이어서 같은 이름으로 `run`을 요청하면 과거 자료를 확인합니다. 일치하지 않으면
+  새 복사본을 준비하고 입력이 여전히 같은지 확인한 뒤에만 게임을 켭니다.
+  `prepared`는 복사 완료, `ran`은 실제 새 측정을 뜻합니다.
+  이미 측정한 이름에 `run`을 요청하면 당시 준비한 입력을 기준으로 비교합니다.
+  설치본이 바뀌었다면 새 이름으로 `prepare`부터 요청하세요.
+- 독립 반복이 필요할 때는 `prepare`와 `run` 모두에 `--force`를 붙입니다.
+  이미 사용한 이름에는 새 접미사를 붙이므로 준비 결과의 `name`을 사용합니다.
+  `restart`는 기존 재접속 조건과 한 번만 허용하는 규칙을 그대로 따릅니다.
+- 환경 변수 `MC_TEST_PLAN=1`, `MC_TEST_OFFLINE_ONLY=1`, `MC_TEST_FORCE=1`도
+  각각 같은 역할을 합니다. `--plan`과 `--offline-only`가 강제 실행보다 우선합니다.
+
+모드와 설정 파일, 시드와 배율, 진단 모드의 소스와 JAR, 구역 순서, 대기 시간,
+자바 옵션, 검증 여부를 확인합니다. 예전 기록에 전체 실행 제한이 없을 때는
+마지막으로 기록한 경과 시간이 요청한 제한 안에 있어야 합니다. 새 기록에는
+제한값도 저장합니다. 정상 종료와 저장 완료 로그, 실제 저장 청크가 필요합니다.
+Streams 3의 월드를 정리했다면 청크와 강 파일을 담은 두 압축본 및 SHA 기록을
+검증합니다. 누락되거나 잘못된 자료는 재사용하지 않습니다.
+스크린샷, 생성 단계 추적, 재접속 등 별도 절차가 필요한 요청은 새 절차를 따릅니다.
+
+새 측정에는 Java 실행 파일과 JVM, 모듈, 직접 실행에 쓰는 라이브러리와 순서,
+실행 명령, 그래픽 드라이버와 CPU 수를 기록합니다. Java와 CUDA 등에 영향을
+주는 환경 변수 값은 원문을 저장하지 않고 해시로 비교합니다. 새 기록은
+`source.runtime_evidence`가 `recorded`입니다.
+
+과거 `rpg3-*` 측정에는 당시의 파일 해시와 환경 변수 전체가 없습니다.
+`legacy-log-and-file-dates`라고 표시한 결과는 당시 로그의 JVM과 GPU 버전,
+파일 날짜를 확인한 뒤 현재 대조한 세 가지 실행 조합에서만 재사용합니다.
+같은 경로에서 파일 내용이나 옵션이 바뀌면 이 기록도 사용하지 않습니다.
+이전 기록으로는 당시의 모든 환경을 확정할 수 없습니다. 새 환경과 직접
+비교할 때는 `--force`로 다시 측정하세요. 자바 파일을 읽을 권한이 없으면
+계획 조회도 중단합니다.
+
+공통 기록과 사전 검사 로그는 `실험자료/test-runner/results`에 보관합니다.
+사전 검사는 관련 파일과 실행 환경, 지난 성공 로그가 같을 때만 건너뜁니다.
+프로세스 확인용 `psutil`은 시스템 설치본을 먼저 쓰며, 없으면 공통 실행기의
+`python-deps`에서 읽습니다. 단순 조회에는 이 패키지가 없어도 됩니다.
+게임 없이 확인하려면 `python -X utf8 -B tools/chunk_profile/test_reuse.py`를 실행합니다.
+
+## Preparing a new client
+
 This runner copies the currently installed Prism client into a new workspace
 fixture. It uses the installed TD JAR unchanged, all active mod JARs, the selected
 resource/shader packs, and the source JVM heap/collector. It never launches the

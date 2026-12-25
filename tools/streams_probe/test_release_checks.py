@@ -89,6 +89,40 @@ class ReleaseChecksTest(unittest.TestCase):
         self.release()
         evidence.verify_release(self.mod, self.root)
 
+    def test_native_preview_requires_actual_settled_inland_water(self):
+        from streams_probe import compat_preflight
+        self.write_jar(self.jar, version=compat_preflight.STREAMS_300)
+        digest = evidence.sha256(self.jar)
+        self.manifest.write_text(json.dumps({"streamsVersion": compat_preflight.STREAMS_300, "mods": [
+            {"file": self.jar.name, "sha256": digest}]}))
+        self.write_evidence(covered=False)
+        with patch.object(compat_preflight, "STREAMS_300_SHA256", digest):
+            with self.assertRaisesRegex(ValueError, "requires --native-streams-audit"):
+                self.release()
+            proof = json.loads(self.proof.read_text())
+            proof["command"] = ["-PtdProbe.maxChunks=1", "-PtdProbe.nativeStreamsAudit=true",
+                                "-PtdProbe.settleWater=true"]
+            water = dict(event="native_streams_water", status="passed", chunks=["-1,0"], settledTicks=100,
+                         plannedInlandColumns=100, waterAtPlannedY=90, wetFraction=.9,
+                         centerWet=True, centerY=70, wetWidthBlocks=12, widthClipped=False)
+            rows = [dict(event="native_streams_survey", status="selected", x=-4, z=0, seaLevel=63,
+                         lines=[{"sampledSpans": [12]}] * 18, samples=18432, step=4, radius=2048,
+                         platesReady=True, surveyPlates=9, crossings=18, channelSamples=54,
+                         planWidth=6, plannedFullWidthBlocks=12, tracedBlocks=600),
+                    dict(event="chunk", chunk="-1,0"),
+                    dict(event="native_water_settled", status="passed", startTick=1, endTick=101,
+                         tickableChunks=1, selectedChunks=1), water, dict(event="complete", status="success")]
+            def save():
+                self.result.write_text("\n".join(json.dumps(row) for row in rows))
+                proof["receiptSha256"] = evidence.sha256(self.result)
+                self.proof.write_text(json.dumps(proof))
+            save()
+            self.release()
+            water["centerWet"] = False
+            save()
+            with self.assertRaisesRegex(ValueError, "settled native"):
+                self.release()
+
     def test_old_unfrozen_evidence_is_not_coverage(self):
         self.write_evidence(covered=True)
         row = json.loads(self.proof.read_text())

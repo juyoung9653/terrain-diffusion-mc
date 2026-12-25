@@ -1,8 +1,8 @@
 """Bind local probe results to production sources and the built NeoForge JAR.
 
 These local receipts detect stale/mismatched evidence, not malicious forgery.
-Streams 2.17.3 has mandatory river coverage. Ecology-enabled releases also require
-an independent biome realism review of the exact candidate artifact.
+Streams 2.17.3 checks coverage for river-relevant inputs. Ecology-enabled
+releases also require a biome review of the exact candidate artifact.
 """
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ def sha256(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def source_fingerprint(root: Path) -> str:
+def production_files(root: Path) -> list[Path]:
     # Hash inputs, not git HEAD: this workspace frequently tests uncommitted code.
     paths = set()
     for module in ("common", "neoforge"):
@@ -33,7 +33,11 @@ def source_fingerprint(root: Path) -> str:
             paths.add(properties)
     for pattern in ("*.gradle*", "gradle.properties", "gradlew*", "gradle/**/*", "libs/**/*"):
         paths.update(p for p in root.glob(pattern) if p.is_file())
-    files = {p.relative_to(root).as_posix(): sha256(p) for p in sorted(paths)}
+    return sorted(paths)
+
+
+def source_fingerprint(root: Path) -> str:
+    files = {p.relative_to(root).as_posix(): sha256(p) for p in production_files(root)}
     return hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
 
 

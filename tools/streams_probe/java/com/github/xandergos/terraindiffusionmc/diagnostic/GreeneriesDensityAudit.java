@@ -2,6 +2,7 @@ package com.github.xandergos.terraindiffusionmc.diagnostic;
 
 import com.github.xandergos.terraindiffusionmc.compat.greeneries.GreeneriesNativePatchScope;
 import com.github.xandergos.terraindiffusionmc.world.ecology.GreeneriesSoilPolicy;
+import com.google.gson.JsonParser;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
@@ -193,8 +194,16 @@ public final class GreeneriesDensityAudit {
                     failures.add("missing_td_trees:" + biomeId);
                 if (counts.keySet().stream().noneMatch(key -> key.getNamespace().equals("greeneries")
                         && !key.getPath().equals("patch_reeds"))) failures.add("missing_native_patch:" + biomeId);
-                if (counts.keySet().stream().noneMatch(key -> key.getPath().startsWith("greeneries_native/")
-                        && key.getPath().contains("flower"))) failures.add("missing_original_flowers:" + biomeId);
+                ResourceLocation modifier = id("terrain-diffusion-mc:neoforge/biome_modifier/greeneries_native/"
+                        + biomeId.getPath().substring("ecology/".length()) + ".json");
+                try (var reader = level.getServer().getResourceManager().openAsReader(modifier)) {
+                    List<ResourceLocation> expected = new ArrayList<>();
+                    for (var feature : JsonParser.parseReader(reader).getAsJsonObject().getAsJsonArray("features"))
+                        expected.add(id(feature.getAsString()));
+                    var actual = order.stream().filter(key -> key.getNamespace().equals("terrain-diffusion-mc")
+                            && key.getPath().startsWith("greeneries_native/")).toList();
+                    if (!actual.equals(expected)) failures.add("wrong_native_groundcover:" + biomeId);
+                }
                 int firstAddition = order.size(), lastOriginal = -1;
                 for (int i = 0; i < order.size(); i++) {
                     if (order.get(i).getNamespace().equals("greeneries")) firstAddition = Math.min(firstAddition, i);
@@ -217,7 +226,7 @@ public final class GreeneriesDensityAudit {
                 biomeRows.add("{\"biome\":\"" + biomeId + "\",\"features\":{" + String.join(",", featureCounts)
                         + "},\"order\":[" + orderedFeatures + "]}");
             }
-            if (biomeCount != 19) failures.add("biome_count:" + biomeCount);
+            if (biomeCount != 23) failures.add("biome_count:" + biomeCount);
 
             if (!level.hasChunk(chunkX, chunkZ)) throw new IllegalStateException("fixture_chunk_not_loaded");
             int x = chunkX * 16 + 8, z = chunkZ * 16 + 8;

@@ -1,0 +1,7 @@
+{
+  "replace": false,
+  "values": [
+    { "id": "vinery:red_grape_bush_chance", "required": false },
+    { "id": "vinery:white_grape_bush_chance", "required": false }
+  ]
+}

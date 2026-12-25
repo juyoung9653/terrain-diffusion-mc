@@ -12,6 +12,8 @@ sys.path.insert(0, str(ROOT / "tools"))
 from probe_suite import (Job, default_java_home, environment, exclusive_lock, gradle_command,
                          prepared_run, run_suite, streams_receipt)
 from streams_probe.preflight import validate_fixture
+import probe_reuse
+from streams_probe.release_checks import diagnostic_inputs
 from streams_probe.water_appearance_preflight import check_receipt_contract, check_streams_contract
 
 
@@ -77,6 +79,7 @@ def receipt(path: Path, *, smooth: bool, kelp: bool, started_ns: int = 0, ocean:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    probe_reuse.add_controls(parser)
     parser.add_argument("names", nargs="+")
     parser.add_argument("--gradle-user-home", required=True)
     parser.add_argument("--java-home", default=default_java_home())
@@ -115,14 +118,16 @@ def main() -> int:
             state["started_ns"] = time.time_ns()
         jobs.append(Job(run, gradle_command(ROOT, options, False), run / "world/td-streams-probe.jsonl",
                         lambda path, state=state: receipt(path, smooth=not args.baseline,
-                            kelp=not args.skip_kelp, started_ns=state["started_ns"], ocean=args.generate_ocean), prepare))
-    if args.check_only:
+                            kelp=not args.skip_kelp, started_ns=state["started_ns"], ocean=args.generate_ocean), prepare,
+                        diagnostic_inputs=diagnostic_inputs(ROOT)))
+    if args.check_only and not probe_reuse.modes(plan=args.plan)[2]:
         with exclusive_lock(ROOT):
             for job in jobs:
                 job.prepare()
         print("Appearance preflight passed; Gradle/Minecraft not started.")
         return 0
-    return run_suite(ROOT, "streams-probe", jobs, env, keep_inputs=args.keep_inputs)
+    return run_suite(ROOT, "streams-probe", jobs, env, keep_inputs=args.keep_inputs,
+                     **probe_reuse.controls(args, __file__))
 
 
 if __name__ == "__main__":

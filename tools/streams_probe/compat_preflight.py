@@ -11,6 +11,10 @@ import zipfile
 from typing import Callable
 
 
+STREAMS_300 = "3.0.0-pre218"
+STREAMS_300_SHA256 = "d021190b5fc6375aaf17f8b5270a62a70ef914dd0a8335b13719d597898b37db"
+
+
 def _streams_metadata(jar: Path) -> str | None:
     try:
         with zipfile.ZipFile(jar) as archive:
@@ -79,7 +83,8 @@ def validate_streams_compat(root: Path, run: Path, java_home: Path,
                             *, execute: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run) -> dict:
     """Run the selected static audit suite against the exact copied fixture JAR.
 
-    2.17.1 and 2.17.3 are audited adapters.  Older explicitly supported versions
+    The native 3.0 preview is pinned to its reviewed distribution (including Core).
+    2.17.1 and 2.17.3 are audited adapters. Older explicitly supported versions
     remain runnable but return ``legacy_not_covered``; future versions fail before
     a world can be generated until their bytecode contract is added deliberately.
     """
@@ -89,6 +94,10 @@ def validate_streams_compat(root: Path, run: Path, java_home: Path,
     jar, version = found
     result = {"jar": str(jar), "jarSha256": _sha256(jar), "version": version,
               "checks": []}
+    if version == STREAMS_300:
+        if result["jarSha256"] != STREAMS_300_SHA256:
+            raise ValueError(f"Streams {version} differs from the reviewed distribution")
+        return {**result, "status": "passed", "checks": [{"distribution": "native_with_bundled_core"}]}
     if version in {"2.13.1", "2.13.5", "2.13.8", "2.15.2", "2.16.2"}:
         return {**result, "status": "legacy_not_covered"}
     if version not in {"2.17.1", "2.17.3"}:

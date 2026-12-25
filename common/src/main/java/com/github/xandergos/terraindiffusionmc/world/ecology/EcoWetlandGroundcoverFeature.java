@@ -1,10 +1,10 @@
 package com.github.xandergos.terraindiffusionmc.world.ecology;
 
-import com.github.xandergos.terraindiffusionmc.TerrainDiffusionLifecycle;
 import com.github.xandergos.terraindiffusionmc.pipeline.EcologyClassifier;
 import com.github.xandergos.terraindiffusionmc.pipeline.WetlandEcology;
 import net.minecraft.core.BlockPos;
 import net.minecraft.tags.BiomeTags;
+import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
@@ -16,8 +16,8 @@ import net.minecraft.world.level.material.Fluids;
 
 
 /**
- * Wetland-only decoration kept separate from the normal groundcover feature: installed
- * Greeneries policies can remove the latter without disabling reeds and lily pads.
+ * The shared pass after trees. Greeneries replaces ordinary groundcover, so
+ * localized plant colonies and wetland margins share this surface lookup.
  */
 public final class EcoWetlandGroundcoverFeature extends Feature<NoneFeatureConfiguration> {
     private static final long REED_SALT = 0x5745545F52454544L;
@@ -33,6 +33,9 @@ public final class EcoWetlandGroundcoverFeature extends Feature<NoneFeatureConfi
         int startX = Math.floorDiv(context.origin().getX(), 16) * 16;
         int startZ = Math.floorDiv(context.origin().getZ(), 16) * 16;
         CoastalContext coastalSamples = new CoastalContext(context.chunkGenerator());
+        var water = NaturalEcology.plannedWaterLevels(context.chunkGenerator());
+        var structures = EcoSurfaceFeature.structurePieces(level, level.getChunk(startX >> 4, startZ >> 4),
+                startX >> 4, startZ >> 4);
         boolean changed = false;
         for (int localZ = 0; localZ < 16; localZ++) {
             for (int localX = 0; localX < 16; localX++) {
@@ -41,38 +44,70 @@ public final class EcoWetlandGroundcoverFeature extends Feature<NoneFeatureConfi
                 BlockPos bank = new BlockPos(x,
                         level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z), z);
                 NaturalEcology.SurfaceSample surface = NaturalEcology.surfaceSample(context.chunkGenerator(), x, z);
-                if (surface == null || !isEligibleBiome(level, bank, surface)) continue;
+                if (surface == null || surface.terrainBiomeId() != 0 || surface.climate().biomeId() == 0) continue;
+                String biome = EcoGroundcoverFeature.ecologyPath(level, bank);
+                // Retain the existing bank plants on the Streams river overlay,
+                // without carrying terrestrial colonies into that biome.
+                if (biome == null && !level.getBiome(bank).is(BiomeTags.IS_RIVER)) continue;
+                if (EcoSurfaceFeature.intersectsStructureEnvelope(structures, bank)
+                        || EcoSurfaceFeature.intersectsStructureEnvelope(structures, bank.below())
+                        || EcoSurfaceFeature.intersectsStructureEnvelope(structures, bank.above())) continue;
                 EcologyClassifier.Sample sample = surface.climate();
                 WetlandEcology.Weights wetland = WetlandEcology.weights(sample);
-                changed |= placeLilyPad(level, x, z, sample, wetland, coastalSamples);
-                changed |= placeReed(level, bank, sample, wetland);
+                if (wetland.total() > 0 && (biome == null || !PlantHabitat.isExtreme(biome))) {
+                    float patch = Understory.patch(level.getSeed() ^ REED_SALT, x, z);
+                    changed |= placeLilyPad(level, x, z, sample, wetland, coastalSamples, patch);
+                    changed |= placeReed(level, bank, sample, wetland, patch);
+                }
+                if (biome != null && freeDryAir(level, bank))
+                    changed |= placeColony(level, bank, biome, surface, wetland, water);
             }
         }
         return changed;
     }
 
+    private static boolean placeColony(WorldGenLevel level, BlockPos pos, String biome, NaturalEcology.SurfaceSample surface,
+                                       WetlandEcology.Weights wetland, NaturalEcology.PlannedWaterLevels water) {
+        int x = pos.getX(), z = pos.getZ();
+        var kind = Understory.colony(surface.climate(), wetland, surface.elevation(), level.getSeed(), x, z);
+        if (!PlantHabitat.allows(biome, kind)) return false;
+        if (water != null && FeatureEcologyMath.plannedWetlandGroundcoverFactor(
+                pos.getY() - 1, water.nearestLevel(x, z, 8)) == 0) return false;
+        boolean grassOrFern = switch (kind) {
+            case TALL_GRASS, FERN, TALL_FERN -> true;
+            default -> false;
+        };
+        if (grassOrFern && GreeneriesSoilPolicy.nativeWorldgenPolicyEnabled()) {
+            float chance = GreeneriesSoilPolicy.acceptance(level.getBlockState(pos.below()))
+                    * FeatureEcologyMath.coldGroundcoverAcceptance(surface.climate().temperature());
+            if (!GreeneriesSoilPolicy.acceptsColumn(level.getSeed(), x, z, chance)) return false;
+        }
+        return EcoGroundcoverFeature.placeGroundcover(level, pos, kind, RandomSource.create(
+                FeatureEcologyMath.decorationSeed(level.getSeed(), x, z, 0x5354414E44L)));
+    }
+
     private static boolean placeReed(WorldGenLevel level, BlockPos pos,
                                      EcologyClassifier.Sample sample,
-                                     WetlandEcology.Weights wetland) {
-        float chance = FeatureEcologyMath.wetlandBankPlantChance(wetland.reedMarsh(),
-                wetland.freshwaterSwamp(), wetland.mangrove(), wetland.riparian(),
-                sample.temperature(), sample.slope());
+                                     WetlandEcology.Weights wetland, float patch) {
+        float chance = Understory.bankChance(wetland, sample.temperature(), sample.slope(), patch, false);
         if (!FeatureEcologyMath.coordinateChance(level.getSeed(), pos.getX(), pos.getZ(), REED_SALT, chance))
             return false;
         BlockState reed = Blocks.SUGAR_CANE.defaultBlockState();
         BlockPos below = pos.below();
         if (!freeDryAir(level, pos) || !level.getFluidState(below).isEmpty()
                 || !reed.canSurvive(level, pos)) return false;
-        return level.setBlock(pos, reed, 2);
+        if (!level.setBlock(pos, reed, 2)) return false;
+        BlockPos upper = pos.above();
+        if (patch > .50F && freeDryAir(level, upper) && reed.canSurvive(level, upper))
+            level.setBlock(upper, reed, 2);
+        return true;
     }
 
     private static boolean placeLilyPad(WorldGenLevel level, int x, int z,
                                         EcologyClassifier.Sample sample,
                                         WetlandEcology.Weights wetland,
-                                        CoastalContext coastalSamples) {
-        float chance = .42F * FeatureEcologyMath.wetlandBankPlantChance(wetland.reedMarsh(),
-                wetland.freshwaterSwamp(), wetland.mangrove(), wetland.riparian(),
-                sample.temperature(), sample.slope());
+                                        CoastalContext coastalSamples, float patch) {
+        float chance = Understory.bankChance(wetland, sample.temperature(), sample.slope(), patch, true);
         if (wetland.mangrove() > .02F)
             chance *= coastalSamples.sample(x, z, level.getSeed()).affinity(waterDepth(level, x, z));
         if (!FeatureEcologyMath.coordinateChance(level.getSeed(), x, z, LILY_SALT, chance)) return false;
@@ -100,19 +135,6 @@ public final class EcoWetlandGroundcoverFeature extends Feature<NoneFeatureConfi
         return depth;
     }
 
-
-    private static boolean isEligibleBiome(WorldGenLevel level, BlockPos pos,
-                                           NaturalEcology.SurfaceSample surface) {
-        boolean ecology = level.getBiome(pos).unwrapKey().map(key -> key.location())
-                .filter(id -> id.getNamespace().equals(TerrainDiffusionLifecycle.MOD_ID)
-                        && id.getPath().startsWith("ecology/"))
-                .isPresent();
-        if (ecology) return true;
-        // Streams can replace a retained TD land column's quart biome with river.
-        // Admit only that known overlay, never ocean or another mod's wet biome.
-        return level.getBiome(pos).is(BiomeTags.IS_RIVER)
-                && surface.terrainBiomeId() == 0 && surface.climate().biomeId() != 0;
-    }
 
     private static boolean freeDryAir(WorldGenLevel level, BlockPos pos) {
         return !level.isOutsideBuildHeight(pos) && level.getBlockState(pos).isAir()

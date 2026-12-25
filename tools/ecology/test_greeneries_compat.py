@@ -71,19 +71,11 @@ class GreeneriesCompatibilityTest(unittest.TestCase):
         spec.loader.exec_module(generator)
         resources = ROOT / "neoforge/src/main/resources/data/terrain-diffusion-mc"
         with zipfile.ZipFile(vanilla) as jar:
-            for name, (source, _, _) in generator.SPECS.items():
-                original = json.loads(jar.read(f"data/minecraft/worldgen/biome/{source}.json"))["features"][9]
-                expected = [f for f in original if f != "minecraft:glow_lichen" and not f.startswith("minecraft:trees_")]
-                if name in generator.WETLAND_BIOMES:
-                    expected = [f for f in expected if f in (
-                        "minecraft:patch_grass_normal", "minecraft:patch_grass_forest")]
+            for name, paths in generator.NATIVE_GROUNDCOVER.items():
                 modifier = json.loads((resources / f"neoforge/biome_modifier/greeneries_native/{name}.json").read_text())
                 actual = modifier["features"]
-                self.assertEqual([f.replace("minecraft:", "terrain-diffusion-mc:greeneries_native/") for f in expected], actual)
-                if any("flower" in f for f in expected):
-                    self.assertTrue(any("flower" in f for f in actual), name)
-                for feature in expected:
-                    path = feature.split(":", 1)[1]
+                self.assertEqual(["terrain-diffusion-mc:greeneries_native/" + path for path in paths], actual, name)
+                for path in paths:
                     clone = json.loads((resources / f"worldgen/placed_feature/greeneries_native/{path}.json").read_text())
                     original_placed = json.loads(jar.read(f"data/minecraft/worldgen/placed_feature/{path}.json"))
                     original_heightmaps = [

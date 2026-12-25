@@ -110,6 +110,23 @@ class ProbeStorageIntegrationTest(unittest.TestCase):
         self.assertTrue((self.root / "build/structure-density/three/terrain-diffusion-models/base_model.onnx").is_file())
         self.assertTrue((self.root / "build/structure-density/four/terrain-diffusion-models/base_model.onnx").is_file())
 
+    def test_failed_exit_only_retires_verified_duplicates_and_honors_keep(self):
+        for keep in (True, False):
+            run = self.make_run("keep" if keep else "archive")
+            model = run / "terrain-diffusion-models/base_model.onnx"
+            shared = self.root / "build/probe-inputs/models" / (digest(model) + ".onnx")
+            shared.parent.mkdir(parents=True, exist_ok=True)
+            shared.write_bytes(model.read_bytes())
+            self.assertEqual(run_suite(self.root, "structure-density", [self.job(run, exit_code=4)],
+                                       {}, keep_inputs=keep), 1)
+            result = json.loads((run.parent / "suite-status.json").read_text())
+            self.assertFalse(result["success"])
+            self.assertEqual(model.exists(), keep)
+            self.assertTrue((run / "terrain-diffusion-models/coarse_model.onnx").exists())
+            self.assertEqual((run / "archived-model-inputs.json").exists(), not keep)
+            if not keep:
+                self.assertEqual(result["completed"][0]["idleStorage"]["status"], "archived")
+
     def test_unsuccessful_runs_never_call_retention_hook(self) -> None:
         import probe_storage
         for name, job in (

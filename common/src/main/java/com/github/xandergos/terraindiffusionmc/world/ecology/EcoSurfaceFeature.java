@@ -142,6 +142,19 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
                 }
                 if (!dryShore && !dryGravelShore && !dryOriginalLandBeach && !riverOverlay
                         && (currentBiome == null || !isEcologyBiomeId(currentBiome))) continue;
+                // Ice can overlie exposed stone, which deliberately bypasses the soil palette.
+                if (sample.biomeId() == 19 && surfaceSample.terrainBiomeId() == 0
+                        && currentBiome != null && isEcologyBiomeId(currentBiome)
+                        && currentBiome.getPath().equals("ecology/glacial_highlands")
+                        && surfaceY == topY && !waterCover && localWaterLevel == 0
+                        && level.getBlockState(top.above()).isAir()) {
+                    GlacialSurface.Column ice = GlacialSurface.column(sample, surfaceSample.snowRetention(),
+                            surfaceSample.elevation(), level.getSeed(), x, z, WorldScaleManager.getCurrentScale());
+                    if (ice.thickness() > 0 && placeGlacialCap(level, top, ice, protectedStructurePieces)) {
+                        changed = true;
+                        continue;
+                    }
+                }
                 if (!isExposedSoil(surface, true)) continue;
                 // Water in a labelled wetland is part of its shaped habitat.
                 // Repaint every natural submerged bed, including a three-block
@@ -499,6 +512,31 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
                 level.setBlock(pos.above(), Blocks.AIR.defaultBlockState(), 2);
         }
         return level.setBlock(pos, Blocks.AIR.defaultBlockState(), 2);
+    }
+
+    private static boolean placeGlacialCap(WorldGenLevel level, BlockPos top, GlacialSurface.Column ice,
+                                           List<StructureProtection> structures) {
+        // Validate the entire column and its support before changing anything.
+        // Leave shallow cave roofs, water, ores and structure foundations intact.
+        if (top.getY() - ice.thickness() < level.getMinBuildHeight()) return false;
+        for (int depth = 0; depth <= ice.thickness(); depth++) {
+            BlockPos pos = top.below(depth);
+            BlockState state = level.getBlockState(pos);
+            if (!(state.is(Blocks.STONE) || state.is(Blocks.DIRT) || state.is(Blocks.GRASS_BLOCK)
+                    || state.is(Blocks.COARSE_DIRT) || state.is(Blocks.GRAVEL)
+                    || state.is(Blocks.ANDESITE) || state.is(Blocks.GRANITE) || state.is(Blocks.DIORITE))
+                    || intersectsStructureEnvelope(structures, pos)) return false;
+        }
+        for (int depth = ice.thickness() - 1; depth >= 0; depth--) {
+            Block block;
+            if (depth < ice.cut()) block = Blocks.AIR;
+            else if (ice.cap() == GlacialSurface.Cap.MORAINE) block = Blocks.GRAVEL;
+            else if (depth == 0 && ice.cap() == GlacialSurface.Cap.FIRN) block = Blocks.SNOW_BLOCK;
+            else if (depth >= 3 || ice.cut() > 0) block = Blocks.BLUE_ICE;
+            else block = Blocks.PACKED_ICE;
+            replace(level, top.below(depth), block.defaultBlockState());
+        }
+        return true;
     }
 
     private static boolean isExposedSoil(BlockState state) {

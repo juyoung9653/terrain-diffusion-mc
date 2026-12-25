@@ -17,7 +17,7 @@ import time
 
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
-from runtime_inputs import archived_model_sources, retire
+from runtime_inputs import archived_model_sources, require_live_inputs, retire
 SOURCE=ROOT/"common/src/main/java/com/github/xandergos/terraindiffusionmc/pipeline/WorldPipeline.java"
 RUNNER=Path(__file__).with_name("DecoderInputCapture.java")
 STUBS=Path(__file__).with_name("capture_stubs")
@@ -93,6 +93,7 @@ def main()->int:
     slf4j=cached("org.slf4j/slf4j-api/*/*/slf4j-api-*.jar")
     output=args.output.resolve()
     if args.capture:
+        require_live_inputs(output)
         if not (output/"capture-preparation.json").is_file(): raise SystemExit("capture requires a prepared output")
         if (output/"manifest.json").exists() or (output/"capture-run-receipt.json").exists():
             raise SystemExit("refusing to overwrite a completed capture")

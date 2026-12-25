@@ -189,6 +189,7 @@ public final class TerrainSlabPlacementAudit {
         // Exercise actual FEATURES -> FULL generation as well as the controlled block fixtures.
         var fullChunk = level.getServer().submit(() -> level.getChunk(0, -33)).get(300, TimeUnit.SECONDS);
         require(fullChunk.getPos().x == 0 && fullChunk.getPos().z == -33, "wrong native chunk generated");
+        TerrainSlabBackportAudit.runIfSupported(level);
         System.out.println("TerrainSlabPlacementAudit: PASS candidateCases=" + cases
                 + " nativeScans=10 generatedWaterloggedSlabs=" + generatedCount
                 + " isolatedBeachSlabs=" + microWrites.size()

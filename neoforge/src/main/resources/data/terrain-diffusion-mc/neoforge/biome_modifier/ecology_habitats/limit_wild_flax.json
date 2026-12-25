@@ -1,0 +1,24 @@
+{
+  "type": "neoforge:remove_features",
+  "biomes": {
+    "type": "neoforge:and",
+    "values": [
+      "#terrain-diffusion-mc:ecology",
+      {
+        "type": "neoforge:not",
+        "value": [
+          "terrain-diffusion-mc:ecology/temperate_grassland",
+          "terrain-diffusion-mc:ecology/temperate_woodland",
+          "terrain-diffusion-mc:ecology/dry_grassland",
+          "terrain-diffusion-mc:ecology/dry_woodland",
+          "terrain-diffusion-mc:ecology/steppe",
+          "terrain-diffusion-mc:ecology/riparian_forest",
+          "terrain-diffusion-mc:ecology/reed_marsh",
+          "terrain-diffusion-mc:ecology/freshwater_swamp"
+        ]
+      }
+    ]
+  },
+  "features": "#terrain-diffusion-mc:ecology_habitats/wild_flax",
+  "steps": "vegetal_decoration"
+}

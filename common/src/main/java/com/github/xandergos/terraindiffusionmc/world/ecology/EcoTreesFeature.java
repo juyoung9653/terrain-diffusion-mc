@@ -4,6 +4,7 @@ import com.github.xandergos.terraindiffusionmc.pipeline.EcologyClassifier;
 import com.github.xandergos.terraindiffusionmc.pipeline.WetlandEcology;
 import com.github.xandergos.terraindiffusionmc.world.WorldScaleManager;
 import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSources;
+import com.github.xandergos.terraindiffusionmc.world.ecology.CanopyPolicy.Form;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.Registry;
@@ -28,11 +29,15 @@ import net.minecraft.tags.BlockTags;
 /** Places a continuous ecological mix of direct tree configured features. */
 public final class EcoTreesFeature extends Feature<NoneFeatureConfiguration> {
     private static final ResourceKey<ConfiguredFeature<?, ?>> OAK = key("minecraft", "oak");
+    private static final ResourceKey<ConfiguredFeature<?, ?>> SPREADING_OAK = key("minecraft", "fancy_oak");
     private static final ResourceKey<ConfiguredFeature<?, ?>> BIRCH = key("minecraft", "birch");
     private static final ResourceKey<ConfiguredFeature<?, ?>> SPRUCE = key("minecraft", "spruce");
     private static final ResourceKey<ConfiguredFeature<?, ?>> PINE = key("minecraft", "pine");
     private static final ResourceKey<ConfiguredFeature<?, ?>> ACACIA = key("minecraft", "acacia");
     private static final ResourceKey<ConfiguredFeature<?, ?>> JUNGLE = key("minecraft", "jungle_tree");
+    private static final ResourceKey<ConfiguredFeature<?, ?>> OPEN_JUNGLE = key("minecraft", "jungle_tree_no_vine");
+    private static final ResourceKey<ConfiguredFeature<?, ?>> GIANT_JUNGLE = key("minecraft", "mega_jungle_tree");
+    private static final ResourceKey<ConfiguredFeature<?, ?>> GIANT_SPRUCE = key("minecraft", "mega_spruce");
     private static final ResourceKey<ConfiguredFeature<?, ?>> SWAMP_OAK = key("minecraft", "swamp_oak");
     private static final ResourceKey<ConfiguredFeature<?, ?>> MANGROVE = key("minecraft", "mangrove");
     private static final ResourceKey<ConfiguredFeature<?, ?>> TERRALITH_OAK = key("terralith", "forest/vanilla/oak");
@@ -51,16 +56,20 @@ public final class EcoTreesFeature extends Feature<NoneFeatureConfiguration> {
         var surface = NaturalEcology.surfaceSample(generator, origin.getX(), origin.getZ());
         if (surface == null || surface.climate().biomeId() == 0) return false;
         EcologyClassifier.Sample sample = surface.climate();
-        float chance = FeatureEcologyMath.treePlacementChance(sample.treeCover(), context.level().getSeed(),
-                origin.getX(), origin.getZ(), WorldScaleManager.getCurrentScale());
+        WorldGenLevel level = context.level();
+        int scale = WorldScaleManager.getCurrentScale();
+        WetlandEcology.Weights habitat = WetlandEcology.weights(sample);
+        float chance = FeatureEcologyMath.treePlacementChance(sample.treeCover(), level.getSeed(),
+                origin.getX(), origin.getZ(), scale);
+        float patch = FeatureEcologyMath.broadPatch(level.getSeed() ^ 0x43414E4F5059L,
+                origin.getX(), origin.getZ(), Math.max(24, 12 * scale));
+        chance *= CanopyPolicy.establishment(sample, habitat, surface.elevation(), patch);
         var source = TerrainDiffusionBiomeSources.find(generator.getBiomeSource());
         if (source.naturalTerrainProfile() >= 2 && source.ecologyShowcase().isEmpty())
             chance *= FeatureEcologyMath.alpineTreeEstablishment(surface.elevation(), sample.temperature(), sample.treeCover());
         if (context.random().nextFloat() >= chance) return false;
 
-        WorldGenLevel level = context.level();
         Registry<ConfiguredFeature<?, ?>> registry = level.registryAccess().registryOrThrow(Registries.CONFIGURED_FEATURE);
-        WetlandEcology.Weights habitat = WetlandEcology.weights(sample);
         boolean coastalCanopy = FeatureEcologyMath.coastalTropicalCanopy(
                 sample.temperature(), sample.moisture(), sample.slope(), sample.marineInfluence());
         // Do not trade an exposed sand-tip acacia for another perched tree. The
@@ -69,15 +78,15 @@ public final class EcoTreesFeature extends Feature<NoneFeatureConfiguration> {
         boolean saturatedWetland = FeatureEcologyMath.wetlandSedimentCore(
                 habitat.freshwaterSwamp(), habitat.mangrove(),
                 sample.wetness(), sample.slope());
-        TreeChoice choice = choose(sample, context.random(), saturatedWetland, coastalCanopy);
+        Form choice = choose(surface, habitat, context.random(), saturatedWetland, coastalCanopy);
         if (choice == null) return false;
         BlockPos wetlandRoot = choice.wetland() ? shallowWetlandRoot(level, origin) : null;
-        if (choice.mangrove() && wetlandRoot == null && !mangroveSite(level, origin, sample)) {
+        if (choice == Form.MANGROVE && wetlandRoot == null && !mangroveSite(level, origin, sample)) {
             // A saturated mangrove site without real mud/water support is not a
             // dry woodland site.  Leave it empty rather than planting a normal
             // tree in the wet core.
             if (saturatedWetland) return false;
-            choice = new TreeChoice(chooseDry(sample, context.random(), coastalCanopy), false, false);
+            choice = CanopyPolicy.dryForm(sample, habitat, surface.elevation(), coastalCanopy, context.random().nextFloat());
         }
         // Every dry route, including a rejected mangrove, keeps the configured
         // feature's original air placement. Only a verified shallow basin moves
@@ -93,10 +102,9 @@ public final class EcoTreesFeature extends Feature<NoneFeatureConfiguration> {
         // root footprint.  Do not grow it from a one-column corner between
         // deeper water cells; mangrove arches deliberately keep their own
         // water-rooting behaviour.
-        if (choice.wetland() && !choice.mangrove()
-                && !hasGroundedSwampOakFootprint(level, treeOrigin)) return false;
+        if (choice == Form.SWAMP_OAK && !hasGroundedSwampOakFootprint(level, treeOrigin)) return false;
         FluidState fluid = level.getFluidState(treeOrigin);
-        BlockState support = choice.mangrove()
+        BlockState support = choice == Form.MANGROVE
                 ? Blocks.MANGROVE_PROPAGULE.defaultBlockState()
                 : Blocks.OAK_SAPLING.defaultBlockState();
         // A vanilla tree feature performs its own clearance checks. Its wet root
@@ -105,13 +113,20 @@ public final class EcoTreesFeature extends Feature<NoneFeatureConfiguration> {
         // survival exactly as before.
         if (choice.wetland() && !fluid.is(Fluids.WATER) && !support.canSurvive(level, treeOrigin)) return false;
         if (!choice.wetland() && (!fluid.isEmpty() || !support.canSurvive(level, treeOrigin))) return false;
-        ConfiguredFeature<?, ?> tree = directTree(registry, choice.key(), terralithVariant(choice.key()));
+        // Vanilla giant trunks occupy a 2x2 square towards positive X/Z. Do not let their
+        // dirt setters fill an unsupported bank or replace submerged ground.
+        if (choice.giant() && !giantFootprint(level, treeOrigin))
+            choice = choice == Form.GIANT_SPRUCE ? Form.SPRUCE : Form.JUNGLE;
+        var key = treeKey(choice);
+        ConfiguredFeature<?, ?> tree = choice == Form.SHORT_SPRUCE
+                ? directTree(registry, SPRUCE) : directTree(registry, key, terralithVariant(key));
         return tree != null && tree.place(level, generator, context.random(), treeOrigin);
     }
 
     private static ConfiguredFeature<?, ?> directTree(Registry<ConfiguredFeature<?, ?>> registry,
                                                         ResourceKey<ConfiguredFeature<?, ?>> vanilla,
                                                         ResourceKey<ConfiguredFeature<?, ?>> terralith) {
+        if (terralith == vanilla) return directTree(registry, vanilla);
         ConfiguredFeature<?, ?> custom = directTree(registry, terralith);
         return custom != null ? custom : directTree(registry, vanilla);
     }
@@ -124,31 +139,41 @@ public final class EcoTreesFeature extends Feature<NoneFeatureConfiguration> {
                 .orElse(null);
     }
 
-    private record TreeChoice(ResourceKey<ConfiguredFeature<?, ?>> key, boolean mangrove, boolean wetland) { }
-
-    private static TreeChoice choose(EcologyClassifier.Sample sample, RandomSource random,
-                                     boolean saturatedWetland, boolean coastalCanopy) {
-        WetlandEcology.Weights wetland = WetlandEcology.weights(sample);
+    private static Form choose(NaturalEcology.SurfaceSample surface, WetlandEcology.Weights wetland,
+                               RandomSource random, boolean saturatedWetland, boolean coastalCanopy) {
         float mangrove = FeatureEcologyMath.clamp01(.88F * wetland.mangrove());
-        float swampOak = FeatureEcologyMath.clamp01(.68F * wetland.freshwaterSwamp()
-                + .28F * wetland.riparian());
+        float swampOak = CanopyPolicy.swampOak(wetland);
         float roll = random.nextFloat();
-        if (roll < mangrove) return new TreeChoice(MANGROVE, true, true);
+        if (roll < mangrove) return Form.MANGROVE;
         if (roll < Math.min(1.0F, mangrove + (1.0F - mangrove) * swampOak))
-            return new TreeChoice(SWAMP_OAK, false, true);
+            return Form.SWAMP_OAK;
         if (saturatedWetland) return null;
-        return new TreeChoice(chooseDry(sample, random, coastalCanopy), false, false);
+        return CanopyPolicy.dryForm(surface.climate(), wetland, surface.elevation(), coastalCanopy, random.nextFloat());
     }
 
-    private static ResourceKey<ConfiguredFeature<?, ?>> chooseDry(EcologyClassifier.Sample sample, RandomSource random,
-                                                                    boolean coastalCanopy) {
-        FeatureEcologyMath.SpeciesWeights weights = FeatureEcologyMath.speciesWeights(sample.temperature(), sample.moisture());
-        float roll = random.nextFloat() * weights.total();
-        if ((roll -= weights.spruce()) < 0.0F) return SPRUCE;
-        if ((roll -= weights.pine()) < 0.0F) return PINE;
-        if ((roll -= weights.oak()) < 0.0F) return OAK;
-        if ((roll -= weights.birch()) < 0.0F) return BIRCH;
-        return roll < weights.acacia() ? (coastalCanopy ? JUNGLE : ACACIA) : JUNGLE;
+    private static ResourceKey<ConfiguredFeature<?, ?>> treeKey(Form form) {
+        return switch (form) {
+            case SPRUCE, SHORT_SPRUCE -> SPRUCE;
+            case PINE -> PINE;
+            case GIANT_SPRUCE -> GIANT_SPRUCE;
+            case OAK -> OAK;
+            case SPREADING_OAK -> SPREADING_OAK;
+            case BIRCH -> BIRCH;
+            case ACACIA -> ACACIA;
+            case JUNGLE -> JUNGLE;
+            case GIANT_JUNGLE -> GIANT_JUNGLE;
+            case OPEN_JUNGLE -> OPEN_JUNGLE;
+            case MANGROVE -> MANGROVE;
+            case SWAMP_OAK -> SWAMP_OAK;
+        };
+    }
+
+    private static boolean giantFootprint(WorldGenLevel level, BlockPos origin) {
+        for (int dx = 0; dx <= 1; dx++) for (int dz = 0; dz <= 1; dz++) {
+            BlockPos soil = origin.offset(dx, -1, dz);
+            if (!dryLandSoil(level, soil) || level.getBlockState(soil).is(Blocks.MUD)) return false;
+        }
+        return true;
     }
 
     private static ResourceKey<ConfiguredFeature<?, ?>> terralithVariant(ResourceKey<ConfiguredFeature<?, ?>> vanilla) {

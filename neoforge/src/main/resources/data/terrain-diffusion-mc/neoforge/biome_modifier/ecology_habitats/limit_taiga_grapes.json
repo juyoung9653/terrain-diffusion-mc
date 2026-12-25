@@ -1,0 +1,19 @@
+{
+  "type": "neoforge:remove_features",
+  "biomes": {
+    "type": "neoforge:and",
+    "values": [
+      "#terrain-diffusion-mc:ecology",
+      {
+        "type": "neoforge:not",
+        "value": [
+          "terrain-diffusion-mc:ecology/boreal_forest",
+          "terrain-diffusion-mc:ecology/boreal_woodland",
+          "terrain-diffusion-mc:ecology/montane_forest"
+        ]
+      }
+    ]
+  },
+  "features": "#terrain-diffusion-mc:ecology_habitats/taiga_grapes",
+  "steps": "vegetal_decoration"
+}
