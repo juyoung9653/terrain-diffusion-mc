@@ -147,7 +147,7 @@ def main(argv: list[str] | None = None):
     sources.append(ROOT / "common/src/test/java" / world_package / "ExactBiomeSearchTest.java")
     ecology_package = world_package / "ecology"
     landscape_rules = ("GlacialSurface", "CanopyPolicy", "Understory", "CoastalSubstrate",
-                       "PlantHabitat", "NativePlantHabitat")
+                       "PlantHabitat", "NativePlantHabitat", "EcologyTint")
     for rule in landscape_rules:
         sources.append(ROOT / "common/src/main/java" / ecology_package / f"{rule}.java")
         sources.append(ROOT / "common/src/test/java" / ecology_package / f"{rule}Test.java")

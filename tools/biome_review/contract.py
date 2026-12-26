@@ -26,31 +26,42 @@ def fixed_camera_poses(plan):
     poses = {}
     for field in ("explicitSites", "regressionSites"):
         for site in plan.get(field, []):
-            if "fixedCamera" not in site:
-                continue
-            pose = site["fixedCamera"]
-            if (not isinstance(pose, dict) or set(pose) != {"x", "y", "z", "yaw", "pitch"}
-                    or not all(type(v) in (float, int) and math.isfinite(v) for v in pose.values())
-                    or abs(pose["pitch"]) > 90 or abs(pose["yaw"]) > 360
-                    or math.floor(pose["x"]) != site["x"] or math.floor(pose["z"]) != site["z"]):
-                raise ValueError("Invalid fixed camera at " + site["id"])
-            poses[site["id"]] = pose
+            for key in ("fixedCamera", "fixedAerialCamera"):
+                if key not in site:
+                    continue
+                pose = site[key]
+                if (not isinstance(pose, dict) or set(pose) != {"x", "y", "z", "yaw", "pitch"}
+                        or not all(type(v) in (float, int) and math.isfinite(v) for v in pose.values())
+                        or abs(pose["pitch"]) > 90 or abs(pose["yaw"]) > 360):
+                    raise ValueError("Invalid fixed camera at " + site["id"])
+                if key == "fixedAerialCamera":
+                    if (plan.get("playerPhotos") is not True or field != "explicitSites"
+                            or pose["x"] != site["x"] + 16.5 or pose["z"] != site["z"] + 16.5
+                            or pose["pitch"] <= 0):
+                        raise ValueError("Invalid fixed aerial camera at " + site["id"])
+                elif math.floor(pose["x"]) != site["x"] or math.floor(pose["z"]) != site["z"]:
+                    raise ValueError("Invalid fixed camera at " + site["id"])
+                poses[site["id"], key] = pose
     return poses
 
 
 def matches_site_views(site, poses, player_photos=False):
     images = site.get("images", [])
-    pose = poses.get(site.get("id"))
+    pose = poses.get((site.get("id"), "fixedCamera"))
+    aerial = poses.get((site.get("id"), "fixedAerialCamera"))
     expected = {"aerial", "side"} if player_photos else VIEWS | ({"reference"} if pose is not None else set())
     if (not isinstance(images, list) or len(images) != len(expected)
             or {i.get("view") for i in images if isinstance(i, dict)} != expected):
         return False
-    if pose is None:
-        return True
-    fixed_view = "side" if player_photos else "reference"
-    actual = next(i for i in images if i["view"] == fixed_view).get("camera", {})
-    return isinstance(actual, dict) and all(type(actual.get(k)) in (float, int)
-            and math.isclose(v, actual[k], rel_tol=0., abs_tol=1e-4) for k, v in pose.items())
+    cameras = {i["view"]: i.get("camera") for i in images}
+    for view, requested in (("side" if player_photos else "reference", pose), ("aerial", aerial)):
+        if requested is None:
+            continue
+        actual = cameras[view]
+        if not isinstance(actual, dict) or not all(type(actual.get(k)) in (float, int)
+                and math.isclose(v, actual[k], rel_tol=0., abs_tol=1e-4) for k, v in requested.items()):
+            return False
+    return True
 
 REASONS = {"interior", "boundary", "random"}
 INSPECTION_KINDS = {"root", "bank", "underwater", "boundary"}

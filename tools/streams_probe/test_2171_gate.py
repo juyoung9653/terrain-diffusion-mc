@@ -26,7 +26,14 @@ public class Gate2171Harness {
       for (String name : new String[]{"StreamsBankMaterial2173Mixin", "StreamsShallowBed2173Mixin", "StreamsMarshMouthStore2173Mixin", "StreamsWetlandHandoffEngine2173Mixin", "StreamsWetlandHandoffPlan2173Mixin", "StreamsWetlandHandoffLake2173Mixin"})
         ok(applies(name)==version.equals("2.17.3"),version+" exact bank/bed gate "+name);
     }
+    for (String version : new String[]{"2.17.3", "3.0.0-pre217", "3.0.0-pre218", "3.0.0-pre219", "3.0.0"}) {
+      versions("streamsreflowing@" + version);
+      for (String name : new String[]{"StreamsSeagrassFeature300Mixin", "StreamsBankSeagrass300Mixin"})
+        ok(applies(name) == version.equals("3.0.0-pre218"), version + " exact seagrass gate " + name);
+    }
     versions();
+    ok(!applies("StreamsSeagrassFeature300Mixin"),"no Streams direct seagrass hook denied");
+    ok(!applies("StreamsBankSeagrass300Mixin"),"no Streams bank seagrass hook denied");
     ok(!applies("StreamsBankMaterial2173Mixin"),"no Streams bank hook denied");
     ok(!applies("StreamsMarshMouthStore2173Mixin"),"no Streams marsh mouth hook denied");
     ok(!applies("StreamsShallowBed2173Mixin"),"no Streams bed hook denied");

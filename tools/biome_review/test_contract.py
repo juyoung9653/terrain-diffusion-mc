@@ -226,10 +226,31 @@ class ReviewContractTest(unittest.TestCase):
         self.assertFalse(contract.matches_site_views(site, {}, True))
         site["images"].append({"view": "aerial"})
         self.assertTrue(contract.matches_site_views(site, {}, True))
-        self.assertTrue(contract.matches_site_views(site, {"grove": pose}, True))
-        self.assertFalse(contract.matches_site_views(site, {"grove": pose}))
+        poses = contract.fixed_camera_poses({"playerPhotos": True, "explicitSites": [
+            dict(id="grove", x=1, z=2, fixedCamera=pose)]})
+        self.assertTrue(contract.matches_site_views(site, poses, True))
+        self.assertFalse(contract.matches_site_views(site, poses))
         site["images"][0]["camera"]["pitch"] = 60.
-        self.assertFalse(contract.matches_site_views(site, {"grove": pose}, True))
+        self.assertFalse(contract.matches_site_views(site, poses, True))
+
+    def test_player_capture_can_repeat_aerial_height_and_pitch_across_depth_changes(self):
+        aerial = dict(x=198.5, y=105., z=-2349.5, yaw=135., pitch=57.934864)
+        side = dict(x=182.5, y=82., z=-2365.5, yaw=-101., pitch=23.)
+        anchor = dict(id="bend", x=182, z=-2366, fixedCamera=side, fixedAerialCamera=aerial)
+        plan = {"playerPhotos": True, "explicitSites": [anchor]}
+        poses = contract.fixed_camera_poses(plan)
+        shot = {"view": "aerial", "camera": aerial.copy()}
+        site = {"id": "bend", "images": [shot, {"view": "side", "camera": side}]}
+        self.assertTrue(contract.matches_site_views(site, poses, True))
+        for key in ("y", "pitch"):
+            shot["camera"] = dict(aerial, **{key: aerial[key] + 1})
+            self.assertFalse(contract.matches_site_views(site, poses, True))
+        with self.assertRaisesRegex(ValueError, "fixed aerial camera"):
+            contract.fixed_camera_poses(dict(plan, playerPhotos=False))
+        for wrong in (dict(x=199.5), dict(z=-2348.5), dict(pitch=-30)):
+            anchor["fixedAerialCamera"] = dict(aerial, **wrong)
+            with self.assertRaisesRegex(ValueError, "fixed aerial camera"):
+                contract.fixed_camera_poses(plan)
 
     def test_release_guard_accepts_resume_and_rejudges_the_same_bundle_after_rule_change(self):
         from biome_review import runner

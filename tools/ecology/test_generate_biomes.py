@@ -139,6 +139,14 @@ class GenerateEcologyBiomeTests(unittest.TestCase):
             colors = GENERATOR.VEGETATION_COLORS
             self.assertEqual(set(colors), set(GENERATOR.SPECS))
             self.assertEqual(colors["temperate_forest"], (0x83A957, 0x6B9847))
+            # The grassland strip at X664..683, Z-888 must not introduce a new
+            # channel peak, including renderers that bake a single biome colour.
+            for dry, middle, mild in zip(colors["dry_woodland"], colors["temperate_grassland"],
+                                         colors["temperate_woodland"]):
+                for shift in (16, 8, 0):
+                    a, b, c = [(color >> shift) & 255 for color in (dry, middle, mild)]
+                    self.assertLessEqual(min(a, c), b)
+                    self.assertLessEqual(b, max(a, c))
             self.assertGreater(colors["dry_grassland"][0] >> 16, colors["cold_grassland"][0] >> 16)
             self.assertLess(colors["temperate_rainforest"][1] >> 16, colors["temperate_forest"][1] >> 16)
             shared_effects = None

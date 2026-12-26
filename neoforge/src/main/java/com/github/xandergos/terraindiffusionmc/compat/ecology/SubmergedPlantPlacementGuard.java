@@ -6,6 +6,7 @@ import com.github.xandergos.terraindiffusionmc.world.ecology.SubmergedPlantPolic
 import com.github.xandergos.terraindiffusionmc.world.ecology.NaturalEcology;
 import java.util.concurrent.atomic.LongAdder;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
 import net.minecraft.data.worldgen.placement.AquaticPlacements;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceLocation;
@@ -17,6 +18,7 @@ import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.chunk.ChunkGenerator;
 
 /** Worldgen aquatic gate: local fluid depth and the existing immutable shoreline field. */
 public final class SubmergedPlantPlacementGuard {
@@ -41,6 +43,22 @@ public final class SubmergedPlantPlacementGuard {
 
     public static boolean allowsSeaPickle(WorldGenLevel level, BlockPos pos) {
         return allows(level, pos, false, true);
+    }
+
+    /** Streams 3 selects its own aquatic plants in rivers and oceans. Only trim its shallow marine beds. */
+    public static boolean allowsStreamsCoastalSeagrass(WorldGenLevel level, BlockPos pos) {
+        var generator = level.getLevel().getChunkSource().getGenerator();
+        var source = TerrainDiffusionBiomeSources.find(generator.getBiomeSource());
+        if (source == null || !source.naturalBiomes() || !source.ecologyShowcase().isEmpty()) return true;
+        if (!level.hasChunkAt(pos) || pos.getY() <= level.getMinBuildHeight()) return false;
+        var biome = level.getBiome(pos);
+        if (!isMarine(biome) || isFreshwater(biome)) return true;
+        int depth = waterDepth(level, pos, SubmergedPlantPolicy.COASTAL_SEAGRASS_DEPTH_LIMIT);
+        if (depth >= SubmergedPlantPolicy.COASTAL_SEAGRASS_DEPTH_LIMIT) return true;
+        boolean sandy = level.getBlockState(pos.below()).is(BlockTags.SAND);
+        return SubmergedPlantPolicy.retainsStreamsCoastalSeagrass(depth, sandy,
+                sandy ? marineExposure(generator, pos) : 0,
+                level.getSeed(), pos.getX(), pos.getZ());
     }
 
     /** Reject a coral feature write when its target leaves a warm ocean. */
@@ -137,32 +155,19 @@ public final class SubmergedPlantPlacementGuard {
             return false;
         }
 
-        int depth = 0;
-        BlockPos.MutableBlockPos scan = pos.mutable();
-        while (depth < MAX_DEPTH_READ && scan.getY() < level.getMaxBuildHeight()
-                && level.getFluidState(scan).is(FluidTags.WATER)) {
-            depth++;
-            scan.move(0, 1, 0);
-        }
+        int depth = waterDepth(level, pos, MAX_DEPTH_READ);
         var floor = level.getBlockState(pos.below());
         boolean sediment = floor.is(BlockTags.SAND) || floor.is(BlockTags.DIRT)
                 || floor.is(Blocks.GRAVEL) || floor.is(Blocks.CLAY) || floor.is(Blocks.MUD);
         var biome = level.getBiome(pos);
-        boolean freshwater = biome.is(BiomeTags.IS_RIVER) || biome.is(SWAMPS)
-                || biome.is(Biomes.SWAMP) || biome.is(Biomes.MANGROVE_SWAMP);
-        boolean marine = biome.is(BiomeTags.IS_OCEAN) || biome.is(BiomeTags.IS_BEACH)
-                || biome.is(BEACHES) || biome.is(STONY_SHORES) || biome.is(Biomes.STONY_SHORE);
+        boolean freshwater = isFreshwater(biome);
+        boolean marine = isMarine(biome);
         boolean sandy = floor.is(BlockTags.SAND);
         // This is a finite-neighbourhood shelter proxy, not a wave simulation. It is
         // retained from terrain inference, so decoration order and loaded neighbours
         // cannot change it. Freshwater never uses marine exposure or global sea level.
-        double exposure = 0;
-        if (marine && !freshwater) {
-            float open = NaturalEcology.sampleOpenWaterFraction(
-                    level.getLevel().getChunkSource().getGenerator(), pos.getX(), pos.getZ());
-            double t = Math.max(0, Math.min(1, (open - .25) / .30));
-            exposure = t * t * (3 - 2 * t);
-        }
+        double exposure = marine && !freshwater
+                ? marineExposure(level.getLevel().getChunkSource().getGenerator(), pos) : 0;
         boolean allowed = pickle
                 ? SubmergedPlantPolicy.allowsSeaPickle(true, submerged, marine, freshwater,
                         biome.is(Biomes.WARM_OCEAN) || biome.value().getBaseTemperature() >= .8F,
@@ -172,6 +177,33 @@ public final class SubmergedPlantPlacementGuard {
                         sediment, depth, sandy, exposure, tall, level.getSeed(), pos.getX(), pos.getZ());
         if (allowed) ALLOWED.increment(); else REJECTED.increment();
         return allowed;
+    }
+
+    private static boolean isFreshwater(Holder<Biome> biome) {
+        return biome.is(BiomeTags.IS_RIVER) || biome.is(SWAMPS)
+                || biome.is(Biomes.SWAMP) || biome.is(Biomes.MANGROVE_SWAMP);
+    }
+
+    private static boolean isMarine(Holder<Biome> biome) {
+        return biome.is(BiomeTags.IS_OCEAN) || biome.is(BiomeTags.IS_BEACH)
+                || biome.is(BEACHES) || biome.is(STONY_SHORES) || biome.is(Biomes.STONY_SHORE);
+    }
+
+    private static int waterDepth(WorldGenLevel level, BlockPos pos, int limit) {
+        int depth = 0;
+        BlockPos.MutableBlockPos scan = pos.mutable();
+        while (depth < limit && scan.getY() < level.getMaxBuildHeight()
+                && level.getFluidState(scan).is(FluidTags.WATER)) {
+            depth++;
+            scan.move(0, 1, 0);
+        }
+        return depth;
+    }
+
+    private static double marineExposure(ChunkGenerator generator, BlockPos pos) {
+        float open = NaturalEcology.sampleOpenWaterFraction(generator, pos.getX(), pos.getZ());
+        double t = Math.max(0, Math.min(1, (open - .25) / .30));
+        return t * t * (3 - 2 * t);
     }
 
     public static Counts counts() {

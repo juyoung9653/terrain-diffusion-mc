@@ -65,6 +65,53 @@ Streams 3의 월드를 정리했다면 청크와 강 파일을 담은 두 압축
 복사본에만 독립 강을 켭니다. v3부터 v9까지 각각 빈 강 캐시에서 시작합니다.
 실행을 마치면 월드에 저장된 강 버전과 시드·배율이 준비한 값과 일치하는지 확인합니다.
 
+`playerPhotos` 계획에서 이전 사진과 같은 구도를 유지하려면 각 `explicitSites` 항목에
+이전 항공 사진의 `camera` 값을 `fixedAerialCamera`로 넣습니다. X와 Z는 촬영 지점의
+좌표에 각각 16.5를 더한 값이며 카메라는 지면과 수면 위에서 아래를 향해야 합니다.
+이 값을 생략하면 현재 수심과 강바닥에 맞춰 높이와 각도를 정합니다.
+사선 사진은 기존 `fixedCamera`로 지정합니다.
+
+## RPG 지형 계산과 메모리 보관 실험
+
+원래 Prism 인스턴스와 플레이 월드는 그대로 둡니다. 아래 명령은 저장소 최상위에서
+실행하며 게임을 열지 않습니다. **실측과 사용자 승인 전에는 설치하지 않습니다.**
+
+```powershell
+$td = 'neoforge/build/libs/NeoForge-terrain-diffusion-mc-2.3.0-cuda+1.21.1.jar'
+python -X utf8 -B tools/build_rpg_compat.py --td $td
+python -X utf8 -B tools/build_decoder_retention.py --td $td --check-only
+python -X utf8 -B tools/build_decoder_retention.py --td $td
+```
+
+첫 빌드는 설치된 TD·Streams 3.0.0-pre218·RPG Terrain·Lane과 옆 저장소
+`../mob-optimization`의 소스를 확인합니다. 검토한 TD 변경만 허용합니다.
+두 보조 모드와 `compatibility.json`은 `build/rpg-compat/<TD 해시 앞 12자리>/`에
+생깁니다. Lane에 포함된 기능은 별도 모드로 추가하지 않습니다.
+
+최근 지형을 메모리에 우선 보관하는 실험은 TD `f2134d7be652`에 맞춘 두 보조 모드와
+검증 기록이 필요합니다. `--check-only`는 자바 실행 없이 입력만 확인합니다.
+마지막 명령은 세 JAR의 전체 해시와 실험용 원본을 대조하고
+`build/decoder-retention/f2134d7be652/`에 실험 모드와 `validation.json`을 만듭니다.
+파일이 다르면 중단하고 바뀐 코드와 호출부를 다시 검토합니다.
+
+1. 별도 인스턴스 사본에서만 RPG Terrain과 Lane을 검증한 한 쌍으로 교체합니다.
+   비교할 두 사본 중 하나에만 보관 실험 모드를 추가합니다. 시드·배율·유역·메모리
+   한도·청크 순서를 맞추고 `prepare`에 `--td-jar $td --fresh-streams-3`를 붙여
+   강 계획 없이 새로 준비합니다. `--terrain-addon`은 한 쌍을 교체할 수 없습니다.
+2. 진단할 때는 양쪽 모두 `prepare`와 `run`에 `--request-telemetry`를 붙입니다.
+   실행 전 `input-manifest.json`에서 실제 파일과 초기 상태를, 실행 후 로그에서
+   최적화가 켜졌는지 확인합니다. 정상 종료와 저장, 원본 월드 보존을 확인한 뒤
+   아래 예시의 두 폴더 이름을 실제 측정 이름으로 바꿔 읽습니다.
+
+```powershell
+python -X utf8 -B tools/chunk_profile/terrain_recompute.py build/chunk-profile/control build/chunk-profile/retention
+```
+
+구역별 변화는 `Phase`에서 비교합니다. 모델 한 번에 여러 구역을 처리하므로 모델 호출,
+지형 재요청, 디코더 재계산 횟수를 서로 더하지 않습니다. `n/a`는 자료 없음,
+`>=`는 기록 누락으로 확인 가능한 최솟값입니다. 재계산이 줄어도 실제 속도는
+같은 조건에서 `--request-telemetry`를 뺀 별도 반복 측정으로 확인합니다.
+
 ## Preparing a new client
 
 This runner copies the currently installed Prism client into a new workspace

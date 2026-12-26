@@ -395,7 +395,11 @@ The Streams mod is installed separately.
 
 Streams **3.0.0-pre218** on NeoForge 1.21.1 reads TD terrain itself. Its
 optional [river settings pack](compat/streams/README.md) favors longer main
-channels and thinner tributaries. TD supplies biome groups for hydraulic
+channels and thinner tributaries. For a new world set an existing explicit
+`minStreamLength` override to 576 to match the pack. The branch threshold is
+112 blocks. These settings prune short routes and reduce sensitivity to slope
+and climate. They do not extend a particular stream or cap width growth.
+TD supplies biome groups for hydraulic
 banks. The 2.x routing and carving hooks stay off.
 
 Streams **2.17.1 and 2.17.3** use their original engine with TD natural river profile **V14**
@@ -1210,7 +1214,12 @@ TD's native marine surface ownership (ocean ecology ID and negative elevation),
 which excludes inland water left near a zoomed ocean-biome boundary. This does
 not remove saved or player-placed plants or change kelp or ordinary Greeneries
 grass.
-Streams 2.17.1's direct seagrass writer is included in this policy.
+The direct writers in Streams 2.17.1 and 2.17.3 use the TD policy.
+On NeoForge with Streams 3.0.0-pre218, TD checks the short and tall seagrass
+writes and bank templates before placement. At marine depths 1–5 it excludes
+bare patches and fully exposed shallow sand. The extra restriction fades at
+depths 6–7. Streams keeps its own selection for freshwater and depths 8+.
+Existing plants are left in place.
 The retained exposure field survives ecology crop/eviction and diagnostic terrain
 replay; binary terrain snapshots are now v2 and old snapshots must be re-recorded.
 
@@ -1220,6 +1229,13 @@ regional biome labels, available to `/locate biome`, not aliases. Elevation,
 temperature and moisture select the subdivisions; the existing continuous cover
 and surface fields still control transitions. Existing saved chunks retain their
 biomes, so the new identities appear in newly generated terrain.
+
+The client averages the 4×4 surface biome samples in each received chunk
+and interpolates grass and foliage tints between nearby chunk centres.
+Only TD ecology biomes contribute. Unavailable samples retain the local
+colour. This leaves water colour, saved biome IDs and plant placement intact.
+The temperate grassland palette also sits between dry and temperate woodland
+for distant renderers that use a single colour per biome.
 
 V7 wide river banks no longer add a dry block above the neighboring water for
 containment. Protected dry soil on the outer slope can be lowered by at most two

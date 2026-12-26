@@ -4,6 +4,7 @@ package com.github.xandergos.terraindiffusionmc.world.ecology;
 public final class SubmergedPlantPolicy {
     private static final long SEAGRASS_SALT = 0x5345414752415353L;
     private static final long PICKLE_SALT = 0x5345415049434B4CL;
+    public static final int COASTAL_SEAGRASS_DEPTH_LIMIT = 8;
     private SubmergedPlantPolicy() { }
 
     public static boolean allows(boolean naturalTerrain, boolean submerged, boolean marine,
@@ -50,16 +51,43 @@ public final class SubmergedPlantPolicy {
             return tall ? shortProbability * tallFraction(patch, waterDepth) : shortProbability;
         }
         // Broad, coherent marine beds leave low-cover exposed sand bare.
-        double patch = .62 * noise(seed, x, z, 27)
-                + .38 * noise(seed ^ 0x4D4152494E454245L, x, z, 71);
-        double cover = smooth(.42, .74, patch);
+        double patch = marinePatch(seed, x, z);
+        double cover = marineCover(patch);
         double shortProbability = (.015 * cover + .34 * cover * cover)
                 * smooth(.8, 4.0, waterDepth) * (1 - smooth(16, 32, waterDepth));
         // The shallow exposed-sand penalty fades continuously, avoiding a depth band.
         double shallow = 1 - smooth(3, 10, waterDepth);
         shortProbability *= 1 - exposure * (sandy ? .92 : .55) * shallow;
+        if (sandy) shortProbability *= 1 - nearshoreWeight(waterDepth) * openBeachWeight(exposure);
         shortProbability *= sediment ? 1 : .45;
         return tall ? shortProbability * tallFraction(patch, waterDepth) : shortProbability;
+    }
+
+    /** Streams already selects its own candidates. Retain them where the shallow marine bed has cover. */
+    public static boolean retainsStreamsCoastalSeagrass(int waterDepth, boolean sandy, double exposure,
+                                                       long seed, int x, int z) {
+        if (waterDepth >= COASTAL_SEAGRASS_DEPTH_LIMIT) return true;
+        if (waterDepth < 1) return false;
+        double cover = marineCover(marinePatch(seed, x, z));
+        double coastalBed = smooth(0, .18, cover) * (sandy ? 1 - openBeachWeight(exposure) : 1);
+        double retention = 1 - nearshoreWeight(waterDepth) * (1 - coastalBed);
+        return unit(seed, x, z, SEAGRASS_SALT) < retention;
+    }
+
+    private static double nearshoreWeight(int waterDepth) {
+        return 1 - smooth(5, COASTAL_SEAGRASS_DEPTH_LIMIT, waterDepth);
+    }
+
+    private static double openBeachWeight(double exposure) {
+        return smooth(.35, .8, exposure);
+    }
+
+    private static double marinePatch(long seed, int x, int z) {
+        return .62 * noise(seed, x, z, 27) + .38 * noise(seed ^ 0x4D4152494E454245L, x, z, 71);
+    }
+
+    private static double marineCover(double patch) {
+        return smooth(.42, .74, patch);
     }
 
     /**

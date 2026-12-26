@@ -37,6 +37,7 @@ public final class SubmergedPlantPolicyTest {
                     true, 7, true, .5, false, 42, x + 1, z)));
         }
         check(sheltered > exposed * 4, "open shallow sand not suppressed");
+        check(exposed == 0, "open shallow sand retained plants");
         check(shelf > sheltered, "shelf beds did not increase from shallows");
         check(deep > 0 && deep < shelf, "deep taper " + deep + "/" + shelf);
         check(tall > 0 && tall < sheltered, "tall bed concentration " + tall);
@@ -71,6 +72,7 @@ public final class SubmergedPlantPolicyTest {
         double after = SubmergedPlantPolicy.probability(true, true, true, false,
                 true, 12, true, .8, false, 99, 13, -17);
         check(Math.abs(after - before) < .03, "depth-12 cliff " + before + " -> " + after);
+        checkReportedCoast();
         for (long seed : new long[]{0, -1, 42, 2875842661134670257L}) {
             for (int x = -96; x <= 96; x += 3) for (int depth = 1; depth <= 40; depth++) {
                 double shelteredP = SubmergedPlantPolicy.probability(true, true, true, false,
@@ -102,6 +104,32 @@ public final class SubmergedPlantPolicyTest {
         }
         System.out.printf("SubmergedPlantPolicy: sheltered=%d exposed=%d shelf=%d deep=%d tall=%d reefPickles=%d sandPickles=%d step=%.4f%n",
                 sheltered, exposed, shelf, deep, tall, reefPickles, sandPickles, largestStep);
+    }
+
+    private static void checkReportedCoast() {
+        long seed = 8984794872968810960L;
+        for (int depth = 1; depth <= 5; depth++) {
+            for (double exposure : new double[]{0, .5, 1}) {
+                check(!SubmergedPlantPolicy.retainsStreamsCoastalSeagrass(depth, true, exposure,
+                        seed, 604, -22), "reported uncovered seagrass returned on sand at depth " + depth);
+                check(!SubmergedPlantPolicy.retainsStreamsCoastalSeagrass(depth, false, exposure,
+                        seed, 604, -22), "uncovered seagrass returned on nonsand at depth " + depth);
+            }
+            check(!SubmergedPlantPolicy.retainsStreamsCoastalSeagrass(depth, true, .8, seed, 568, 0),
+                    "open beach retained a Streams candidate at depth " + depth);
+            check(!SubmergedPlantPolicy.allows(true, true, true, false, true, depth,
+                    true, .8, false, seed, 568, 0), "open beach retained a vanilla candidate at depth " + depth);
+        }
+        check(SubmergedPlantPolicy.retainsStreamsCoastalSeagrass(4, true, 0, seed, 568, 0),
+                "sheltered bed lost its Streams candidate");
+        check(SubmergedPlantPolicy.allows(true, true, true, false, true, 4,
+                true, 0, false, seed, 568, 0), "sheltered bed lost its vanilla candidate");
+        check(SubmergedPlantPolicy.retainsStreamsCoastalSeagrass(4, false, 1, seed, 568, 0),
+                "the exposed-sand restriction reached a nonsand bed");
+        check(SubmergedPlantPolicy.retainsStreamsCoastalSeagrass(8, false, 1, seed, 530, -4),
+                "depth-eight marine control lost its Streams candidate");
+        check(SubmergedPlantPolicy.retainsStreamsCoastalSeagrass(21, false, 1, seed, 394, -39),
+                "deep marine control lost its Streams candidate");
     }
 
     private static void check(boolean value, String message) {

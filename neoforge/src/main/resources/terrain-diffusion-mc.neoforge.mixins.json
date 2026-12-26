@@ -27,6 +27,8 @@
     "CoralSeaPickleMixin",
     "CoralMushroomFeatureMixin",
     "StreamsSeagrassFeatureMixin",
+    "StreamsSeagrassFeature300Mixin",
+    "StreamsBankSeagrass300Mixin",
     "StreamsSeagrassFeature2162Mixin",
     "StreamsStartup2162Mixin",
     "StreamsStartup2171Mixin",

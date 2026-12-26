@@ -30,9 +30,9 @@ EDGE = struct.Struct(">10d")
 LAKE = struct.Struct(">8i")
 
 
-def read_graph(folder):
+def read_graph(folder, *, filenames=None):
     edges, lakes, identities = [], [], set()
-    files = sorted(folder.glob("r.*.srn"))
+    files = sorted(path for path in folder.glob("r.*.srn") if filenames is None or path.name in filenames)
     if not files:
         raise ValueError(f"No saved networks in {folder}")
     for path in files:

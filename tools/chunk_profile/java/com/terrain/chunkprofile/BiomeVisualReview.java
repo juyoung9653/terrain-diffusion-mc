@@ -61,6 +61,8 @@ public final class BiomeVisualReview {
     private static final int TICKET_DISTANCE = 2;
     private static final int PREFETCH = 8;
     private static final long WINDOW_LOAD_TIMEOUT_SECONDS = 900;
+    // Ticket removal shares the server queue with exploration and 180 s Streams waits.
+    private static final long TICKET_CLEANUP_TIMEOUT_SECONDS = 420;
     private static final TicketType<ChunkPos> TICKET = TicketType.create("td-biome-visual-review",
             Comparator.comparingLong(ChunkPos::toLong));
 
@@ -280,7 +282,7 @@ public final class BiomeVisualReview {
                 }).get(180, TimeUnit.SECONDS);
                 result.addAll(windowColumns);
             } finally {
-                server.submit(() -> chunks.forEach(pos -> level.getChunkSource().removeRegionTicket(TICKET, pos, TICKET_DISTANCE, pos))).get(60, TimeUnit.SECONDS);
+                server.submit(() -> chunks.forEach(pos -> level.getChunkSource().removeRegionTicket(TICKET, pos, TICKET_DISTANCE, pos))).get(TICKET_CLEANUP_TIMEOUT_SECONDS, TimeUnit.SECONDS);
             }
         }
         return result;
@@ -428,8 +430,10 @@ public final class BiomeVisualReview {
             Column observed = columns.stream().filter(column -> column.x == site.x && column.z == site.z).findFirst()
                     .orElseThrow(() -> new IllegalStateException("regression point was not observed"));
             add(selected, observed, site.id, "regression");
-            if (site.fixedCamera != null) {
-                selected.stream().filter(s -> s.id.equals(site.id)).findFirst().orElseThrow().fixedCamera = site.fixedCamera;
+            if (site.fixedCamera != null || site.fixedAerialCamera != null) {
+                Selected anchor = selected.stream().filter(s -> s.id.equals(site.id)).findFirst().orElseThrow();
+                anchor.fixedCamera = site.fixedCamera;
+                anchor.fixedAerialCamera = site.fixedAerialCamera;
             }
         }
         if (plan.playerPhotos) {
@@ -714,31 +718,51 @@ public final class BiomeVisualReview {
             }
             Column captureActual = actual;
             boolean underwaterDetail = captureActual.waterDepth > 0;
+            boolean waterPhoto = playerPhotos && underwaterDetail;
             boolean priorHud = setHudHidden(true);
             try {
                 if (!playerPhotos && selected.fixedCamera != null) {
                     FixedCamera camera = selected.fixedCamera;
-                    images.add(capture(selected, runId, "reference", camera.x, camera.y, camera.z,
+                    images.add(capture(selected, runId, "reference", false, camera.x, camera.y, camera.z,
                             camera.yaw, camera.pitch, "fixed reference", null, null, null));
                 }
                 double aerialX = selected.x + 16.5, aerialZ = selected.z + 16.5;
                 double aerialY = actual.groundY + Math.max(32D, actual.waterDepth + 32D);
-                images.add(capture(selected, runId, "aerial", aerialX, aerialY, aerialZ,
-                        aimYaw(aerialX, aerialZ, selected.x + .5, selected.z + .5),
-                        aimPitch(aerialX, aerialY + 1.62, aerialZ, selected.x + .5, actual.groundY + .5, selected.z + .5), "none", null, null, null));
-                if (playerPhotos && selected.fixedCamera != null) {
-                    FixedCamera camera = selected.fixedCamera;
-                    images.add(capture(selected, runId, "side", camera.x, camera.y, camera.z,
+                if (playerPhotos && selected.fixedAerialCamera != null) {
+                    FixedCamera camera = selected.fixedAerialCamera;
+                    if (camera.x != aerialX || camera.z != aerialZ || camera.y <= actual.surfaceY
+                            || !server.submit(() -> camera.y >= level.getHeight(Heightmap.Types.WORLD_SURFACE,
+                                    selected.x + 16, selected.z + 16)).get(30, TimeUnit.SECONDS))
+                        throw new IllegalStateException("fixed aerial camera is off site or below the surface");
+                    images.add(capture(selected, runId, "aerial", waterPhoto, camera.x, camera.y, camera.z,
                             camera.yaw, camera.pitch, "fixed reference", null, null, null));
                 } else {
-                    ViewTarget sideTarget = inspectionTarget(selected.inspection, actual, currentInspectionEndpoints, false);
+                    if (waterPhoto) {
+                        int localTop = server.submit(() -> level.getHeight(Heightmap.Types.WORLD_SURFACE,
+                                selected.x + 16, selected.z + 16)).get(30, TimeUnit.SECONDS);
+                        aerialY = Math.max(aerialY, localTop + 4);
+                    }
+                    images.add(capture(selected, runId, "aerial", waterPhoto, aerialX, aerialY, aerialZ,
+                            aimYaw(aerialX, aerialZ, selected.x + .5, selected.z + .5),
+                            aimPitch(aerialX, aerialY + 1.62, aerialZ, selected.x + .5, actual.groundY + .5, selected.z + .5), "none", null, null, null));
+                }
+                if (playerPhotos && selected.fixedCamera != null) {
+                    FixedCamera camera = selected.fixedCamera;
+                    images.add(capture(selected, runId, "side", false, camera.x, camera.y, camera.z,
+                            camera.yaw, camera.pitch, "fixed reference", null, null, null));
+                } else {
+                    ViewTarget sideTarget = waterPhoto
+                            ? new ViewTarget(actual.x, actual.z, server.submit(() -> topWater(level, selected.x, selected.z,
+                                    captureActual.surfaceY)).get(30, TimeUnit.SECONDS) + 1D)
+                            : inspectionTarget(selected.inspection, actual, currentInspectionEndpoints, false);
                     // The first aerial frame can arrive while the integrated server is
                     // still waiting for surrounding chunks after the teleport.
                     List<Vec3> contextTargets = !currentProfile.isEmpty() ? profileTargets(currentProfile)
                             : server.submit(() -> rootTargets(level, captureActual, selected.inspection)).get(120, TimeUnit.SECONDS);
-                    Camera side = server.submit(() -> openSideCamera(level, sideTarget.x, sideTarget.z,
-                            (int) Math.floor(sideTarget.y), contextTargets)).get(120, TimeUnit.SECONDS);
-                    images.add(capture(selected, runId, "side", side.x, side.y, side.z,
+                    Camera side = server.submit(() -> waterPhoto ? openWaterSide(level, sideTarget)
+                            : openSideCamera(level, sideTarget.x, sideTarget.z,
+                                    (int) Math.floor(sideTarget.y), contextTargets)).get(120, TimeUnit.SECONDS);
+                    images.add(capture(selected, runId, "side", false, side.x, side.y, side.z,
                             aimYaw(side.x, side.z, sideTarget.x + .5, sideTarget.z + .5),
                             aimPitch(side.x, side.y + 1.62, side.z, sideTarget.x + .5, sideTarget.y, sideTarget.z + .5), side.obstruction, side.lineOfSight,
                             side.visibilityClearRays, side.visibilityRayCount));
@@ -769,7 +793,7 @@ public final class BiomeVisualReview {
                 List<Column> detailProfile = currentProfile;
                 Camera detail = server.submit(() -> openDetailCamera(level, detailTarget.x, detailTarget.z, captureActual.groundY,
                         underwaterDetail, detailTarget.y, detailContext, detailProfile, waterline)).get(30, TimeUnit.SECONDS);
-                Map<String, Object> detailImage = capture(selected, runId, "detail", detail.x, detail.y, detail.z,
+                Map<String, Object> detailImage = capture(selected, runId, "detail", false, detail.x, detail.y, detail.z,
                         aimYaw(detail.x, detail.z, detailTarget.x + .5, detailTarget.z + .5),
                         aimPitch(detail.x, detail.y + 1.62, detail.z, detailTarget.x + .5, detailTarget.y, detailTarget.z + .5), detail.obstruction, detail.lineOfSight,
                         detail.visibilityClearRays, detail.visibilityRayCount);
@@ -782,25 +806,34 @@ public final class BiomeVisualReview {
             }
             result.put("images", images); result.put("status", "captured");
         } catch (Throwable failure) { result.put("status", "failed"); result.put("error", failure.toString()); LOG.error("Biome visual capture failed at {}", selected.id, failure); }
-        finally { try { server.submit(() -> chunks.forEach(pos -> level.getChunkSource().removeRegionTicket(TICKET, pos, TICKET_DISTANCE, pos))).get(60, TimeUnit.SECONDS); } catch (Throwable cleanup) { result.put("ticketCleanupError", cleanup.toString()); result.put("status", "failed"); } }
+        finally { try { server.submit(() -> chunks.forEach(pos -> level.getChunkSource().removeRegionTicket(TICKET, pos, TICKET_DISTANCE, pos))).get(TICKET_CLEANUP_TIMEOUT_SECONDS, TimeUnit.SECONDS); } catch (Throwable cleanup) { result.put("ticketCleanupError", cleanup.toString()); result.put("status", "failed"); } }
         return result;
     }
 
-    private static Map<String, Object> capture(Selected site, String runId, String view, double x, double y, double z, float yaw, float pitch,
+    private record CaptureReadiness(CaptureFrameWait.Sample waitSample, int radius, int target) {}
+
+    private static Map<String, Object> capture(Selected site, String runId, String view, boolean waterAerial,
+                                                double x, double y, double z, float yaw, float pitch,
                                                 String obstruction, Boolean lineOfSight, Integer visibilityClearRays,
                                                 Integer visibilityRayCount) throws Exception {
         String filename = "td-biome-review-" + runId + "-" + safe(site.id) + "-" + view + ".png";
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(120);
         while (System.nanoTime() < deadline) {
-            CompletableFuture<CaptureFrameWait.Sample> pending = new CompletableFuture<>();
+            CompletableFuture<CaptureReadiness> pending = new CompletableFuture<>();
             Minecraft.getInstance().execute(() -> { try {
                 Minecraft mc = Minecraft.getInstance();
-                boolean loaded = clientNeighborhoodArrived(mc, site.x, site.z);
+                int target = waterAerial ? Math.clamp(mc.options.getEffectiveRenderDistance() / 2, RADIUS, 5) : RADIUS;
+                int radius = clientChunkRadius(mc, site.x, site.z, target);
+                // Wait for the visible surroundings before starting the aerial warm-up.
+                // Reserve the final 15 s for the original minimum and full render wait.
+                boolean loaded = radius >= target || radius >= RADIUS && deadline - System.nanoTime() < TimeUnit.SECONDS.toNanos(15);
                 if (loaded) camera(mc, x, y, z, yaw, pitch);
-                pending.complete(CaptureFrameWait.poll(filename, loaded, !"aerial".equals(view),
-                        x, loaded ? mc.player.getEyeY() : y, z, yaw, pitch));
+                var sample = CaptureFrameWait.poll(filename, loaded, !"aerial".equals(view),
+                        x, loaded ? mc.player.getEyeY() : y, z, yaw, pitch);
+                pending.complete(new CaptureReadiness(sample, radius, target));
             } catch (Throwable failure) { pending.completeExceptionally(failure); } });
-            CaptureFrameWait.Sample frameWait = pending.get(30, TimeUnit.SECONDS);
+            CaptureReadiness readiness = pending.get(30, TimeUnit.SECONDS);
+            CaptureFrameWait.Sample frameWait = readiness.waitSample;
             if (!frameWait.ready()) { Thread.sleep(100); continue; }
             CompletableFuture<String> saved = new CompletableFuture<>();
             Minecraft.getInstance().execute(() -> { try { Minecraft mc = Minecraft.getInstance(); camera(mc, x, y, z, yaw, pitch); Screenshot.grab(mc.gameDirectory, filename, mc.getMainRenderTarget(), message -> saved.complete(message.getString())); } catch (Throwable failure) { saved.completeExceptionally(failure); } });
@@ -813,6 +846,10 @@ public final class BiomeVisualReview {
             result.put("obstruction", obstruction); result.put("lineOfSight", lineOfSight);
             result.put("visibilityClearRays", visibilityClearRays); result.put("visibilityRayCount", visibilityRayCount);
             result.put("renderDelaySeconds", frameWait.elapsedNanos() / 1e9);
+            if (waterAerial) {
+                result.put("clientChunkRadius", readiness.radius);
+                result.put("targetClientChunkRadius", readiness.target);
+            }
             result.put("renderWaitMode", frameWait.mode()); result.put("stableRenderedFrames", frameWait.frames());
             result.put("message", message);
             return result;
@@ -857,12 +894,17 @@ public final class BiomeVisualReview {
             default -> false;
         };
     }
-    private static boolean clientNeighborhoodArrived(Minecraft mc, int x, int z) {
-        if (mc.level == null || mc.player == null) return false;
+    private static int clientChunkRadius(Minecraft mc, int x, int z, int target) {
+        if (mc.level == null || mc.player == null) return 0;
         int cx = x >> 4, cz = z >> 4;
-        for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++)
-            if (mc.level.getChunkSource().getChunk(cx + dx, cz + dz, ChunkStatus.FULL, false) == null) return false;
-        return true;
+        for (int r = 0; r <= target; r++) {
+            for (int dz = -r; dz <= r; dz++) for (int dx = -r; dx <= r; dx++) {
+                if (Math.max(Math.abs(dx), Math.abs(dz)) != r) continue;
+                if (mc.level.getChunkSource().getChunk(cx + dx, cz + dz, ChunkStatus.FULL, false) == null)
+                    return Math.max(0, r - 1);
+            }
+        }
+        return target;
     }
     private static boolean setHudHidden(boolean hidden) throws Exception {
         CompletableFuture<Boolean> value = new CompletableFuture<>();
@@ -900,6 +942,38 @@ public final class BiomeVisualReview {
                 return new Camera(x + .5, y, z + .5, "none", null, null, null);
         }
         return new Camera(targetX + .5, groundY + 2.2, targetZ + .5, "no two-block-clear camera found", null, null, null);
+    }
+    /** Start just above the water. Keep the centre and a fan of nearby rays clear of banks and foliage. */
+    private static Camera openWaterSide(ServerLevel level, ViewTarget surface) {
+        if (surface.y <= level.getMinBuildHeight()) throw new IllegalStateException("water surface disappeared");
+        Vec3 centre = new Vec3(surface.x + .5, surface.y + .1, surface.z + .5);
+        Camera best = null;
+        for (int lift : new int[] {1, 0, 2, 4, 8, 12}) {
+            for (int radius : new int[] {12, 10, 8, 6}) for (int i = 0; i < 16; i++) {
+                double angle = i * Math.PI / 8;
+                int dx = (int) Math.round(radius * Math.cos(angle)), dz = (int) Math.round(radius * Math.sin(angle));
+                BlockPos feet = new BlockPos(surface.x + dx, (int) surface.y + lift, surface.z + dz);
+                if (!level.getBlockState(feet).isAir() || !level.getBlockState(feet.above()).isAir()) continue;
+                Vec3 eye = new Vec3(feet.getX() + .5, feet.getY() + 1.62, feet.getZ() + .5);
+                int clear = 0;
+                for (int offset : new int[] {0, -2, 2, -4, 4}) {
+                    Vec3 to = centre.add(-Math.sin(angle) * offset, 0, Math.cos(angle) * offset);
+                    HitResult hit = level.clip(new ClipContext(eye, to, ClipContext.Block.OUTLINE,
+                            ClipContext.Fluid.ANY, CollisionContext.empty()));
+                    if (intendedTargetVisible(hit, to)) clear++;
+                    else if (offset == 0) break;
+                }
+                if (clear < 3) continue;
+                Camera candidate = new Camera(eye.x, feet.getY(), eye.z, "none", true, clear, 5);
+                if (best == null || clear > best.visibilityClearRays) best = candidate;
+                // Prefer a view along the channel, with water halfway between the camera and the target.
+                if (clear == 5 && level.getFluidState(new BlockPos(surface.x + dx / 2, (int) surface.y - 1,
+                        surface.z + dz / 2)).is(FluidTags.WATER)) return candidate;
+            }
+            if (best != null && best.visibilityClearRays >= 4) return best;
+        }
+        if (best != null) return best;
+        throw new IllegalStateException("no clear view of the water from a two-block air column");
     }
     /** Fixed compass search avoids aesthetic selection while proving a clear collider ray to the exact bank target. */
     private static Camera openSideCamera(ServerLevel level, int targetX, int targetZ, int targetGroundY,
@@ -1079,7 +1153,7 @@ public final class BiomeVisualReview {
     private static void atomic(Path path, Object value) throws IOException { Path temp = path.resolveSibling(path.getFileName() + ".tmp"); Files.writeString(temp, JSON.toJson(value)); Files.move(temp, path, java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE); }
 
     private record Window(String id, int minX, int maxX, int minZ, int maxZ) { }
-    private record Explicit(String id, int x, int z, FixedCamera fixedCamera) { }
+    private record Explicit(String id, int x, int z, FixedCamera fixedCamera, FixedCamera fixedAerialCamera) { }
     private record FixedCamera(double x, double y, double z, float yaw, float pitch) {
         static FixedCamera parse(Object raw) {
             if (raw == null) return null;
@@ -1183,7 +1257,7 @@ public final class BiomeVisualReview {
     private record Column(int x, int z, String biome, int groundY, int surfaceY, int waterDepth, String bedBlock, String substrateClassification, boolean exposedWaterBed, boolean covered, String coveringBlock, LogSupport support, int cardinalHeightDelta, boolean boundary, boolean anomaly) {
         Map<String,Object> toMap() { Map<String,Object> result = new LinkedHashMap<>(); result.put("x",x); result.put("z",z); result.put("biome",biome); result.put("groundY",groundY); result.put("surfaceY",surfaceY); result.put("waterDepth",waterDepth); result.put("bedBlock",bedBlock); result.put("substrateClassification",substrateClassification); result.put("exposedWaterBed",exposedWaterBed); result.put("covered",covered); result.put("coveringBlock",coveringBlock); result.put("lowestLogY",support.lowestLogY); result.put("lowestLogBlock",support.lowestLogBlock); result.put("supportBlock",support.supportBlock); result.put("treeOnMud",support.treeOnMud); result.put("cardinalHeightDelta",cardinalHeightDelta); result.put("boundary",boundary); result.put("anomaly",anomaly); return result; }
     }
-    private static final class Selected { FixedCamera fixedCamera; final String id; int x,z; String biome; final List<String> reasons; Column column; InspectionResolution inspection; Selected(String id,int x,int z,String biome,List<String> reasons,Column column){this(id,x,z,biome,reasons,column,null);} Selected(String id,int x,int z,String biome,List<String> reasons,Column column,InspectionResolution inspection){this.id=id;this.x=x;this.z=z;this.biome=biome;this.reasons=reasons;this.column=column;this.inspection=inspection;} void reanchor(Column anchor, InspectionResolution resolution){x=anchor.x;z=anchor.z;biome=anchor.biome;column=anchor;inspection=resolution;} }
+    private static final class Selected { FixedCamera fixedCamera, fixedAerialCamera; final String id; int x,z; String biome; final List<String> reasons; Column column; InspectionResolution inspection; Selected(String id,int x,int z,String biome,List<String> reasons,Column column){this(id,x,z,biome,reasons,column,null);} Selected(String id,int x,int z,String biome,List<String> reasons,Column column,InspectionResolution inspection){this.id=id;this.x=x;this.z=z;this.biome=biome;this.reasons=reasons;this.column=column;this.inspection=inspection;} void reanchor(Column anchor, InspectionResolution resolution){x=anchor.x;z=anchor.z;biome=anchor.biome;column=anchor;inspection=resolution;} }
     private record Selection(List<Selected> sites, List<String> gaps) {
         Map<String,Object> toMap(){ Map<String,Object> out=new LinkedHashMap<>(); out.put("schema",1);out.put("coverageGaps",gaps);out.put("sites",sites.stream().map(Selection::siteMap).toList());return out; }
         private static Map<String,Object> siteMap(Selected site){ Map<String,Object> out=new LinkedHashMap<>();out.put("id",site.id);out.put("x",site.x);out.put("z",site.z);out.put("biome",site.biome);out.put("reasons",site.reasons);out.put("column",site.column.toMap());if(site.inspection!=null)out.put("inspectionRequest",site.inspection.toMap());return out; }
@@ -1210,7 +1284,17 @@ public final class BiomeVisualReview {
         }
         @SuppressWarnings("unchecked") static List<String> strings(Object raw,String name){ if (!(raw instanceof List<?> rows)) throw new IllegalArgumentException(name+" must be an array"); List<String> out=new ArrayList<>(); for(Object v:rows){if(!(v instanceof String s)||s.isBlank())throw new IllegalArgumentException(name+" contains invalid id");out.add(s);} return out; }
         @SuppressWarnings("unchecked") static List<Window> windows(Object raw){ if (!(raw instanceof List<?> rows)) throw new IllegalArgumentException("windows must be an array"); List<Window> out=new ArrayList<>(); Set<String> ids=new LinkedHashSet<>(); for(Object row:rows){if(!(row instanceof Map<?,?> map))throw new IllegalArgumentException("window must be an object");String id=text(map.get("id"),"window id");int minX=num(map.get("minX"),"minX"),maxX=num(map.get("maxX"),"maxX"),minZ=num(map.get("minZ"),"minZ"),maxZ=num(map.get("maxZ"),"maxZ");if(!ids.add(id)||minX>maxX||minZ>maxZ||Math.floorMod(minX,16)!=0||Math.floorMod(minZ,16)!=0||Math.floorMod(maxX+1,16)!=0||Math.floorMod(maxZ+1,16)!=0)throw new IllegalArgumentException("window bounds must be unique inclusive whole chunks");out.add(new Window(id,minX,maxX,minZ,maxZ));}return out; }
-        @SuppressWarnings("unchecked") static List<Explicit> explicit(Object raw,String name){if(raw==null)return new ArrayList<>();if(!(raw instanceof List<?> rows))throw new IllegalArgumentException(name+" must be an array");List<Explicit> out=new ArrayList<>();for(Object row:rows){if(!(row instanceof Map<?,?> map))throw new IllegalArgumentException(name+" entry must object");out.add(new Explicit(text(map.get("id"),name+" id"),num(map.get("x"),"x"),num(map.get("z"),"z"),FixedCamera.parse(map.get("fixedCamera"))));}return out;}
+        static List<Explicit> explicit(Object raw, String name) {
+            if (raw == null) return new ArrayList<>();
+            if (!(raw instanceof List<?> rows)) throw new IllegalArgumentException(name + " must be an array");
+            List<Explicit> out = new ArrayList<>();
+            for (Object row : rows) {
+                if (!(row instanceof Map<?,?> map)) throw new IllegalArgumentException(name + " entry must object");
+                out.add(new Explicit(text(map.get("id"), name + " id"), num(map.get("x"), "x"), num(map.get("z"), "z"),
+                        FixedCamera.parse(map.get("fixedCamera")), FixedCamera.parse(map.get("fixedAerialCamera"))));
+            }
+            return out;
+        }
         @SuppressWarnings("unchecked") static List<InspectionRequest> inspectionRequests(Object raw, List<Window> windows){if(raw==null)return List.of();if(!(raw instanceof List<?> rows))throw new IllegalArgumentException("inspectionRequests must be an array");List<InspectionRequest> out=new ArrayList<>();Set<String> ids=new LinkedHashSet<>();for(Object row:rows){if(!(row instanceof Map<?,?> map))throw new IllegalArgumentException("inspection request must object");String id=text(map.get("id"),"inspection request id"),kind=text(map.get("kind"),"inspection request kind"),detail=map.get("detailView")==null?"bed":text(map.get("detailView"),"inspection detailView");if(!Set.of("root","bank","underwater","boundary").contains(kind))throw new IllegalArgumentException("unsupported inspection request kind "+kind);if(!Set.of("bed","waterline").contains(detail)||("waterline".equals(detail)&&!"underwater".equals(kind)))throw new IllegalArgumentException("waterline detailView requires underwater inspection");int x=num(map.get("x"),"inspection request x"),z=num(map.get("z"),"inspection request z");if(!ids.add(id)||!windows.stream().anyMatch(w->x>=w.minX&&x<=w.maxX&&z>=w.minZ&&z<=w.maxZ))throw new IllegalArgumentException("inspection request id must be unique and inside a window");out.add(new InspectionRequest(id,x,z,kind,detail));}return out;}
         @SuppressWarnings("unchecked")
         static Set<String> scopeSiteIds(Object raw) {

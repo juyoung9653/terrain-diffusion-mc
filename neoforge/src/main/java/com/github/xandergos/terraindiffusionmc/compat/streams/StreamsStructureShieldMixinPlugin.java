@@ -50,6 +50,9 @@ public final class StreamsStructureShieldMixinPlugin implements IMixinConfigPlug
         if (simpleName.equals("StreamsStartup2171Mixin")) {
             return hasNativeTerrainAdapter();
         }
+        if (simpleName.equals("StreamsSeagrassFeature300Mixin") || simpleName.equals("StreamsBankSeagrass300Mixin")) {
+            return hasStreamsVersion(version -> "3.0.0-pre218".equals(version));
+        }
         if (simpleName.equals("StreamsInference2171Mixin") || simpleName.equals("StreamsNaturalNetwork2171Mixin")
                 || simpleName.equals("StreamsSeagrassFeature2171Mixin") || simpleName.equals("StreamsLandGrass2171Mixin")) {
             return hasStreamsVersion(StreamsStructureShieldMixinPlugin::is2171);

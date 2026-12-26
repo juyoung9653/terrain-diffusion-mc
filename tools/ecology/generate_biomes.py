@@ -49,7 +49,9 @@ WETLAND_IDS = frozenset(f"terrain-diffusion-mc:ecology/{name}" for name in WETLA
 VEGETATION_COLORS = {
     "temperate_forest":       (0x83A957, 0x6B9847),
     "temperate_woodland":     (0x90AD59, 0x779C47),
-    "temperate_grassland":    (0x89B65D, 0x75A050),
+    # Keep the narrow grassland between dry and temperate woodland on their
+    # colour gradient, even in distant terrain that only uses biome constants.
+    "temperate_grassland":    (0x98AD55, 0x7C9842),
     "boreal_forest":          (0x759866, 0x598459),
     "boreal_woodland":        (0x839F6D, 0x668E5B),
     "cold_grassland":         (0x92A77B, 0x719364),
