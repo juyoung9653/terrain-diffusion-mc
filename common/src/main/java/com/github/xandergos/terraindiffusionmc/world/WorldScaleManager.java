@@ -72,6 +72,9 @@ public final class WorldScaleManager {
      */
     public static void setCurrentScale(ServerLevel serverWorld, int configuredScale) {
         int clampedScale = clampScale(configuredScale);
+        if (clampedScale != currentScale && com.github.xandergos.terraindiffusionmc.world.river.WorldSurfaceRiverState
+                .enabled(serverWorld.getServer().overworld()))
+            throw new IllegalArgumentException("Cannot rescale a saved TD surface river network");
         if (serverWorld.getChunkSource().getGenerator() instanceof NoiseBasedChunkGenerator noise
                 && UndergroundGeneration.isEnabled(noise)) {
             var source = TerrainDiffusionBiomeSources.find(noise.getBiomeSource());

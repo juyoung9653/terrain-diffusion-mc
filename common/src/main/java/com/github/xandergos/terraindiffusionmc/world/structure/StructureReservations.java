@@ -56,7 +56,7 @@ public final class StructureReservations {
     }
     private record Key(String set, int x, int z) {}
     private final PlacementGeometry.PreflightCache<Key,Optional<Descriptor>> preflights=new PlacementGeometry.PreflightCache<>(8192);
-    private record VillageChoice(ChunkPos owner,Descriptor descriptor) {}
+    private record VillageChoice(ChunkPos owner,Descriptor descriptor,boolean riverTerrace) {}
     private final PlacementGeometry.PreflightCache<Key,Optional<VillageChoice>> villageCells=new PlacementGeometry.PreflightCache<>(2048);
     private final PlacementGeometry.AcceptedIndex<Key,Descriptor> accepted=new PlacementGeometry.AcceptedIndex<>();
     private record SetPlan(String id, StructureSet set, int radius, int gap, double multiplier) {}
@@ -198,6 +198,8 @@ public final class StructureReservations {
                     }
                     if (choice != null) StructurePlacementRuntime.count(VillageDistributionGeometry.SET_ID,
                             "selected " + preferred.name().toLowerCase(java.util.Locale.ROOT));
+                    if (choice != null && choice.riverTerrace)
+                        StructurePlacementRuntime.count(VillageDistributionGeometry.SET_ID, "surface river terrace selected");
                     return Optional.ofNullable(choice);
                 }
                 var basic=firstVillage(set,placement,owner,VillageDistributionGeometry.Group.BASIC,assembly,heights,members);
@@ -210,7 +212,10 @@ public final class StructureReservations {
                 if (chosen==null) return Optional.empty();
                 if (basic==null || distinctive==null) StructurePlacementRuntime.count(VillageDistributionGeometry.SET_ID,"availability fallback");
                 StructurePlacementRuntime.count(VillageDistributionGeometry.SET_ID,"selected "+chosen.name().toLowerCase(java.util.Locale.ROOT));
-                return Optional.of(chosen==VillageDistributionGeometry.Group.BASIC ? basic : distinctive);
+                var choice = chosen==VillageDistributionGeometry.Group.BASIC ? basic : distinctive;
+                if (choice.riverTerrace)
+                    StructurePlacementRuntime.count(VillageDistributionGeometry.SET_ID, "surface river terrace selected");
+                return Optional.of(choice);
             } finally {
                 if (members != null) {
                     long elapsed = began < 0 ? -1 : cpu.getCurrentThreadCpuTime() - began;
@@ -230,8 +235,18 @@ public final class StructureReservations {
                 VillageDistributionGeometry.group(String.valueOf(registry.getKey(entry.structure().value())),placement.epicLoaded())==group).toList();
         if (members.isEmpty()) return null;
         var hops = placement.candidates(state.getLevelSeed(), owner);
-        var rivers = ((ScaledStructureState) (Object) state).terrainDiffusion$riverPlan();
-        if (rivers != SettlementRiverPlan.EMPTY && hops.stream()
+        var worldStructures = (ScaledStructureState) (Object) state;
+        var surfaceRivers = worldStructures.terrainDiffusion$surfaceRivers();
+        Map<ChunkPos,Integer> riverBands = Map.of();
+        var rivers = worldStructures.terrainDiffusion$riverPlan();
+        if (surfaceRivers != null) {
+            var bands = new HashMap<ChunkPos,Integer>();
+            for (var hop : hops) bands.put(hop, SurfaceRiverStructureRules.villageBand(surfaceRivers,
+                    hop.getMiddleBlockX(), hop.getMiddleBlockZ()));
+            hops = new ArrayList<>(hops);
+            hops.sort(Comparator.comparingInt(bands::get));
+            riverBands = bands;
+        } else if (rivers != SettlementRiverPlan.EMPTY && hops.stream()
                 .allMatch(pos -> rivers.covers(pos.getMiddleBlockX(), pos.getMiddleBlockZ()))) {
             // List.sort is stable. Equal bands retain the original seeded hop priority.
             hops = new ArrayList<>(hops);
@@ -253,7 +268,7 @@ public final class StructureReservations {
                 StructurePlacementRuntime.count(VillageDistributionGeometry.SET_ID,"member preflights");
                 if (work != null) work[0]++;
                 Descriptor descriptor=assembly.assemble(structure,hop,heights);
-                if (descriptor!=null) return new VillageChoice(hop,descriptor);
+                if (descriptor!=null) return new VillageChoice(hop,descriptor,riverBands.getOrDefault(hop,1)==0);
             }
         }
         return null;

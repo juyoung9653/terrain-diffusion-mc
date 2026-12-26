@@ -608,6 +608,19 @@ and persistent origin ticket are still created once; dependent helper features b
 available after this brief initialization. Unknown function bodies retain vanilla
 execution. `-Dtd.incendium.deferOrigin=false` disables this compatibility behavior.
 
+For [experimental TD surface rivers](tools/river_planner/surface/README.md),
+start a new TD Overworld without Streams or the older river modes and set
+`-Dtd.rivers.surface=true`. Structures can stay enabled. The v9 planner
+follows exploration, sharing elevation and runoff across adjacent regions.
+Structure starts can consult the river plan before terrain blocks exist.
+The planner checks narrow downhill passages between sampling points and
+staggers drops across rocky channels. V9 varies bank slopes and blends the
+mouth into the sea using the shape of the coast and the width of the river.
+Existing v3 through v8 worlds keep their saved river rules in unexplored areas.
+Channels use vanilla water and saved server currents. The feature is off
+by default. Existing v1/v2 worlds and new worlds with explicit river bounds
+keep finite planning and require structures disabled.
+
 The older experimental [finite river preview](tools/river_planner/README.md) is a separate
 Terrain Diffusion river planner and carver. It requires Streams river/lake
 generation and world structures disabled. It uses Minecraft water and does not

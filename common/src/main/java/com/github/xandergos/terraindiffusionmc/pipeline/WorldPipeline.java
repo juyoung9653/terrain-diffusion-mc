@@ -75,7 +75,9 @@ public final class WorldPipeline implements AutoCloseable {
     private final OnnxModel coarseModel;
     private final OnnxModel baseModel;
     private final OnnxModel decoderModel;
-    private final PipelineModels ownedModels;
+    private final PipelineModels models;
+    private final boolean ownsModels;
+    private WorldPipeline riverInputs;
     private final String latentSampler;
     private final int decoderSide;
     private final int decoderStride;
@@ -86,9 +88,9 @@ public final class WorldPipeline implements AutoCloseable {
     private volatile long seed;
 
     private final MemoryTileStore tileStore;
-    private final long cacheLimitBytes = 100L * 1024 * 1024;
-    // Decoder outputs are 512 KiB each; retain 512 windows across interleaved ground/full requests.
-    private final long decoderCacheLimitBytes = 256L * 1024 * 1024;
+    private final boolean river;
+    private final long latentCacheLimitBytes;
+    private final int latentBatchSize;
 
     final InfiniteTensor coarse;
     final InfiniteTensor latents;
@@ -109,8 +111,18 @@ public final class WorldPipeline implements AutoCloseable {
     }
 
     private WorldPipeline(long seed, PipelineModels models, boolean ownsModels) {
+        this(seed, models, ownsModels, false);
+    }
+
+    private WorldPipeline(long seed, PipelineModels models, boolean ownsModels, boolean river) {
         this.seed = seed;
-        ownedModels = ownsModels ? models : null;
+        this.models = models;
+        this.ownsModels = ownsModels;
+        this.river = river;
+        // An atlas may revisit both ends of a basin. Keep its two overlapping
+        // latent stages resident across the traversal (341 windows per stage).
+        latentCacheLimitBytes = (river ? 32L : 100L) << 20;
+        latentBatchSize = river ? 1 : 4;
         coarseModel = models.getCoarseModel();
         baseModel = models.getBaseModel();
         decoderModel = models.getDecoderModel();
@@ -134,10 +146,29 @@ public final class WorldPipeline implements AutoCloseable {
         }
     }
 
+    /**
+     * Called on the existing inference worker only. Which neighbouring windows are
+     * already cached changes the base model's batch and can flip drainage at saddles.
+     * Keep both latent steps and their decoder outputs separate, sharing only the
+     * loaded model sessions. The river atlas already persists the resulting inputs.
+     */
+    WorldPipeline riverInputs() {
+        if (riverInputs == null) riverInputs = new WorldPipeline(seed, models, false, true);
+        return riverInputs;
+    }
+
+    private void discardRiverInputs() {
+        if (riverInputs != null) {
+            riverInputs.close();
+            riverInputs = null;
+        }
+    }
+
     /** Lightweight seed change (Python change_seed): update seed and synthetic map, clear tile caches. Models stay loaded. */
     public void setSeed(long newSeed) {
         long s = newSeed & 0xFFFFFFFFFFFFFFFFL;
         if (s == this.seed) return;
+        discardRiverInputs();
         this.seed = s;
         this.syntheticMapFactory = new SyntheticMapFactory(s);
         tileStore.clearAllCaches();
@@ -202,7 +233,7 @@ public final class WorldPipeline implements AutoCloseable {
         TensorWindow outWin = new TensorWindow(new int[]{7, S, S}, new int[]{7, ST, ST});
         return tileStore.getOrCreate("base_coarse_map", new Integer[]{7, null, null},
                 (wi, args) -> coarseTile(wi, ww), outWin,
-                new InfiniteTensor[]{}, new TensorWindow[]{}, cacheLimitBytes);
+                new InfiniteTensor[]{}, new TensorWindow[]{}, (river ? 2L : 100L) << 20);
     }
 
     private FloatTensor coarseTile(int[] wi, float[] ww) {
@@ -305,7 +336,7 @@ public final class WorldPipeline implements AutoCloseable {
                     (wis, args) -> {
                         List<FloatTensor> first = latentBatch(wis, null, args.get(0), tInit, 5819, ww);
                         return latentBatch(wis, first, args.get(0), interT, 5820, ww);
-                    }, outWin, new InfiniteTensor[]{coarse}, new TensorWindow[]{coarseWin}, cacheLimitBytes, 4);
+                    }, outWin, new InfiniteTensor[]{coarse}, new TensorWindow[]{coarseWin}, latentCacheLimitBytes, latentBatchSize);
         }
         if (!latentSampler.equals("blended") && !latentSampler.equals("one_step"))
             throw new IllegalArgumentException("Unknown td.inference.latentSampler: " + latentSampler);
@@ -314,14 +345,14 @@ public final class WorldPipeline implements AutoCloseable {
                 "init_latent_map", new Integer[]{6, null, null},
                 (wis, args) -> latentBatch(wis, null, args.get(0), tInit, 5819, ww),
                 outWin, new InfiniteTensor[]{coarse}, new TensorWindow[]{coarseWin},
-                cacheLimitBytes, 4);
+                latentCacheLimitBytes, latentBatchSize);
 
         if (latentSampler.equals("one_step")) return initLatent;
         return tileStore.getOrCreateBatched(
                 "step_latent_map_0", new Integer[]{6, null, null},
                 (wis, args) -> latentBatch(wis, args.get(0), args.get(1), interT, 5820, ww),
                 outWin, new InfiniteTensor[]{initLatent, coarse}, new TensorWindow[]{outWin, coarseWin},
-                cacheLimitBytes, 4);
+                latentCacheLimitBytes, latentBatchSize);
     }
 
     private List<FloatTensor> latentBatch(List<int[]> wis, List<FloatTensor> prevSamples,
@@ -465,7 +496,7 @@ public final class WorldPipeline implements AutoCloseable {
 
         return tileStore.getOrCreate("init_residual_map", new Integer[]{2, null, null},
                 (wi, args) -> decoderTile(wi, args.get(0), t, ww),
-                outWin, new InfiniteTensor[]{latents}, new TensorWindow[]{inpWin}, decoderCacheLimitBytes);
+                outWin, new InfiniteTensor[]{latents}, new TensorWindow[]{inpWin}, (river ? 64L : 256L) << 20);
     }
 
     private FloatTensor decoderTile(int[] wi, FloatTensor latentSlice, float t, float[] ww) {
@@ -627,7 +658,7 @@ public final class WorldPipeline implements AutoCloseable {
         int pj2 = -Math.floorDiv(-(j2 + padHr), lc) * lc;
         int pH = pi2 - pi1, pW = pj2 - pj1;
         float[] result = ExactLaplacianCrop.decode(pH, pW, pH / lc, pW / lc,
-                cropI1 - pi1, cropJ1 - pj1, cropI2 - cropI1, cropJ2 - cropJ1, sigma,
+                cropI1 - pi1, cropJ1 - pj1, cropI2 - cropI1, cropJ2 - cropJ1, sigma, river,
                 (r, c, h, w) -> unweightElevation(residual.getSlice(
                         new int[]{0, pi1 + r, pj1 + c}, new int[]{2, pi1 + r + h, pj1 + c + w}),
                         h, w, 0, 1, RESIDUAL_STD, RESIDUAL_MEAN),
@@ -845,7 +876,8 @@ public final class WorldPipeline implements AutoCloseable {
     }
 
     @Override public void close() {
+        discardRiverInputs();
         closeDiskCache();
-        if (ownedModels != null) ownedModels.closeModels();
+        if (ownsModels) models.closeModels();
     }
 }

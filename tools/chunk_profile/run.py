@@ -52,6 +52,11 @@ FP16_DECODER_BYTES = 56077790
 PACK_AND_RENDER_INPUTS = ('globalresources', 'datapacks', 'moonlight-global-datapacks', 'purescale_natives')
 STREAMS3_SHA = 'd021190b5fc6375aaf17f8b5270a62a70ef914dd0a8335b13719d597898b37db'
 RIVER_MARKERS = ('data/terrain_diffusion_natural_rivers.dat', 'data/terrain_diffusion_streams_exact_v1.txt')
+TD_SURFACE_CACHE = 'data/terrain_diffusion_surface_rivers'
+TD_SURFACE_VERSIONS = (3, 4, 5, 6, 7, 8, 9)
+TD_SURFACE_EXCLUDED = (TD_SURFACE_CACHE, RIVER_MARKERS[1], 'streamsreflowing', 'region', 'entities', 'poi',
+                       'td-river-preview-cache-v1.bin.gz', 'td-river-preview-cache-v2.bin.gz')
+TD_SURFACE_HEADER = struct.Struct('>iiq' + 'i' * 10)
 
 
 def save(path, obj):
@@ -206,23 +211,26 @@ def _keep_structure_templates(target, overrides):
 
 
 def disable_natural_rivers(path):
-    """Change only the clone's persisted natural-river enabled byte, preserving its identity fields."""
+    """Disable a clone's natural-river profile, leaving an already disabled profile byte-identical."""
     raw = gzip.decompress(path.read_bytes())
     nbt = helper()
     fields = nbt.nbt_fields(raw)
     enabled = fields.get(('data', 'enabled'))
     identity = {key: fields.get(('data', key)) for key in ('version', 'seed', 'scale')}
-    if enabled is None or enabled[0] != 1 or enabled[3] != 1 or any(value is None for value in identity.values()):
-        raise RuntimeError('Expected an enabled persisted natural-river profile in source world metadata')
-    start, end = enabled[1], enabled[2]
-    updated = raw[:start] + b'\x00' + raw[end:]
-    verified = nbt.nbt_fields(updated)
-    if verified[('data', 'enabled')][0] != 1 or verified[('data', 'enabled')][3] != 0:
-        raise RuntimeError('Natural-river clone disable verification failed')
-    if any(verified[('data', key)][3] != value[3] for key, value in identity.items()):
-        raise RuntimeError('Natural-river identity changed while disabling clone profile')
-    path.write_bytes(gzip.compress(updated, mtime=0))
-    return {'path': 'data/terrain_diffusion_natural_rivers.dat', 'previous_enabled': 1,
+    if (enabled is None or enabled[0] != 1 or enabled[3] not in (0, 1)
+            or any(identity[key] is None or identity[key][0] != kind
+                   for key, kind in (('version', 3), ('seed', 4), ('scale', 3)))):
+        raise RuntimeError('Expected a persisted natural-river profile in source world metadata')
+    if enabled[3] == 1:
+        start, end = enabled[1], enabled[2]
+        updated = raw[:start] + b'\x00' + raw[end:]
+        verified = nbt.nbt_fields(updated)
+        if verified[('data', 'enabled')][0] != 1 or verified[('data', 'enabled')][3] != 0:
+            raise RuntimeError('Natural-river clone disable verification failed')
+        if any(verified[('data', key)][3] != value[3] for key, value in identity.items()):
+            raise RuntimeError('Natural-river identity changed while disabling clone profile')
+        path.write_bytes(gzip.compress(updated, mtime=0))
+    return {'path': RIVER_MARKERS[0], 'previous_enabled': enabled[3],
             'enabled': 0, 'version': identity['version'][3], 'seed': identity['seed'][3],
             'scale': identity['scale'][3], 'sha256': launch.sha256(path)}
 
@@ -322,6 +330,8 @@ def _copy_streams_cache(source_world, output_world, files):
 
 
 def _verify_staged_streams_cache(target, manifest):
+    if manifest.get('td_surface_rivers'):
+        _verify_td_surface_inputs(target, manifest)
     cache = manifest.get('streams_cache', {'enabled': False})
     if setup := manifest.get('streams_setup'):
         world = target / 'saves/chunk-profile'
@@ -341,6 +351,110 @@ def _verify_staged_streams_cache(target, manifest):
               for path in staged.rglob('*') if path.is_file()} if staged.is_dir() else {}
     if actual != files:
         raise RuntimeError('Prepared copied Streams cache changed')
+
+
+def _source_world(source, name):
+    return (source / 'saves' / name if name else
+            max((source / 'saves').glob('*/level.dat'), key=lambda path: path.stat().st_mtime).parent)
+
+
+def _td_surface_setup(args, source, world):
+    if (not args.without_streams or not args.td_jar or getattr(args, 'fresh_streams_3', False)
+            or getattr(args, 'copy_streams_cache', False) or getattr(args, 'terrain_addon', None)
+            or getattr(args, 'update_addon', False)):
+        raise RuntimeError('--td-surface-rivers requires --without-streams and a compatible --td-jar without other river or mod changes')
+    if world.resolve().parent != (source / 'saves').resolve():
+        raise RuntimeError('Source world must be an installed save')
+    replacement = Path(args.td_jar)
+    td_identity(replacement)
+    with zipfile.ZipFile(replacement) as archive:
+        river = 'com/github/xandergos/terraindiffusionmc/world/river/'
+        classes = set(archive.namelist())
+        if river + 'SurfaceRiverTiles.class' not in classes:
+            raise RuntimeError('--td-surface-rivers requires a TD build with infinite surface rivers')
+        # Later JARs retain earlier classes. Check the newest marker first.
+        if river + 'SurfaceRiverMouth$Shelf.class' in classes:
+            version = 9
+        elif river + 'SurfaceRiverMouth.class' in classes:
+            version = 8
+        elif river + 'SurfaceRiverChannel.class' in classes:
+            version = 7
+        elif river + 'SurfaceRiverShore.class' in classes:
+            version = 6
+        elif river + 'SurfaceRiverMorphology.class' in classes:
+            version = 5
+        elif river + 'SurfaceRiverPlan$ReachHydraulics.class' in classes:
+            version = 4
+        else:
+            version = 3
+    parser = helper()
+    level = parser.nbt_fields(gzip.decompress((world / 'level.dat').read_bytes()))
+    features = level.get(('Data', 'WorldGenSettings', 'generate_features'))
+    if features is None or features[0] != 1 or features[3] not in (0, 1):
+        raise RuntimeError('Source world lacks a valid structure generation setting')
+    preview_path = world / 'data/terrain_diffusion_river_preview.dat'
+    if preview_path.is_file():
+        preview = parser.nbt_fields(gzip.decompress(preview_path.read_bytes())).get(('data', 'enabled'))
+        if preview is not None and (preview[0] != 1 or preview[3] != 0):
+            raise RuntimeError('TD surface rivers require a source world without enabled river preview')
+    return {'version': version, 'mode': 'infinite', 'activation': 'fresh-jvm', 'initial_river_cache': 'empty',
+            'generate_features': features[3], 'excluded_paths': list(TD_SURFACE_EXCLUDED),
+            'source_td_surface_cache': (world / TD_SURFACE_CACHE).exists()}
+
+
+def _verify_td_surface_inputs(target, manifest):
+    setup = manifest['td_surface_rivers']
+    world = target / 'saves/chunk-profile'
+    ablation = manifest.get('streams_ablation', {})
+    removed = ablation.get('removed_artifact') or {}
+    removed_name = 'mods/' + removed.get('source_filename', '')
+    original = {name for name in manifest['source_files'] if name.startswith('mods/')}
+    staged = {name for name in manifest['files'] if name.startswith('mods/')}
+    artifact = manifest['terrain_diffusion_artifact']
+    td_name = 'mods/' + artifact.get('source_filename', '')
+    if (setup.get('version') not in TD_SURFACE_VERSIONS or setup.get('mode') != 'infinite' or setup.get('activation') != 'fresh-jvm'
+            or setup.get('initial_river_cache') != 'empty' or setup.get('excluded_paths') != list(TD_SURFACE_EXCLUDED)
+            or not ablation.get('enabled') or removed.get('mod_id') != 'streamsreflowing'
+            or removed_name not in original or staged != original - {removed_name} or (target / removed_name).exists()
+            or ablation.get('natural_river_profile', {}).get('enabled') != 0
+            or manifest.get('streams_setup') or manifest['streams_cache']['enabled']
+            or artifact.get('kind') != 'replacement' or td_name not in staged
+            or manifest['files'][td_name]['sha256'] != artifact['sha256']
+            or any(os.path.lexists(world / path) for path in TD_SURFACE_EXCLUDED)):
+        raise RuntimeError('TD surface rivers require a fresh clone with Streams and prior river caches excluded')
+    parser = helper()
+    fields = parser.nbt_fields(gzip.decompress((world / 'level.dat').read_bytes()))
+    initialized = fields.get(('Data', 'initialized'), (None, None, None, None))
+    features = fields.get(('Data', 'WorldGenSettings', 'generate_features'), (None, None, None, None))
+    natural = parser.nbt_fields(gzip.decompress((world / RIVER_MARKERS[0]).read_bytes()))
+    natural_enabled = natural.get(('data', 'enabled'), (None, None, None, None))
+    if ((initialized[0], initialized[3]) != (1, 0) or ('Data', 'Player') in fields
+            or features[0] != 1 or features[3] not in (0, 1) or features[3] != setup.get('generate_features')
+            or (natural_enabled[0], natural_enabled[3]) != (1, 0)):
+        raise RuntimeError('TD surface rivers require initialized=0 with unchanged structure generation and natural rivers disabled')
+
+
+def _td_surface_receipt(target, manifest):
+    directory = target / 'saves/chunk-profile' / TD_SURFACE_CACHE
+    marker = directory / 'infinite.bin.gz'
+    expected = manifest['td_surface_rivers']['version']
+    if os.path.lexists(directory / 'terrain.bin.gz') or not marker.is_file():
+        raise RuntimeError(f'Fresh TD surface rivers did not create the v{expected} world marker')
+    with gzip.open(marker, 'rb') as source:
+        header = source.read(TD_SURFACE_HEADER.size + 1)
+    if len(header) != TD_SURFACE_HEADER.size:
+        raise RuntimeError(f'Invalid TD v{expected} river marker length')
+    magic, version, seed, scale, profile, resolution, natural_profile, side, spacing, core, halo, tx, tz = (
+        TD_SURFACE_HEADER.unpack(header))
+    if (expected not in TD_SURFACE_VERSIONS
+            or (magic, version, seed, scale, tx, tz) != (0x54445349, expected, manifest['seed'], manifest['scale'], 0, 0)
+            or profile not in (1, 2) or min(resolution, side, spacing, core, halo) <= 0):
+        raise RuntimeError(f'TD v{expected} river marker does not match the prepared world')
+    tiles = sum(path.is_file() for path in directory.glob('*/*/input.bin.gz'))
+    if tiles == 0:
+        raise RuntimeError(f'TD v{expected} river generation produced no persisted terrain tiles')
+    return {'version': version, 'seed': seed, 'scale': scale, 'natural_profile': natural_profile,
+            'marker_sha256': launch.sha256(marker), 'tiles': tiles}
 
 
 WORLD_METADATA = ['level.dat', 'data/terrain_diffusion_world_settings.dat',
@@ -388,6 +502,9 @@ def source_payload(source, world, args, missing_packs):
 def prepare(args):
     if getattr(args, 'update_addon', False):
         return _update_addon(args)
+    if getattr(args, 'td_surface_rivers', False) and (getattr(args, 'plan', False) or getattr(args, 'offline_only', False)):
+        source = launch.DEFAULT_INSTANCE
+        _td_surface_setup(args, source, _source_world(source, args.world))
     return reuse.prepare(args, globals())
 
 
@@ -500,9 +617,10 @@ def _prepare(args):
     if versions['net.minecraft'] != launch.MC or versions['net.neoforged'] != launch.NEO:
         raise RuntimeError('Installed versions differ from the validated direct launcher')
     launch.production_libraries(launch.DEFAULT_LIBRARIES)
-    world = source / 'saves' / args.world if args.world else max((source / 'saves').glob('*/level.dat'), key=lambda p: p.stat().st_mtime).parent
+    world = _source_world(source, args.world)
     if not (world / 'level.dat').is_file():
         raise RuntimeError('Source world metadata absent')
+    surface_setup = _td_surface_setup(args, source, world) if getattr(args, 'td_surface_rivers', False) else None
     target.mkdir(parents=True)
     manifest_root = target
     files = {}
@@ -665,30 +783,36 @@ def _prepare(args):
     expected_active_mod_jars = len(source_jars) - int(args.without_streams) + int(extra)
     if active_mod_jars != expected_active_mod_jars:
         raise RuntimeError(f'Unexpected staged mod count: {active_mod_jars}, expected {expected_active_mod_jars}')
-    save(target / 'input-manifest.json', {
+    manifest = {
         'source': str(source), 'source_world': str(world), 'versions': versions, 'seed': seed,
         'scale': saved_scale, 'active_mod_jars': active_mod_jars,
         'expected_active_mod_jars': expected_active_mod_jars,
         'files': files, 'source_files': source_files,
         'streams_ablation': streams_ablation,
         **({'streams_setup': river_setup} if river_setup else {}),
+        **({'td_surface_rivers': surface_setup} if surface_setup else {}),
         'source_terrain_diffusion_artifact': source_td,
         **({'terrain_addon': addon_identity} if addon_identity else {}),
         'terrain_diffusion_artifact': selected_td,
         'source_world_metadata_sha256': source_metadata,
         'fresh_level_dat_sha256': launch.sha256(output_world / 'level.dat'),
         'excluded_world_data': ['regions', 'entities', 'poi', 'playerdata', 'structure index']
-            + ([] if getattr(args, 'copy_streams_cache', False) else ['Streams graphs']),
+            + ([] if getattr(args, 'copy_streams_cache', False) else ['Streams graphs'])
+            + (['TD surface river tiles', 'TD preview river caches'] if surface_setup else []),
         'streams_cache': streams_cache,
         'world_edits': ['remove copied Data.Player', 'initialized=0']
             + (['natural-river data.enabled=0 for Streams removal ablation',
-                'exclude Streams exact-terrain marker'] if args.without_streams else []),
+                'exclude Streams exact-terrain marker'] if args.without_streams else [])
+            + ([f"enable TD v{surface_setup['version']} surface rivers in the fresh client launch"] if surface_setup else []),
         'input_overrides': overrides, 'shaders_disabled_for_diagnostic': args.no_shaders,
         **({'keep_structure_templates': template_override} if template_override else {}),
         'decoder_precision': precision,
         'missing_selected_resourcepacks_in_source': missing_packs,
         'complete': True,
-    })
+    }
+    if surface_setup:
+        _verify_td_surface_inputs(target, manifest)
+    save(target / 'input-manifest.json', manifest)
     save(target / 'prepare-timing.json', {'throughManifestSeconds': time.monotonic() - prepare_started,
                                           'verifiedCopySecondsByGroup': copy_seconds})
     return target
@@ -1331,6 +1455,8 @@ def _instance_java_settings(value):
 def _launch_settings(cfg_path, args, manifest, restart):
     cfg = dict(line.split('=', 1) for line in cfg_path.read_text(encoding='utf-8').splitlines() if '=' in line)
     collector, instance_properties = _instance_java_settings(cfg.get('JvmArgs'))
+    if manifest.get('td_surface_rivers') and not restart:
+        instance_properties.extend(('td.rivers.surface=true', 'td.rivers.mode=infinite'))
     if getattr(args, 'verify_terrain_columns', False):
         if not manifest.get('terrain_addon') or restart:
             raise RuntimeError('Column verification requires a fresh --terrain-addon clone')
@@ -1370,6 +1496,7 @@ def _process_settings(args, manifest, restart, diagnostic_sha256, cfg, collector
         'restart': restart,
         'streams_ablation': streams_ablation,
         'copied_streams_cache': manifest.get('streams_cache', {'enabled': False}),
+        **({'td_surface_rivers': manifest['td_surface_rivers']} if manifest.get('td_surface_rivers') else {}),
         'generation_trace_sites': standalone_trace_sites, 'generation_trace_only': trace_only,
         'generation_trace_min_y': trace_min_y,
         'heap_min_mib':int(cfg['MinMemAlloc']), 'heap_max_mib':int(cfg['MaxMemAlloc'])}
@@ -1671,6 +1798,12 @@ def _run_client(args, target, restart):
                 or launch.sha256(biome_review['path']) != biome_review['sha256']):
             passed = False
             result['biome_visual_review_provenance'] = {'status': 'failed', 'error': 'sources, selected artifact, or staged plan changed'}
+    if manifest.get('td_surface_rivers'):
+        try:
+            result['td_surface_rivers'] = _td_surface_receipt(target, manifest)
+        except (RuntimeError, ValueError, OSError, EOFError) as failure:
+            result['td_surface_rivers'] = {'error': str(failure)}
+            passed = False
     if wetland_spatial_audit and not restart and not process.returncode and not timed_out and value is not None:
         try:
             result['wetland_analysis'] = _wetland_report(value, target, manifest, wetland_sites, wetland_baseline)
@@ -1726,6 +1859,8 @@ def main():
                    help='successful fixture directory to inherit wetland sites and check comparison inputs')
     p.add_argument('--without-streams', action='store_true',
                    help='prepare a clone-only StreamsReflowing removal ablation; source instance is unchanged')
+    p.add_argument('--td-surface-rivers', action='store_true',
+                   help='prepare a fresh clone with infinite TD rivers; requires --without-streams and --td-jar')
     p.add_argument('--copy-streams-cache', action='store_true',
                    help='copy and hash-verify source world Streams cache into this fresh clone; incompatible with --without-streams')
     p.add_argument('--generation-trace-min-y', type=int, help='bottom Y of the 21-block generation trace window (default 54)')
@@ -1762,6 +1897,9 @@ def main():
         p.error('--terrain-addon belongs to prepare')
     if args.fresh_streams_3 and args.action != 'prepare':
         p.error('--fresh-streams-3 belongs to prepare')
+    if args.td_surface_rivers and (args.action != 'prepare' or not args.without_streams or not args.td_jar
+            or args.fresh_streams_3 or args.copy_streams_cache or args.terrain_addon or args.update_addon):
+        p.error('--td-surface-rivers requires prepare, --without-streams and a compatible --td-jar without other river or mod changes')
     if args.verify_terrain_columns and args.action != 'run' and not (
             args.action == 'prepare' and (args.offline_only or args.plan)):
         p.error('--verify-terrain-columns belongs to run')

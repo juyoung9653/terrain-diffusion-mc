@@ -367,6 +367,182 @@ class StreamsAblationMetadataTest(unittest.TestCase):
         self.assertEqual(result['enabled'], 0)
 
 
+class TdSurfaceRiverFixtureTest(unittest.TestCase):
+    @staticmethod
+    def tag(kind, name, payload):
+        return bytes([kind]) + struct.pack('>H', len(name)) + name.encode('ascii') + payload
+
+    @classmethod
+    def compound(cls, name, *values):
+        return cls.tag(10, name, b''.join(values) + b'\0')
+
+    def write_nbt(self, path, *values):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(gzip.compress(self.compound('', *values), mtime=47))
+
+    def level(self, world, initialized):
+        self.write_nbt(world / 'level.dat', self.compound('Data', self.tag(1, 'initialized', bytes([initialized])),
+                       self.compound('WorldGenSettings', self.tag(1, 'generate_features', b'\x01'),
+                                     self.tag(4, 'seed', struct.pack('>q', 17)))))
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix='test-td-surface-river-', dir=ROOT / 'build')
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.source = self.root / 'instance'
+        self.source_world = self.source / 'saves/example'
+        self.target = self.root / 'fixture'
+        self.world = self.target / 'saves/chunk-profile'
+        self.level(self.source_world, 1)
+        self.level(self.world, 0)
+        self.natural = self.world / RUN.RIVER_MARKERS[0]
+        self.write_nbt(self.natural, self.compound('data', self.tag(1, 'enabled', b'\x00'),
+                       self.tag(3, 'version', struct.pack('>i', 10)), self.tag(4, 'seed', struct.pack('>q', 17)),
+                       self.tag(3, 'scale', struct.pack('>i', 1))))
+        self.candidate = self.root / 'candidate.jar'
+        with zipfile.ZipFile(self.candidate, 'w') as archive:
+            archive.writestr('META-INF/neoforge.mods.toml', '[[mods]]\nmodId="terrain_diffusion_mc"\n')
+            archive.writestr('com/github/xandergos/terraindiffusionmc/world/river/SurfaceRiverTiles.class', b'v3')
+        self.args = argparse.Namespace(without_streams=True, td_jar=self.candidate)
+        self.manifest = {
+            'td_surface_rivers': RUN._td_surface_setup(self.args, self.source, self.source_world),
+            'seed': 17, 'scale': 1,
+            'files': {'mods/td.jar': {'sha256': 'replacement'}, 'mods/other.jar': {}},
+            'source_files': {'mods/td.jar': {}, 'mods/other.jar': {}, 'mods/streams.jar': {}},
+            'streams_ablation': {'enabled': True, 'natural_river_profile': {'enabled': 0},
+                                 'removed_artifact': {'mod_id': 'streamsreflowing', 'source_filename': 'streams.jar'}},
+            'streams_cache': {'enabled': False},
+            'terrain_diffusion_artifact': {'kind': 'replacement', 'source_filename': 'td.jar', 'sha256': 'replacement'},
+        }
+
+    def test_already_disabled_natural_profile_keeps_file_bytes(self):
+        initial = self.natural.read_bytes()
+        result = RUN.disable_natural_rivers(self.natural)
+        self.assertEqual(result['previous_enabled'], 0)
+        self.assertEqual(result['enabled'], 0)
+        self.assertEqual(self.natural.read_bytes(), initial)
+
+    def test_prepare_keeps_structure_generation_and_excludes_river_inputs(self):
+        initial_level = (self.source_world / 'level.dat').read_bytes()
+        self.assertEqual(self.manifest['td_surface_rivers']['generate_features'], 1)
+        RUN._verify_staged_streams_cache(self.target, self.manifest)
+        for excluded in RUN.TD_SURFACE_EXCLUDED:
+            with self.subTest(excluded=excluded):
+                path = self.world / excluded
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+                with self.assertRaisesRegex(RuntimeError, 'prior river caches'):
+                    RUN._verify_staged_streams_cache(self.target, self.manifest)
+                path.unlink()
+        self.level(self.world, 1)
+        with self.assertRaisesRegex(RuntimeError, 'initialized=0'):
+            RUN._verify_staged_streams_cache(self.target, self.manifest)
+        self.assertEqual((self.source_world / 'level.dat').read_bytes(), initial_level)
+
+    def test_prepare_stages_only_the_replacement_and_retained_mods(self):
+        mods = self.source / 'mods'
+        mods.mkdir()
+        td = mods / 'terrain-diffusion-mc-installed.jar'
+        removed = mods / 'StreamsReflowing-installed.jar'
+        for artifact, mod in ((td, 'terrain_diffusion_mc'), (removed, 'streamsreflowing')):
+            with zipfile.ZipFile(artifact, 'w') as archive:
+                archive.writestr('META-INF/neoforge.mods.toml', f'[[mods]]\nmodId="{mod}"\n')
+        other = mods / 'other.jar'
+        other.write_bytes(b'untouched')
+        (self.source / 'options.txt').write_text('resourcePacks:[]\n', encoding='utf-8')
+        config = self.source / 'config'
+        config.mkdir()
+        (config / 'iris.properties').write_text('enableShaders=true\n', encoding='utf-8')
+        (config / 'terrain-diffusion-mc.properties').write_text('', encoding='utf-8')
+        (self.source.parent / 'instance.cfg').write_text('JvmArgs=-XX:+UseZGC\n', encoding='utf-8')
+        (self.source.parent / 'mmc-pack.json').write_text(json.dumps({'components': [
+            {'uid': 'net.minecraft', 'version': RUN.launch.MC},
+            {'uid': 'net.neoforged', 'version': RUN.launch.NEO},
+        ]}), encoding='utf-8')
+        self.write_nbt(self.source_world / 'data/terrain_diffusion_world_settings.dat',
+                       self.compound('data', self.tag(3, 'scale', struct.pack('>i', 1))))
+        (self.source_world / RUN.RIVER_MARKERS[0]).write_bytes(self.natural.read_bytes())
+        for name in ('region', 'streamsreflowing', RUN.TD_SURFACE_CACHE):
+            (self.source_world / name).mkdir()
+        (self.source_world / RUN.RIVER_MARKERS[1]).write_text('old marker', encoding='utf-8')
+        original = {path: path.read_bytes() for path in self.source.rglob('*') if path.is_file()}
+        args = argparse.Namespace(**vars(self.args), name='prepared', world=self.source_world.name,
+                                  td_surface_rivers=True, decoder_fp16=None, decoder_precision=None, no_shaders=False)
+        with (patch.object(RUN, 'WORK', self.root), patch.object(RUN, 'manifest_root', None),
+              patch.object(RUN.launch, 'DEFAULT_INSTANCE', self.source),
+              patch.object(RUN.launch, 'production_libraries'),
+              patch.object(RUN, 'require_live_inputs'), patch.object(RUN, 'active_java_workload', return_value=False)):
+            target = RUN._prepare(args)
+        manifest = json.loads((target / 'input-manifest.json').read_text(encoding='utf-8'))
+        RUN._verify_staged_streams_cache(target, manifest)
+        self.assertTrue(manifest['td_surface_rivers']['source_td_surface_cache'])
+        self.assertEqual(manifest['streams_ablation']['natural_river_profile']['previous_enabled'], 0)
+        self.assertEqual(manifest['active_mod_jars'], 2)
+        self.assertEqual({p.name: p.read_bytes() for p in (target / 'mods').iterdir()},
+                         {td.name: self.candidate.read_bytes(), other.name: other.read_bytes()})
+        self.assertEqual({path: path.read_bytes() for path in self.source.rglob('*') if path.is_file()}, original)
+
+    def test_fresh_jvm_only_uses_infinite_switches_from_manifest(self):
+        cfg = self.target / 'source-instance.cfg'
+        cfg.write_text('JvmArgs=-XX:+UseZGC\n', encoding='utf-8')
+        self.assertEqual(RUN._launch_settings(cfg, self.args, self.manifest, False)[2],
+                         ['td.rivers.surface=true', 'td.rivers.mode=infinite'])
+        self.assertEqual(RUN._launch_settings(cfg, self.args, self.manifest, True)[2], [])
+        self.assertEqual(RUN._launch_settings(cfg, self.args, {}, False)[2], [])
+
+    def test_launch_requires_v3_marker_for_prepared_seed_and_new_tiles(self):
+        directory = self.world / RUN.TD_SURFACE_CACHE
+        tile = directory / '0_0/0_0/input.bin.gz'
+        tile.parent.mkdir(parents=True)
+        marker = directory / 'infinite.bin.gz'
+        with self.assertRaisesRegex(RuntimeError, 'v3 world marker'):
+            RUN._td_surface_receipt(self.target, self.manifest)
+        header = RUN.TD_SURFACE_HEADER.pack(0x54445349, 3, 17, 1, 1, 30, 2, 256, 32, 512, 32, 0, 0)
+        marker.write_bytes(gzip.compress(header, mtime=0))
+        with self.assertRaisesRegex(RuntimeError, 'no persisted terrain tiles'):
+            RUN._td_surface_receipt(self.target, self.manifest)
+        tile.touch()
+        self.assertEqual(RUN._td_surface_receipt(self.target, self.manifest)['tiles'], 1)
+        with self.assertRaisesRegex(RuntimeError, 'does not match'):
+            RUN._td_surface_receipt(self.target, dict(self.manifest, seed=18))
+
+    def test_candidate_requires_its_own_river_marker_even_when_seed_matches(self):
+        manifests = {3: self.manifest}
+        for version, name in ((4, 'SurfaceRiverPlan$ReachHydraulics'), (5, 'SurfaceRiverMorphology'),
+                              (6, 'SurfaceRiverShore'), (7, 'SurfaceRiverChannel'), (8, 'SurfaceRiverMouth'),
+                              (9, 'SurfaceRiverMouth$Shelf')):
+            with zipfile.ZipFile(self.candidate, 'a') as archive:
+                archive.writestr(f'com/github/xandergos/terraindiffusionmc/world/river/{name}.class', b'')
+            setup = RUN._td_surface_setup(self.args, self.source, self.source_world)
+            self.assertEqual(setup['version'], version)
+            manifests[version] = dict(self.manifest, td_surface_rivers=setup)
+            RUN._verify_staged_streams_cache(self.target, manifests[version])
+        directory = self.world / RUN.TD_SURFACE_CACHE
+        tile = directory / '0_0/0_0/input.bin.gz'
+        tile.parent.mkdir(parents=True)
+        tile.touch()
+        for version in manifests:
+            header = RUN.TD_SURFACE_HEADER.pack(0x54445349, version, 17, 1, 1, 30, 2, 256, 32, 512, 1024, 0, 0)
+            (directory / 'infinite.bin.gz').write_bytes(gzip.compress(header, mtime=0))
+            self.assertEqual(RUN._td_surface_receipt(self.target, manifests[version])['version'], version)
+            for other, manifest in manifests.items():
+                if version != other:
+                    with self.subTest(marker=version, expected=other), self.assertRaisesRegex(RuntimeError, 'does not match'):
+                        RUN._td_surface_receipt(self.target, manifest)
+
+    def test_cli_requires_prepare_with_streams_removed_and_explicit_td_build(self):
+        for case in (['prepare', 'fixture', '--td-surface-rivers'],
+                     ['run', 'fixture', '--td-surface-rivers'],
+                     ['prepare', 'fixture', '--td-surface-rivers', '--td-jar', str(self.candidate)],
+                     ['prepare', 'fixture', '--td-surface-rivers', '--without-streams', '--td-jar',
+                      str(self.candidate), '--copy-streams-cache']):
+            with (self.subTest(case=case), patch.object(RUN.sys, 'argv', ['run.py', *case]),
+                  contextlib.redirect_stderr(Mock())):
+                with self.assertRaises(SystemExit) as stopped:
+                    RUN.main()
+                self.assertEqual(stopped.exception.code, 2)
+
+
 class DecoderPrecisionFixtureTest(unittest.TestCase):
     def setUp(self):
         root = ROOT / "build/chunk-profile"

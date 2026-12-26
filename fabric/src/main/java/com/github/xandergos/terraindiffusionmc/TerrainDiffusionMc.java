@@ -17,6 +17,8 @@ public class TerrainDiffusionMc implements ModInitializer {
     @Override
     public void onInitialize() {
         LOG.info("Initializing terrain-diffusion-mc");
+        com.github.xandergos.terraindiffusionmc.world.river.WorldSurfaceRiverState.setStreamsPresent(
+                FabricLoader.getInstance().isModLoaded("streamsreflowing"));
         TerrainDiffusionLifecycle.registerBiomeSourceCodecs((id, codec) -> Registry.register(BuiltInRegistries.BIOME_SOURCE, id, codec));
         TerrainDiffusionLifecycle.registerDensityFunctionCodecs((id, codec) -> Registry.register(BuiltInRegistries.DENSITY_FUNCTION_TYPE, id, codec));
         TerrainDiffusionLifecycle.registerEcologyFeatures((id, feature) -> Registry.register(BuiltInRegistries.FEATURE, id, feature));

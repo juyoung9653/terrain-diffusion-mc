@@ -3,6 +3,7 @@ package com.github.xandergos.terraindiffusionmc.mixin;
 import com.github.xandergos.terraindiffusionmc.world.river.WorldRiverPreviewState;
 import com.github.xandergos.terraindiffusionmc.world.river.RiverPreviewService;
 import com.github.xandergos.terraindiffusionmc.world.river.WorldNaturalRiverState;
+import com.github.xandergos.terraindiffusionmc.world.river.WorldSurfaceRiverState;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.progress.ChunkProgressListener;
 import org.spongepowered.asm.mixin.Mixin;
@@ -28,6 +29,7 @@ public class RiverPreviewBootstrapMixin {
         MinecraftServer server = (MinecraftServer) (Object) this;
         WorldRiverPreviewState.initialize(server.overworld(), terrainDiffusion$riverPreviewNewWorld);
         WorldNaturalRiverState.initialize(server.overworld(), terrainDiffusion$riverPreviewNewWorld);
+        WorldSurfaceRiverState.initialize(server.overworld(), terrainDiffusion$riverPreviewNewWorld);
     }
 
     @Inject(method = "prepareLevels", at = @At("HEAD"))
@@ -39,5 +41,6 @@ public class RiverPreviewBootstrapMixin {
     private void terrainDiffusion$clearRiverPreview(CallbackInfo ci) {
         WorldRiverPreviewState.clear();
         WorldNaturalRiverState.clear();
+        WorldSurfaceRiverState.clear();
     }
 }

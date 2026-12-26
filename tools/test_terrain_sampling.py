@@ -3,14 +3,15 @@ from pathlib import Path
 import argparse
 import os
 import subprocess
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = "com/github/xandergos/terraindiffusionmc"
 STUBS = {
-"org/slf4j/Logger.java": "package org.slf4j; public interface Logger { default void info(String s,Object... a){} default void debug(String s,Object... a){} default void warn(String s,Object... a){} default void error(String s,Object... a){} }",
+"org/slf4j/Logger.java": "package org.slf4j; public interface Logger { default boolean isDebugEnabled(){return false;} default void info(String s,Object... a){} default void debug(String s,Object... a){} default void warn(String s,Object... a){} default void error(String s,Object... a){} }",
 "org/slf4j/LoggerFactory.java": "package org.slf4j; public final class LoggerFactory { public static Logger getLogger(Class<?> c){return new Logger(){};} }",
 PACKAGE+"/world/WorldScaleManager.java": "package com.github.xandergos.terraindiffusionmc.world; import com.github.xandergos.terraindiffusionmc.pipeline.LocalTerrainProvider; public final class WorldScaleManager { public static int scale=1; public static boolean fastGroundSampling=false,naturalTerrain=true; public static boolean isFastGroundSampling(){return fastGroundSampling;} public static boolean isNaturalTerrain(){return naturalTerrain;} public static int naturalTerrainProfile(){return naturalTerrain?2:0;} public static int getCurrentScale(){Integer preview=LocalTerrainProvider.previewScale();return preview==null?scale:preview;} public static int clampScale(int s){return Math.max(1,Math.min(6,s));} }",
-PACKAGE+"/config/TerrainDiffusionConfig.java": "package com.github.xandergos.terraindiffusionmc.config; public final class TerrainDiffusionConfig { public static int tileSize(){return 256;} public static int explorerPort(){return 0;} }",
+PACKAGE+"/config/TerrainDiffusionConfig.java": "package com.github.xandergos.terraindiffusionmc.config; public final class TerrainDiffusionConfig { public static int tileSize(){return 256;} public static int explorerPort(){return 0;} public static boolean offloadModels(){return false;} }",
 PACKAGE+"/pipeline/WorldPipelineModelConfig.java": "package com.github.xandergos.terraindiffusionmc.pipeline; public final class WorldPipelineModelConfig { public static float nativeResolution(){return 16;} static int latentCompression(){return 8;} }",
 PACKAGE+"/pipeline/OnnxModel.java": "package com.github.xandergos.terraindiffusionmc.pipeline; final class OnnxModel { static String getResolvedInferenceProvider(){return \"fixture\";} }",
 # This non-native fixture exercises EcologyDataCache's real Java fallback (no JNA or DLL).
@@ -29,6 +30,7 @@ final class WorldPipeline {
     static volatile boolean wetlandFixture;
     private long seed;
     WorldPipeline(long seed, PipelineModels models) { this.seed = seed; }
+    WorldPipeline riverInputs() { return this; }
     void setSeed(long seed) { this.seed = seed; }
     void enableDecoderDiskCache() {}
     void close() {}
@@ -105,6 +107,28 @@ final class WorldPipeline {
 ''',
 }
 
+def _check_river_pipeline(java_home, run):
+    # The provider fixture replaces WorldPipeline. Compile the actual window and
+    # crop path separately with a model whose output depends on batch position.
+    src = ROOT / "common/src/main/java" / PACKAGE
+    with tempfile.TemporaryDirectory(prefix="td-river-order-") as work:
+        sources = sorted((src / "infinitetensor").glob("*.java"))
+        for name in ("WorldPipeline", "EDMScheduler", "GaussianNoisePatch", "PortableRng",
+                     "LaplacianUtils", "ExactLaplacianCrop", "BroadEcologyClimate"):
+            sources.append(src / "pipeline" / (name + ".java"))
+        for name in ("org/slf4j/Logger.java", "org/slf4j/LoggerFactory.java",
+                     PACKAGE + "/config/TerrainDiffusionConfig.java"):
+            path = Path(work) / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(STUBS[name], encoding="utf-8")
+            sources.append(path)
+        sources.append(ROOT / "tools/terrain_sampling/RiverPipelineOrderTest.java")
+        run([str(java_home / "bin/javac.exe"), "--release", "21", "-encoding", "UTF-8",
+             "-d", work, *map(str, sources)])
+        run([str(java_home / "bin/java.exe"), "-ea", "-Xmx224m", "-cp", work,
+             PACKAGE.replace("/", ".") + ".pipeline.RiverPipelineOrderTest"])
+
+
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("--java-home",type=Path,default=Path("C:/Program Files/Java/jdk-21"))
@@ -123,6 +147,7 @@ def main():
         print(completed.stdout,end="")
         completed.check_returncode()
     receipt.write_text("",encoding="utf-8")
+    _check_river_pipeline(args.java_home, run)
     sources=[]
     for name,text in STUBS.items():
         path=generated/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_text(text,encoding="utf-8");sources.append(path)

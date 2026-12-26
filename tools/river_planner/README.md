@@ -1,7 +1,8 @@
 # Finite river preview
 
-The active integration direction is [native Streams with TD terrain](../streams_probe/README.md).
-This standalone experiment remains available to preserve existing preview worlds.
+For new worlds, see [independent TD surface rivers](surface/README.md) or
+[native Streams with TD terrain](../streams_probe/README.md). This finite
+experiment remains available to preserve existing preview worlds.
 
 ### Offline watershed tools
 

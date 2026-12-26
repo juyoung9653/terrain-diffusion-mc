@@ -27,9 +27,12 @@ public final class StructurePlacementRuntime {
     private static final Map<String, LongAdder> COUNTERS = new ConcurrentHashMap<>();
     private static final ThreadLocal<Attempt> ATTEMPT = new ThreadLocal<>();
     private static final int[][] OFFSETS = {{0,0},{1,0},{-1,0},{0,1},{0,-1},{1,1},{1,-1},{-1,1},{-1,-1}};
+    private record Landing(StructureRiverView rivers, SurfaceRiverStructureChecks checks, int maxFill, String id) { }
     private static final class Attempt {
-        final int x,z; final ChunkPos owner; boolean used, foreignOrigin;
-        Attempt(int x,int z,ChunkPos owner) { this.x=x; this.z=z; this.owner=owner; }
+        final int x,z; final ChunkPos owner; final Landing landing; boolean used, foreignOrigin;
+        Attempt(int x,int z,ChunkPos owner,Landing landing) {
+            this.x=x; this.z=z; this.owner=owner; this.landing=landing;
+        }
     }
     private StructurePlacementRuntime() {}
 
@@ -48,6 +51,20 @@ public final class StructurePlacementRuntime {
         if (attempt.x==0 && attempt.z==0) return pos;
         return new BlockPos(PlacementGeometry.localOffset(pos.getX(),attempt.x,minX), pos.getY(),
                 PlacementGeometry.localOffset(pos.getZ(),attempt.z,minZ));
+    }
+
+    /** The height of the rigid surface jigsaw's starting grade, before child pieces are assembled. */
+    public static int jigsawLandingY(ChunkGenerator generator, int x, int z, int nativeFreeY) {
+        var attempt = ATTEMPT.get();
+        if (attempt == null || !attempt.used || attempt.foreignOrigin || attempt.landing == null) return nativeFreeY;
+        int seaLevel = generator.getSeaLevel();
+        if (nativeFreeY <= seaLevel) return nativeFreeY;
+        var landing = attempt.landing;
+        int raised = SurfaceRiverStructureRules.landingHeight(nativeFreeY, seaLevel, landing.maxFill,
+                landing.rivers.bank(x, z));
+        if (raised == nativeFreeY || landing.checks.column(x, z).active()) return nativeFreeY;
+        count(landing.id, "surface river raised jigsaw landing");
+        return raised;
     }
 
     private static void diagnostic(String id, String reason) {
@@ -82,14 +99,16 @@ public final class StructurePlacementRuntime {
         if (!TerrainDiffusionBiomeSources.isTerrainDiffusion(biomes)) return structure.generate(access,generator,biomes,random,templates,seed,owner,references,height,validBiome);
         var registry = access.registryOrThrow(Registries.STRUCTURE);
         String id = String.valueOf(registry.getKey(structure));
+        var rivers = state == null ? null : ((ScaledStructureState) (Object) state).terrainDiffusion$surfaceRivers();
         validBiome = LushCaveRuinsCompatibility.validBiomes(biomes, id, validBiome);
         validBiome = InstanceStructureCompatibility.validBiomes(biomes, id, validBiome);
         // This underground jigsaw owns its layout, projected depth and trial-chamber exclusion.
         // The generic planner's bounded surface reservations and retries must not reshape it.
         if (LushCaveRuinsCompatibility.STRUCTURE_ID.equals(id))
-            return structure.generate(access,generator,biomes,random,templates,seed,owner,references,height,validBiome);
+            return checkNativeRiver(structure.generate(access,generator,biomes,random,templates,seed,owner,references,height,validBiome), rivers, id);
         var config = StructurePlacementConfig.snapshotFor(registry);
-        if (!config.enabled()) return structure.generate(access,generator,biomes,random,templates,seed,owner,references,height,validBiome);
+        if (!config.enabled())
+            return checkNativeRiver(structure.generate(access,generator,biomes,random,templates,seed,owner,references,height,validBiome), rivers, id);
         if (state == null || generatingSet==null) { diagnostic(id,"missing structure state/set context; rejected"); return StructureStart.INVALID_START; }
         StructureReservations planner;
         synchronized (PLANNERS) { planner = PLANNERS.computeIfAbsent(state,s -> new StructureReservations(s,registry,config)); }
@@ -101,7 +120,7 @@ public final class StructurePlacementRuntime {
             }
             @Override public StructureReservations.Descriptor assemble(Structure selected,ChunkPos pos,StructureHeightCache heights) {
                 Assembly assembled=StructurePlacementRuntime.assemble(selected,access,generator,biomes,random,templates,seed,pos,0,limits,
-                        selected.biomes()::contains,config.resolve(String.valueOf(registry.getKey(selected))),true,heights);
+                        selected.biomes()::contains,config.resolve(String.valueOf(registry.getKey(selected))),true,heights,rivers);
                 if (assembled==null) return null;
                 var footprint=descriptor(assembled);
                 if (SavedStructureIndex.conflicts(registry,footprint.bounds(),footprint.gap())
@@ -114,7 +133,7 @@ public final class StructurePlacementRuntime {
         });
         if (reservation == null) { count(id,"reservation rejected"); return StructureStart.INVALID_START; }
         Assembly assembled=assemble(structure,access,generator,biomes,random,templates,seed,owner,references,
-                height,validBiome,config.resolve(id),false,null);
+                height,validBiome,config.resolve(id),false,null,rivers);
         if (assembled==null) return StructureStart.INVALID_START;
         var actual=descriptor(assembled);
         if (!reservation.descriptor().conservative() && !reservation.descriptor().equals(actual)) {
@@ -144,13 +163,20 @@ public final class StructurePlacementRuntime {
         return start;
     }
 
+    private static StructureStart checkNativeRiver(StructureStart start, StructureRiverView rivers, String id) {
+        if (rivers == null || !start.isValid() || !new SurfaceRiverStructureChecks(rivers).intersects(start)) return start;
+        diagnostic(id, "surface river piece overlap");
+        return StructureStart.INVALID_START;
+    }
+
     private record Assembly(StructureStart start, int attempt, StructureTerrain.Plan plan, int gap, boolean surface) {}
 
     /** Assembly, bounds, component and terrain checks shared by preflight and real STARTS. */
     private static Assembly assemble(Structure structure, RegistryAccess access, ChunkGenerator generator,
             BiomeSource biomes, RandomState random, StructureTemplateManager templates, long seed, ChunkPos owner,
             int references, LevelHeightAccessor height, Predicate<Holder<Biome>> validBiome,
-            StructurePlacementConfig.Policy policy, boolean preflight, StructureHeightCache sharedHeights) {
+            StructurePlacementConfig.Policy policy, boolean preflight, StructureHeightCache sharedHeights,
+            StructureRiverView rivers) {
         String id=String.valueOf(access.registryOrThrow(Registries.STRUCTURE).getKey(structure));
         validBiome = LushCaveRuinsCompatibility.validBiomes(biomes, id, validBiome);
         validBiome = InstanceStructureCompatibility.validBiomes(biomes, id, validBiome);
@@ -160,10 +186,21 @@ public final class StructurePlacementRuntime {
         var terrainDependency=new PlacementGeometry.Rect(owner.getMinBlockX()-128,owner.getMinBlockZ()-128,
                 owner.getMaxBlockX()+128,owner.getMaxBlockZ()+128);
         Map<Long,int[]> sampledHeights=new HashMap<>();
+        var riverChecks = rivers == null ? null : new SurfaceRiverStructureChecks(rivers);
+        Landing landing = null;
+        if (rivers != null && policy.maxFillBlocks() > 0 && policy.surfaceMode() != StructurePlacementConfig.SurfaceMode.PRESERVE
+                && structure.getClass() == net.minecraft.world.level.levelgen.structure.structures.JigsawStructure.class
+                && structure.step() == net.minecraft.world.level.levelgen.GenerationStep.Decoration.SURFACE_STRUCTURES
+                && (structure.terrainAdaptation() != TerrainAdjustment.NONE
+                    || policy.surfaceMode() == StructurePlacementConfig.SurfaceMode.SURFACE)
+                && StructureSurfaceMetadata.projectsToGround(structure,access)) {
+            landing = new Landing(rivers, riverChecks, policy.maxFillBlocks(), id);
+        }
         for (int attemptIndex=0; attemptIndex<Math.min(OFFSETS.length,policy.maxCandidateAttempts()); attemptIndex++) {
             count(id,preflight ? "preflight candidate attempts" : "candidate attempts");
             if (attemptIndex>0) count(id,"alternate attempts");
-            Attempt attempt = new Attempt(OFFSETS[attemptIndex][0]*policy.maxCandidateOffsetBlocks(), OFFSETS[attemptIndex][1]*policy.maxCandidateOffsetBlocks(),owner);
+            Attempt attempt = new Attempt(OFFSETS[attemptIndex][0]*policy.maxCandidateOffsetBlocks(),
+                    OFFSETS[attemptIndex][1]*policy.maxCandidateOffsetBlocks(),owner,landing);
             Attempt previous = ATTEMPT.get();
             StructureStart start;
             try {
@@ -185,6 +222,10 @@ public final class StructurePlacementRuntime {
                 boolean accepted = footprintEnvelope.contains(StructureTerrain.rect(start.getBoundingBox()))
                         && (!shaped || terrainDependency.contains(StructureTerrain.rect(start.getBoundingBox())));
                 if (!accepted) diagnostic(id,"footprint exceeds bounded reservation; rejected");
+                if (accepted && riverChecks != null && riverChecks.intersects(start)) {
+                    accepted = false;
+                    diagnostic(id, "surface river piece overlap");
+                }
                 if (accepted && StructureSiteCompatibility.appliesTo(id)) {
                     var box = start.getBoundingBox();
                     var bounds = new StructureSiteCompatibility.Bounds(box.minX(), box.minY(), box.minZ(),
@@ -248,7 +289,7 @@ public final class StructurePlacementRuntime {
                         var provider=LocalTerrainProvider.getInstance();
                         plan = provider.withRequestOrigin(LocalTerrainProvider.RequestOrigin.STRUCTURE, () ->
                                 provider.withSamplingBinding(() -> StructureTerrain.plan(start,policy,generator,random,height,
-                                        sampledHeights,sharedHeights,(reason,detail) -> {
+                                        sampledHeights,sharedHeights,riverChecks,(reason,detail) -> {
                                     count(id,"terrain rejected: "+reason);
                                     if (DIAGNOSTICS.add(id+":terrain:"+reason)) {
                                         LogUtils.getLogger().info("TD terrain rejection {} owner={} reason={} {}",id,owner,reason,detail);

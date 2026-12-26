@@ -19,6 +19,7 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import net.minecraft.world.level.levelgen.structure.StructureSet;
 import com.github.xandergos.terraindiffusionmc.world.structure.UnifiedVillageSets;
+import com.github.xandergos.terraindiffusionmc.world.structure.StructureRiverView;
 import com.github.xandergos.terraindiffusionmc.world.structure.LushCaveRuinsCompatibility;
 import com.github.xandergos.terraindiffusionmc.world.structure.InstanceStructureCompatibility;
 import net.minecraft.world.level.levelgen.structure.Structure;
@@ -39,6 +40,18 @@ public class ChunkGeneratorStructureStateMixin implements com.github.xandergos.t
     @org.spongepowered.asm.mixin.Unique
     private com.github.xandergos.terraindiffusionmc.world.structure.SettlementRiverPlan terrainDiffusion$rivers =
             com.github.xandergos.terraindiffusionmc.world.structure.SettlementRiverPlan.EMPTY;
+    @org.spongepowered.asm.mixin.Unique
+    private volatile StructureRiverView terrainDiffusion$surfaceRivers;
+
+    @Override
+    public void terrainDiffusion$bindSurfaceRivers(StructureRiverView rivers) {
+        terrainDiffusion$surfaceRivers = rivers;
+    }
+
+    @Override
+    public StructureRiverView terrainDiffusion$surfaceRivers() {
+        return terrainDiffusion$surfaceRivers;
+    }
 
     @Override
     public com.github.xandergos.terraindiffusionmc.world.structure.SettlementRiverPlan terrainDiffusion$riverPlan() {

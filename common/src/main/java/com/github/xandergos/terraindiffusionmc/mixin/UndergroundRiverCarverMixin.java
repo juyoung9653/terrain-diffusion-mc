@@ -2,6 +2,7 @@ package com.github.xandergos.terraindiffusionmc.mixin;
 
 import com.github.xandergos.terraindiffusionmc.world.geology.UndergroundRivers;
 import com.github.xandergos.terraindiffusionmc.world.geology.RegionalLandformGeneration;
+import com.github.xandergos.terraindiffusionmc.world.river.SurfaceRiverService;
 import net.minecraft.server.level.WorldGenRegion;
 import net.minecraft.world.level.StructureManager;
 import net.minecraft.world.level.biome.BiomeManager;
@@ -24,6 +25,7 @@ public abstract class UndergroundRiverCarverMixin {
             var generator = (NoiseBasedChunkGenerator) (Object) this;
             UndergroundRivers.apply(region, structures, generator, chunk);
             RegionalLandformGeneration.carve(region, structures, generator, random, chunk);
+            SurfaceRiverService.apply(region, chunk);
         }
     }
 }

@@ -1,0 +1,22 @@
+gradle.projectsEvaluated {
+    def neo = gradle.rootProject.findProject(':neoforge')
+    if (neo == null) return
+    def argsMap = gradle.rootProject.properties
+    neo.sourceSets.main.java.srcDir(new File(gradle.rootProject.rootDir, 'tools/river_planner/surface/java'))
+    neo.extensions.getByName('neoForge').runs.named('server') {
+        gameDirectory = neo.file(argsMap['tdSurfaceDir'])
+    }
+    neo.tasks.named('runServer') {
+        args 'nogui'
+        maxHeapSize = '8G'
+        systemProperty 'td.surfaceAudit', argsMap['tdSurfaceAudit']
+        if (argsMap['tdSurfaceWindow']) {
+            systemProperty 'td.surfaceWindow', argsMap['tdSurfaceWindow']
+            systemProperty 'td.surfaceReverse', argsMap['tdSurfaceReverse']
+            if (argsMap['tdSurfaceSamples']) systemProperty 'td.surfaceSamples', argsMap['tdSurfaceSamples']
+        }
+        argsMap.findAll { k, v -> k.startsWith('tdRiver.') }.each { k, v ->
+            systemProperty "td.rivers.${k.substring('tdRiver.'.length())}", v.toString()
+        }
+    }
+}

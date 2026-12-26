@@ -1,6 +1,7 @@
 package com.github.xandergos.terraindiffusionmc.mixin;
 
 import com.github.xandergos.terraindiffusionmc.world.geology.UndergroundRivers;
+import com.github.xandergos.terraindiffusionmc.world.river.SurfaceRiverCurrents;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.material.FlowingFluid;
@@ -16,6 +17,8 @@ public abstract class UndergroundRiverFlowMixin {
     @Inject(method = "getFlow", at = @At("RETURN"), cancellable = true)
     private void terrainDiffusion$caveCurrent(BlockGetter view, BlockPos pos, FluidState fluid,
                                               CallbackInfoReturnable<Vec3> cir) {
-        cir.setReturnValue(UndergroundRivers.flow(view, pos, fluid, cir.getReturnValue()));
+        Vec3 vanilla = cir.getReturnValue();
+        Vec3 cave = UndergroundRivers.flow(view, pos, fluid, vanilla);
+        cir.setReturnValue(cave == vanilla ? SurfaceRiverCurrents.flow(view, pos, fluid, vanilla) : cave);
     }
 }

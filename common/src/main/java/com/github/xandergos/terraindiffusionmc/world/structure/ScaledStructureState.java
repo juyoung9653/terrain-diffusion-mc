@@ -4,4 +4,6 @@ package com.github.xandergos.terraindiffusionmc.world.structure;
 public interface ScaledStructureState {
     void terrainDiffusion$bindSpacing(int worldScale, SettlementRiverPlan riverPlan);
     SettlementRiverPlan terrainDiffusion$riverPlan();
+    void terrainDiffusion$bindSurfaceRivers(StructureRiverView rivers);
+    StructureRiverView terrainDiffusion$surfaceRivers();
 }

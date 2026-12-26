@@ -30,6 +30,8 @@ public class TerrainDiffusionMc {
     public TerrainDiffusionMc(IEventBus modEventBus) {
         LOG.info("Initializing terrain-diffusion-mc for NeoForge");
         var mods = net.neoforged.fml.loading.FMLLoader.getLoadingModList().getMods();
+        com.github.xandergos.terraindiffusionmc.world.river.WorldSurfaceRiverState.setStreamsPresent(
+                mods.stream().anyMatch(mod -> "streamsreflowing".equals(mod.getModId())));
         nativeStreams = java.util.stream.Stream.of("streamsreflowing", "reflowing").allMatch(id ->
                 mods.stream().anyMatch(mod -> id.equals(mod.getModId())
                         && "3.0.0-pre218".equals(mod.getVersion().toString())));

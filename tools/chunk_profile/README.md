@@ -59,6 +59,12 @@ Streams 3의 월드를 정리했다면 청크와 강 파일을 담은 두 압축
 `python-deps`에서 읽습니다. 단순 조회에는 이 패키지가 없어도 됩니다.
 게임 없이 확인하려면 `python -X utf8 -B tools/chunk_profile/test_reuse.py`를 실행합니다.
 
+## 독립 강의 변경 전후 촬영
+
+`prepare`에 `--without-streams --td-surface-rivers --td-jar <JAR>`를 함께 주면
+복사본에만 독립 강을 켭니다. v3부터 v9까지 각각 빈 강 캐시에서 시작합니다.
+실행을 마치면 월드에 저장된 강 버전과 시드·배율이 준비한 값과 일치하는지 확인합니다.
+
 ## Preparing a new client
 
 This runner copies the currently installed Prism client into a new workspace

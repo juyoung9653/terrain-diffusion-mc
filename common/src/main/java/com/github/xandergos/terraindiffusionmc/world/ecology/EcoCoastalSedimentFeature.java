@@ -3,6 +3,8 @@ package com.github.xandergos.terraindiffusionmc.world.ecology;
 import com.github.xandergos.terraindiffusionmc.TerrainDiffusionLifecycle;
 import com.github.xandergos.terraindiffusionmc.pipeline.ShoreClassifier;
 import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSources;
+import com.github.xandergos.terraindiffusionmc.world.river.SurfaceRiverCurrents;
+import com.github.xandergos.terraindiffusionmc.world.river.WorldSurfaceRiverState;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
@@ -52,6 +54,7 @@ public final class EcoCoastalSedimentFeature extends Feature<NoneFeatureConfigur
         BlockState silt = BuiltInRegistries.BLOCK.getOptional(IMMERSIVE_WEATHERING_SILT)
                 .orElse(Blocks.CLAY).defaultBlockState();
         int seaLevel = generator.getSeaLevel();
+        boolean preserveRiverSand = WorldSurfaceRiverState.version(level.getLevel()) >= 9;
         boolean changed = StreamsWetlandCleanup.clean(level, generator, startX, startZ, protectedPieces);
         for (int localZ = 0; localZ < 16; localZ++) for (int localX = 0; localX < 16; localX++) {
             int x = startX + localX, z = startZ + localZ;
@@ -79,7 +82,15 @@ public final class EcoCoastalSedimentFeature extends Feature<NoneFeatureConfigur
             long seed = level.getSeed();
             FeatureEcologyMath.CoastalSediment material = sedimentAt(support, bed.depth(), seed, x, z);
             if (material == FeatureEcologyMath.CoastalSediment.NONE) {
-                if (bed.state().is(Blocks.SAND)) changed |= dressMineral(level, samples, bed, protectedPieces);
+                if (!bed.state().is(Blocks.SAND)) continue;
+                // Surface rivers use source water too. Check the carver's mark
+                // only for mineral dressing, after mangrove sediment has priority.
+                if (preserveRiverSand) {
+                    var river = SurfaceRiverCurrents.get(owner, localX, localZ);
+                    if (river != null && CoastalSubstrate.matchesRiverBed(bed.pos().getY(), bed.depth(),
+                            river.bedY(), river.waterY())) continue;
+                }
+                changed |= dressMineral(level, samples, bed, protectedPieces);
                 continue;
             }
             int sx = x + FeatureEcologyMath.contactOffset(seed ^ 0x53414e4458L, x, z);
@@ -126,8 +137,7 @@ public final class EcoCoastalSedimentFeature extends Feature<NoneFeatureConfigur
         boolean shore = biome.is(Biomes.STONY_SHORE) || biome.is(Biomes.BEACH)
                 || biome.unwrapKey().map(key -> GRAVEL_BEACH.equals(key.location())).orElse(false);
         if (!shore && !water) return false;
-        // Never claim a river, a flowing shelf, an occupied water column or a
-        // covered floor. The existing mangrove policy retains first refusal.
+        // Leave flowing water and covered columns alone.
         if (bed.depth() > 0) {
             if (!level.getBlockState(pos.above(bed.depth() + 1)).isAir()) return false;
             for (int step = 1; step <= bed.depth(); step++)

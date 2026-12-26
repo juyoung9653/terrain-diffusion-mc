@@ -40,7 +40,8 @@
     "RiverPreviewBootstrapMixin",
     "RiverPreviewCarverMixin",
     "CarvingContextMixin",
-    "WorldCarverMixin"
+    "WorldCarverMixin",
+    "SurfaceRiverChunkStepMixin"
   ],
   "client": [],
   "server": [],

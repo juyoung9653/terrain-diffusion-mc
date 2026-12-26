@@ -7,6 +7,10 @@ final class CoastalSubstrate {
 
     private CoastalSubstrate() { }
 
+    static boolean matchesRiverBed(int bedY, int depth, int riverBedY, int riverWaterY) {
+        return depth > 0 && bedY == riverBedY && bedY + depth == riverWaterY;
+    }
+
     static Material select(Zone zone, float rock, float gravel, int depth, long seed, int x, int z) {
         if (depth < 0 || depth > 4) return Material.KEEP;
         float bank = FeatureEcologyMath.broadPatch(seed ^ 0x5245454642414e4bL, x, z, 13);

@@ -1,6 +1,7 @@
 package com.github.xandergos.terraindiffusionmc.mixin;
 
 import com.github.xandergos.terraindiffusionmc.world.geology.RiverChannelData;
+import com.github.xandergos.terraindiffusionmc.world.river.SurfaceRiverCurrents;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.ai.village.poi.PoiManager;
@@ -21,11 +22,13 @@ public abstract class ChunkSerializerRiverChannelDataMixin {
     private static void terrainDiffusion$readRiverChannels(ServerLevel level, PoiManager poiManager,
             RegionStorageInfo storageInfo, ChunkPos pos, CompoundTag tag, CallbackInfoReturnable<ProtoChunk> cir) {
         RiverChannelData.read(cir.getReturnValue(), tag);
+        SurfaceRiverCurrents.read(cir.getReturnValue(), tag);
     }
 
     @Inject(method = "write", at = @At("RETURN"))
     private static void terrainDiffusion$writeRiverChannels(ServerLevel level, ChunkAccess chunk,
             CallbackInfoReturnable<CompoundTag> cir) {
         RiverChannelData.write(chunk, cir.getReturnValue());
+        SurfaceRiverCurrents.write(chunk, cir.getReturnValue());
     }
 }

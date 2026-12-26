@@ -4,6 +4,11 @@ import static com.github.xandergos.terraindiffusionmc.world.ecology.CoastalSubst
 
 public final class CoastalSubstrateTest {
     public static void main(String[] args) {
+        require(matchesRiverBed(61, 1, 61, 62), "source water at river mouth");
+        require(matchesRiverBed(58, 4, 58, 62), "submerged bar");
+        require(!matchesRiverBed(62, 0, 62, 62), "dry beach");
+        require(!matchesRiverBed(61, 1, 60, 62), "different bed");
+        require(!matchesRiverBed(61, 1, 61, 63), "different water surface");
         int total = 0, bars = 0, coldRock = 0, changes = 0, warmEdge = 0, deepEdge = 0;
         for (long seed : new long[]{0L, -4246927325587241764L}) {
             for (int x = -64; x < 64; x++) for (int z = -64; z < 64; z++) {

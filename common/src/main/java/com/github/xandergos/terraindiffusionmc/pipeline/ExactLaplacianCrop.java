@@ -6,6 +6,11 @@ public final class ExactLaplacianCrop {
     private ExactLaplacianCrop() { }
 
     public static float[] decode(int fullH, int fullW, int lowH, int lowW, int cropR, int cropC, int cropH, int cropW, float sigma, PlaneReader residualReader, PlaneReader lowReader) {
+        return decode(fullH, fullW, lowH, lowW, cropR, cropC, cropH, cropW, sigma, false, residualReader, lowReader);
+    }
+
+    static float[] decode(int fullH, int fullW, int lowH, int lowW, int cropR, int cropC, int cropH, int cropW,
+                          float sigma, boolean restrictLow, PlaneReader residualReader, PlaneReader lowReader) {
         requireCrop(fullH, fullW, cropR, cropC, cropH, cropW);
         Rect output = new Rect(cropR, cropC, cropH, cropW);
         Rect targetLow = resizeSupport(output, lowH, lowW, fullH, fullW);
@@ -14,17 +19,27 @@ public final class ExactLaplacianCrop {
         Rect decodedRect = resizeSupport(downLow, fullH, fullW, lowH, lowW);
         Rect residualRect = union(decodedRect, output);
         float[][] residual = checked(residualReader.read(residualRect.r, residualRect.c, residualRect.h, residualRect.w), residualRect);
-        // Whole low field is deliberate for the first exact version: extrapolation may depend on either edge.
-        float[][] low = checked(lowReader.read(0, 0, lowH, lowW), new Rect(0, 0, lowH, lowW));
-        float[][] padded = padded(low);
         int paddedH = lowH + 2, paddedW = lowW + 2;
         int resizeH = (int) Math.round(fullH + 2.0 * fullH / lowH);
         int resizeW = (int) Math.round(fullW + 2.0 * fullW / lowW);
         int padH = (int) Math.round((double) fullH / lowH), padW = (int) Math.round((double) fullW / lowW);
         Axis[] extrapRows = axes(decodedRect.r, decodedRect.h, paddedH, resizeH, padH);
         Axis[] extrapColumns = axes(decodedRect.c, decodedRect.w, paddedW, resizeW, padW);
+        // These axes already include the exact full-query resize rounding. Translate
+        // only their integer indices when the entire support avoids the padded edge.
+        int row = extrapRows[0].a, endRow = extrapRows[decodedRect.h - 1].b;
+        int col = extrapColumns[0].a, endCol = extrapColumns[decodedRect.w - 1].b;
+        float[][] low;
+        if (restrictLow && row > 0 && col > 0 && endRow <= lowH && endCol <= lowW) {
+            Rect source = new Rect(row - 1, col - 1, endRow - row + 1, endCol - col + 1);
+            low = checked(lowReader.read(source.r, source.c, source.h, source.w), source);
+            extrapRows = shifted(extrapRows, row);
+            extrapColumns = shifted(extrapColumns, col);
+        } else {
+            low = padded(checked(lowReader.read(0, 0, lowH, lowW), new Rect(0, 0, lowH, lowW)));
+        }
         float[][] decoded = new float[decodedRect.h][decodedRect.w];
-        for (int r = 0; r < decodedRect.h; r++) for (int c = 0; c < decodedRect.w; c++) decoded[r][c] = at(residual, residualRect, decodedRect.r + r, decodedRect.c + c) + sample(padded, extrapRows[r], extrapColumns[c]);
+        for (int r = 0; r < decodedRect.h; r++) for (int c = 0; c < decodedRect.w; c++) decoded[r][c] = at(residual, residualRect, decodedRect.r + r, decodedRect.c + c) + sample(low, extrapRows[r], extrapColumns[c]);
         Axis[] downRows = shifted(axes(downLow.r, downLow.h, fullH, lowH, 0), decodedRect.r);
         Axis[] downColumns = shifted(axes(downLow.c, downLow.w, fullW, lowW, 0), decodedRect.c);
         float[][] down = new float[downLow.h][downLow.w];

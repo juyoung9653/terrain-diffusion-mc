@@ -1083,6 +1083,55 @@ public final class LocalTerrainProvider {
             RECENT_GROUND_TILE.set(new RecentTile(this, entry, key, generation));
     }
 
+    /**
+     * V3 atlas only, invoked on its own worker. Keep the native elevation crop's
+     * reference padding and absolute relief coordinates. Biomes and local wetland
+     * surfaces are resolved later by normal chunk terrain generation.
+     */
+    public BroadEcologyClimate sampleRiverTile(int x, int z, int side, short[] meters) {
+        if (side != 256 || x % side != 0 || z % side != 0 || meters.length != side * side)
+            throw new IllegalArgumentException("Invalid native river input tile");
+        try {
+            return scope.submit(InferenceExecutor.Priority.NORMAL, () -> {
+                WorldPipeline river = pipeline.riverInputs();
+                int halo = MacroBiomeContext.CONTEXT_PAD + 2 + (naturalTerrainProfile == 0 ? 0 : FreshwaterPlanOutline.HALO);
+                int endZ = z + side, endX = x + side;
+                int pad = ElevationDetail.atNativeResolution() ? 1 : 0;
+                float[] elevation = river.getElevationCrop(z - halo, x - halo, endZ + halo, endX + halo,
+                        z - pad, x - pad, endZ + pad, endX + pad);
+                if (pad != 0) {
+                    float[] smooth = cropFlat(elevation, 1, 1, side, side, side + 2, side + 2);
+                    elevation = addElevationNoise(smooth, elevation, z, x, side, side, NATIVE_RESOLUTION);
+                }
+                for (int k = 0; k < elevation.length; k++) {
+                    if (!Float.isFinite(elevation[k])) throw new IllegalStateException("Invalid river elevation");
+                    meters[k] = (short) Math.clamp((int) Math.floor(elevation[k]), Short.MIN_VALUE, Short.MAX_VALUE);
+                }
+                return river.getBroadEcologyClimate(z, x, endZ, endX, 1);
+            }).get();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new CancellationException("Native river input interrupted");
+        } catch (java.util.concurrent.ExecutionException failure) {
+            throw new IllegalStateException("Could not sample river tile at " + x + ", " + z, failure.getCause());
+        }
+    }
+
+    /** Planning only. Native pixels, never a scaled gameplay cache key or a world scale change. */
+    public short[][] fetchNativeRiverGround(int x, int z) {
+        int tile = TerrainDiffusionConfig.tileSize();
+        if (x % tile != 0 || z % tile != 0)
+            throw new IllegalArgumentException("River planning requires an aligned native tile");
+        try {
+            return scope.submit(requestPriority(), () -> handleGround(z, x, z + tile, x + tile, 1).heightmap).get();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new CancellationException("River terrain sampling interrupted");
+        } catch (java.util.concurrent.ExecutionException failure) {
+            throw new IllegalStateException("Could not sample native river terrain at " + x + ", " + z, failure.getCause());
+        }
+    }
+
     private HeightmapData handleGround(int i1, int j1, int i2, int j2, int scale) {
         if (scale == 1 && naturalTerrainProfile != 0)
             return outlineScaleOne(i1, j1, i2, j2,

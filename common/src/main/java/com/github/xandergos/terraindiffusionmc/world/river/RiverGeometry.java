@@ -229,6 +229,48 @@ public final class RiverGeometry {
         return firstLeakingSegment(natural) == null ? natural : legacy;
     }
 
+    /** Reuse the preview's bend interpolation with widths already graded by the surface planner. */
+    static List<PathPoint> surfacePath(Segment s, Segment before, Segment after, int spacing) {
+        return naturalPath(s, before, after, spacing, 1.0, 1.0,
+                nodeTangent(s.source, before, s), nodeTangent(s.target, s, after));
+    }
+
+    /**
+     * Relax D8 corners and move the whole node across its valley. Work in native terrain
+     * pixels so widening the world never changes a turn. Never move a source, fork or mouth.
+     */
+    static void meander(DrainagePlanner.Plan plan, List<Integer> order, Segment[] incoming,
+                         Segment[] outgoing, double threshold) {
+        int n = outgoing.length;
+        int[] count = new int[n], shiftX = new int[n], shiftZ = new int[n];
+        for (int i : order) if (outgoing[i] != null) count[outgoing[i].target]++;
+        for (int i : order) {
+            Segment a = incoming[i], b = outgoing[i];
+            if (count[i] != 1 || b == null) continue;
+            double tx = b.x2 - a.x1, tz = b.z2 - a.z1, span = Math.hypot(tx, tz);
+            if (span < 1) continue;
+            double gradient = (a.water1 - b.water2) / span;
+            double area = Math.sqrt(plan.renderedAccumulation(i) / threshold);
+            double mobility = Math.min(1., .45 + .15 * area) / (1 + 12 * gradient);
+            double wave = .67 * Math.sin(b.x1 * .018 + b.z1 * .023)
+                    + .33 * Math.sin(b.x1 * .032 - b.z1 * .015 + 1.4);
+            double lateral = plan.spacing() * .24 * mobility * wave / span;
+            double dx = .18 * (a.x1 + b.x2 - 2. * b.x1) - tz * lateral;
+            double dz = .18 * (a.z1 + b.z2 - 2. * b.z1) + tx * lateral;
+            double limit = Math.min(1., plan.spacing() * .28 / Math.max(1., Math.hypot(dx, dz)));
+            shiftX[i] = (int) Math.round(dx * limit);
+            shiftZ[i] = (int) Math.round(dz * limit);
+        }
+        for (int i : order) {
+            Segment s = outgoing[i];
+            if (s == null) continue;
+            int j = s.target;
+            outgoing[i] = new Segment(i, j, s.x1 + shiftX[i], s.z1 + shiftZ[i],
+                    s.x2 + shiftX[j], s.z2 + shiftZ[j], s.water1, s.water2, s.width1, s.width2);
+            incoming[j] = outgoing[i];
+        }
+    }
+
     private static List<PathPoint> straightPath(Segment s, double factor1, double factor2) {
         return List.of(new PathPoint(s.x1, s.z1, s.water1, widthAt(s.width1, factor1)),
                 new PathPoint(s.x2, s.z2, s.water2, widthAt(s.width2, factor2)));

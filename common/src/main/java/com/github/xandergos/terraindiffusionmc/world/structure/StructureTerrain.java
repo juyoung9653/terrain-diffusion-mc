@@ -62,6 +62,13 @@ public final class StructureTerrain {
     public static Plan plan(StructureStart start, Policy policy, ChunkGenerator generator,
                             RandomState random, LevelHeightAccessor height, Map<Long,int[]> sampledHeights,
                             StructureHeightCache sharedHeights, BiConsumer<String,String> rejected) {
+        return plan(start, policy, generator, random, height, sampledHeights, sharedHeights, null, rejected);
+    }
+
+    static Plan plan(StructureStart start, Policy policy, ChunkGenerator generator,
+                     RandomState random, LevelHeightAccessor height, Map<Long,int[]> sampledHeights,
+                     StructureHeightCache sharedHeights, SurfaceRiverStructureChecks river,
+                     BiConsumer<String,String> rejected) {
         List<Pad> pads = new ArrayList<>();
         Set<StructurePiece> auditedFoundations=Collections.newSetFromMap(new IdentityHashMap<>());
         int terrainVersion = ((PolicyStructureStart)(Object)start).terrainDiffusion$policyVersion();
@@ -137,6 +144,9 @@ public final class StructureTerrain {
                     return reject(rejected,"cut/fill budget",x+","+z+" original="+original+" target="+target);
                 }
                 if (nearest==0 || original!=target || pathColumn) {
+                    if (river != null && river.column(x, z).active()) {
+                        return reject(rejected, "surface river foundation", x+","+z+" ground="+original+" target="+target);
+                    }
                     // Fluids in the unchanged outer rim are allowed, but foundations and
                     // terrain-matching village corridors must have dry natural support.
                     if (surface!=original || original<height.getMinBuildHeight()+policy.maxCutBlocks()+2) {
@@ -190,6 +200,12 @@ public final class StructureTerrain {
                 if (other != null && (current.slopeChecked || other.slopeChecked || current.original!=current.target || other.original!=other.target)
                         && !PlacementGeometry.slope(current.target, other.target, distance)) {
                     return reject(rejected,"slope",x+","+z+" target="+current.target+" neighbor="+other.target+" distance="+distance);
+                }
+                if (river != null && other != null && (current.slopeChecked || current.original != current.target)) {
+                    var bank = river.column(x + dx, z + dz);
+                    if (bank.active() && !SurfaceRiverStructureRules.stableBankGrade(bank, current.target, distance))
+                        return reject(rejected, "surface river bank grade", x+","+z+" target="+current.target
+                                +" bank="+bank.groundY()+" distance="+distance);
                 }
             }
         }
