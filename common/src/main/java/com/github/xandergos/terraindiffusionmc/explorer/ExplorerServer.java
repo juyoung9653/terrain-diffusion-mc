@@ -9,6 +9,7 @@ import com.google.gson.Gson;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -54,6 +55,7 @@ public final class ExplorerServer {
     private final HttpServer server;
     private final ExecutorService requests;
     private final WorldBiomes biomes;
+    private final String worldSession = java.util.UUID.randomUUID().toString();
     private volatile LocalTerrainProvider.PreviewSession preview;
 
     // =========================================================================
@@ -65,7 +67,10 @@ public final class ExplorerServer {
         long worldSeed();
         SurfaceReader openReader();
         Comparison compare(int x, int z) throws Exception;
+        default int markerScale() { return 0; }
+        default List<Marker> markers() { return List.of(); }
     }
+    public record Marker(String kind, int x, int y, int z, String evidence, Integer distance) {}
     @FunctionalInterface public interface SurfaceReader { Surface at(int x, int z); }
     public record Surface(int y, String id) { }
     public record Comparison(Surface predicted, Surface actual, String origin) { }
@@ -84,17 +89,18 @@ public final class ExplorerServer {
     private ExplorerServer(WorldBiomes biomes, int port, long seed, int scale) throws IOException {
         this.biomes = biomes;
         server = HttpServer.create();
-        server.createContext("/", ExplorerServer::handleRoot);
-        server.createContext("/api/status", this::handleStatus);
-        server.createContext("/api/seed", this::handleSeed);
-        server.createContext("/api/new_seed", this::handleNewSeed);
-        server.createContext("/api/coarse.png", ExplorerServer::handleCoarsePng);
-        server.createContext("/api/coarse_data.json", ExplorerServer::handleCoarseData);
-        server.createContext("/api/coarse_stats", ExplorerServer::handleCoarseStats);
-        server.createContext("/api/detail.png", ExplorerServer::handleDetailPng);
-        server.createContext("/api/detail_raw", ExplorerServer::handleDetailRaw);
-        server.createContext("/api/detail_biomes", this::handleDetailBiomes);
-        server.createContext("/api/generated_biomes", this::handleGeneratedBiomes);
+        route("/", ExplorerServer::handleRoot);
+        route("/api/status", this::handleStatus);
+        route("/api/seed", this::handleSeed);
+        route("/api/new_seed", this::handleNewSeed);
+        route("/api/coarse.png", ExplorerServer::handleCoarsePng);
+        route("/api/coarse_data.json", ExplorerServer::handleCoarseData);
+        route("/api/coarse_stats", ExplorerServer::handleCoarseStats);
+        route("/api/detail.png", ExplorerServer::handleDetailPng);
+        route("/api/detail_raw", ExplorerServer::handleDetailRaw);
+        route("/api/detail_biomes", this::handleDetailBiomes);
+        route("/api/generated_biomes", this::handleGeneratedBiomes);
+        route("/api/world_markers", this::handleWorldMarkers);
         // Single-thread executor matches Python's threaded=False
         requests = Executors.newSingleThreadExecutor(r -> {
             Thread t = new Thread(r, "terrain-explorer-http");
@@ -142,7 +148,7 @@ public final class ExplorerServer {
         if (preview == null) throw new CancellationException("Explorer stopped");
         if (preview.seed() == seed) return;
         LocalTerrainProvider.PreviewSession old = preview;
-        preview = LocalTerrainProvider.createPreviewSession(seed, old.scale(), old.naturalTerrainProfile());
+        preview = LocalTerrainProvider.createPreviewSession(seed, old.scale(), old.naturalTerrainProfile(), old.independentBiomes());
         old.close();
     }
 
@@ -187,11 +193,55 @@ public final class ExplorerServer {
             resp.put("native_resolution", NATIVE_RESOLUTION);
             resp.put("scale", WorldScaleManager.getCurrentScale());
             if (biomes != null) resp.put("world_seed", Long.toUnsignedString(biomes.worldSeed()));
+            if (biomes != null && biomes.markerScale() == WorldScaleManager.getCurrentScale())
+                resp.put("marker_session", worldSession);
+            ex.getResponseHeaders().set("Cache-Control", "no-store");
             resp.put("td_biomes", biomes != null);
             sendJson(ex, 200, resp);
         } catch (Exception e) {
             sendError(ex, 500, e.getMessage());
         }
+    }
+
+    /** Reject foreign pages before even a map image request can schedule terrain work. */
+    private void route(String path, HttpHandler handler) {
+        server.createContext(path, ex -> {
+            ex.getResponseHeaders().set("X-Frame-Options", "DENY");
+            ex.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
+            ex.getResponseHeaders().set("Cross-Origin-Resource-Policy", "same-origin");
+            if (!path.equals(ex.getRequestURI().getRawPath())) sendError(ex, 404, "Unknown map endpoint");
+            else if (!localRequest(ex)) sendError(ex, 403, "Use the local explorer");
+            else handler.handle(ex);
+        });
+    }
+
+    private static boolean localRequest(HttpExchange ex) {
+        String host = ex.getRequestHeaders().getFirst("Host");
+        String origin = ex.getRequestHeaders().getFirst("Origin");
+        String site = ex.getRequestHeaders().getFirst("Sec-Fetch-Site");
+        int port = ex.getLocalAddress().getPort();
+        return ex.getRemoteAddress().getAddress().isLoopbackAddress()
+                && (("127.0.0.1:" + port).equals(host) || ("localhost:" + port).equals(host)
+                    || port == 80 && ("127.0.0.1".equals(host) || "localhost".equals(host)))
+                && (site == null || site.equals("same-origin") || site.equals("none"))
+                && (origin == null || origin.equals("http://" + host));
+    }
+
+    /** An old browser tab must not inherit another world using the same port and seed. */
+    private void handleWorldMarkers(HttpExchange ex) throws IOException {
+        if (!worldSession.equals(ex.getRequestHeaders().getFirst("X-TD-World"))) {
+            sendError(ex, 403, "This map belongs to a different world session");
+            return;
+        }
+        var query = parseQuery(ex.getRequestURI());
+        if (!debugAvailable(ex, query)) return;
+        int scale = WorldScaleManager.getCurrentScale();
+        if (biomes.markerScale() != scale || !Integer.toString(scale).equals(query.get("scale"))) {
+            sendError(ex, 409, "World scale changed");
+            return;
+        }
+        sendJson(ex, 200, Map.of("seed", Long.toUnsignedString(biomes.worldSeed()),
+                "scale", scale, "markers", biomes.markers()));
     }
 
     /** Accept exact signed or unsigned decimal seeds, including the string returned by status. */

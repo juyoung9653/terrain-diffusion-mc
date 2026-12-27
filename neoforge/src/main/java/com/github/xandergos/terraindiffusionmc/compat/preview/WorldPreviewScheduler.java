@@ -49,7 +49,7 @@ public final class WorldPreviewScheduler {
         try {
             Adapter adapter = Adapter.forManager(manager);
             if (!(adapter.biomeSource(manager) instanceof TerrainDiffusionBiomeSource source)) return false;
-            stateFor(manager, adapter).queue(first, second, source.naturalTerrainProfile());
+            stateFor(manager, adapter).queue(first, second, source.naturalTerrainProfile(), source.independentBiomes());
             return true;
         } catch (Throwable failure) {
             LOG.error("World Preview 1.3.1 bridge disabled for this request; using its normal queue", failure);
@@ -116,7 +116,8 @@ public final class WorldPreviewScheduler {
             this.worker = Executors.newSingleThreadExecutor(factory);
         }
 
-        private void queue(BlockPos first, BlockPos second, int naturalTerrainProfile) throws ReflectiveOperationException {
+        private void queue(BlockPos first, BlockPos second, int naturalTerrainProfile, boolean independentBiomes)
+                throws ReflectiveOperationException {
             long seed = adapter.seed(manager);
             int scale = adapter.hasActualServer(manager) ? WorldScaleManager.getCurrentScale()
                     : WorldScaleSelectionState.getPendingScaleOrDefault();
@@ -134,9 +135,10 @@ public final class WorldPreviewScheduler {
                 pending.clear();
                 cancelActiveLocked();
                 if (session == null || sessionSeed != seed || sessionScale != scale
-                        || session.naturalTerrainProfile() != naturalTerrainProfile) {
+                        || session.naturalTerrainProfile() != naturalTerrainProfile
+                        || session.independentBiomes() != independentBiomes) {
                     closeSessionLocked();
-                    session = LocalTerrainProvider.createPreviewSession(seed, scale, naturalTerrainProfile);
+                    session = LocalTerrainProvider.createPreviewSession(seed, scale, naturalTerrainProfile, independentBiomes);
                     sessionSeed = seed;
                     sessionScale = scale;
                 }

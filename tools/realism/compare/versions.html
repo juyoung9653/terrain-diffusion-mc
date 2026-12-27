@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>같은 산지의 세 가지 모습</title>
+<style>
+:root{color-scheme:dark;--ink:#f2f3ec;--muted:#afc2c0;--edge:#344848;--mint:#a3ebc8}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);background:#101918;font:15px/1.5 system-ui,"Malgun Gothic",sans-serif;font-variant-numeric:tabular-nums;word-break:keep-all}
+main{width:min(100%,1320px);padding:22px clamp(12px,3vw,38px) 30px;margin:auto}
+h1,h2,p{margin:0}h1{font-size:clamp(23px,2.4vw,34px);letter-spacing:-.055em;font-weight:690}h2{font-size:18px;letter-spacing:-.04em}
+header,.row,.controls,.legend{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header,.row{justify-content:space-between}header{margin-bottom:16px}
+header p,footer,.muted,.hint{color:var(--muted);font-size:13px}
+header p{margin-top:3px}header aside{text-align:right;color:#ccdcd6;font-size:13px}
+button{font:inherit;cursor:pointer;border:1px solid var(--edge);color:inherit;background:#192725;border-radius:9px;padding:6px 12px}
+button:hover{border-color:#97b4a7}button:focus-visible,input:focus-visible,canvas:focus-visible{outline:3px solid #b5eddb;outline-offset:3px}
+nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:12px}
+nav button{text-align:left;background:#16211f;position:relative;padding:12px clamp(10px,1.5vw,21px);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+nav button[aria-pressed=true]{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 11%,#14201e);box-shadow:inset 0 -3px var(--accent)}
+nav b,.legend span{display:flex;align-items:center;gap:8px;font-weight:650}
+kbd{display:grid;place-items:center;background:var(--accent);color:#122120;font:700 13px system-ui;width:22px;height:22px;border-radius:5px}
+nav strong{font-size:clamp(18px,1.65vw,25px);letter-spacing:-.035em;font-weight:630}
+nav small{display:block;color:#bacbc8;font-size:12px}nav .measure{text-align:right}
+#stage{position:relative;overflow:hidden;border:1px solid var(--edge);border-radius:14px;background:radial-gradient(ellipse at 50% 26%,#324743,#172524 76%);isolation:isolate}
+#stage:before{content:"";position:absolute;inset:0;z-index:-1;background-image:linear-gradient(#c9e1d207 1px,transparent 1px),linear-gradient(90deg,#c9e1d207 1px,transparent 1px);background-size:36px 36px}
+#view{display:block;touch-action:none;width:100%;height:clamp(300px,46vh,590px);cursor:grab}
+#view:active{cursor:grabbing}
+.readout,.tools{position:absolute;top:12px;display:flex;align-items:center;gap:5px}
+.readout{left:14px;pointer-events:none;color:#f6fff8;font-size:13px;background:#0d1919ce;border-radius:7px;padding:7px 12px;gap:14px}
+.readout b{color:var(--mint);font-size:14px}.tools{right:12px}.tools button{font-size:13px;background:#12201ff2;padding:6px 10px}
+.tools button:first-child,.tools button:nth-child(2){font-size:19px;line-height:20px}
+.hint{padding:7px 14px 9px;background:#0d171769;border-top:1px solid #cdefde10}
+.hint strong{font-weight:500;color:#ffe09b}
+#profile{margin-top:16px;background:#142120;border:1px solid var(--edge);border-radius:12px;padding:14px 18px 10px}
+.controls{gap:8px;font-size:13px}input{width:clamp(105px,20vw,255px);accent-color:#ffdb8b}
+output{min-width:44px;color:#ffe4a1}.controls button{padding:4px 9px;font-size:12px}
+svg{width:100%;display:block;overflow:visible}
+#cross{touch-action:pan-y;cursor:crosshair}
+.legend{gap:18px;font-size:13px}.legend i{width:19px;height:3px;border-radius:3px}
+.legend span{font-weight:500;gap:6px}.legend em{font-weight:620;font-style:normal;min-width:60px}
+footer{margin-top:16px;display:grid;gap:5px}footer b{color:#edf6f0}footer p:last-child{font-size:12px;color:#95aaa4}
+@media(max-width:850px){nav button{display:block}nav .measure{text-align:left;margin-top:8px}nav small{font-size:11px}header aside{text-align:left}header{gap:5px}}
+@media(max-width:620px){main{padding-top:14px}nav{gap:5px}nav button{padding:9px 7px}nav b{font-size:13px;gap:4px}kbd{width:17px;height:18px;font-size:11px}nav strong{font-size:16px}
+nav small{line-height:1.3}#profile{padding:11px 10px}.readout{font-size:11px;top:8px;left:8px;gap:7px;padding:5px 8px}.readout b{font-size:12px}.tools{top:auto;bottom:56px;right:8px}.hint,.legend,header p,header aside{font-size:12px}.legend{gap:7px;justify-content:space-between;width:100%}.legend i{width:10px}.legend span{display:grid;grid-template-columns:auto 1fr;gap:2px 5px}.legend em{grid-column:2}.hint{gap:2px 10px}#view{height:290px}.controls{width:100%}input{flex:1}.row{gap:7px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div><h1>같은 산지의 세 가지 모습</h1>
+  <p>숫자 키 1·2·3이나 아래 버튼으로 지형을 바꿔 보세요. 보는 방향과 확대 배율은 그대로 유지됩니다.</p></div>
+  <aside>가로·세로 11.52 km &nbsp;·&nbsp; 한 칸 30 m<br>가로와 높이의 축척이 같습니다.</aside>
+</header>
+<nav id="choices" aria-label="지형 선택"></nav>
+<section id="stage" aria-label="회전할 수 있는 산지 모형">
+  <canvas id="view" tabindex="0" aria-label="드래그하거나 방향키를 눌러 회전합니다. 더하기와 빼기 키로 확대하거나 축소합니다."></canvas>
+  <div class="readout" aria-live="polite"><b id="active"></b><span id="relief"></span></div>
+  <div class="tools">
+    <button id="minus" aria-label="축소">−</button><button id="plus" aria-label="확대">+</button>
+    <button id="reset">시점 초기화</button>
+  </div>
+  <div class="hint row"><span id="gesture">드래그로 회전 · 휠로 확대</span><strong>노란 선은 아래 단면의 위치입니다.</strong></div>
+</section>
+<section id="profile">
+  <div class="row">
+    <h2>서쪽에서 동쪽까지</h2>
+    <div class="controls"><label for="row">단면 위치</label><input id="row" type="range" min="0" step="1">
+    <output for="row" id="z"></output><button id="summit">이번 최고점으로</button></div>
+  </div>
+  <svg id="cross" aria-label="해수면을 기준으로 세 지형의 높이를 겹쳐 본 동서 단면" role="img"></svg>
+  <div class="row"><div class="legend" id="legend"></div><span id="point" class="muted"></span></div>
+</section>
+<footer>
+  <p><b>모델이 계산한 높이를 그린 모형입니다.</b> 실제 게임 사진이 아니며 나무와 건물, 강의 물길을 놓기 전 모습입니다.</p>
+  <p>세 모형의 바닥은 모두 해수면 0 m입니다. 색은 높이와 비탈의 기울기를 나타냅니다. 단면에서 위치를 짚으면 그곳의 높이를 비교할 수 있습니다.</p>
+  <p id="location"></p>
+</footer>
+</main>
+<script>
+(()=>{
+'use strict';
+const data=__SURFACES__;
+const $=id=>document.getElementById(id), canvas=$('view'), svg=$('cross');
+const n=data.size, step=data.spacing, width=(n-1)*step;
+const names=['기존 지형','지난 시안','이번 시안'], colors=['#a9cbff','#ffb381','#87e4bd'];
+const fmt=v=>v.toLocaleString('ko-KR',{minimumFractionDigits:1,maximumFractionDigits:1})+' m';
+const clamp=(v,a,b)=>Math.max(a,Math.min(v,b));
+const layers=data.layers.map((s,i)=>{
+  const raw=atob(s.height), grid=new Float32Array(n*n);
+  for(let k=0;k<grid.length;k++)grid[k]=(raw.charCodeAt(2*k)+256*raw.charCodeAt(2*k+1))/10;
+  const b=document.createElement('button'); b.style.setProperty('--accent',colors[i]);
+  b.innerHTML='<b><kbd>'+(i+1)+'</kbd>'+names[i]+'</b><div class="measure"><small>모델 최고점</small><strong>'+fmt(s.peak)+'</strong></div>';
+  b.onclick=()=>select(i); $('choices').append(b);
+  const label=document.createElement('span');
+  label.innerHTML='<i style="background:'+colors[i]+'"></i>'+names[i]+'<em></em>';
+  $('legend').append(label);
+  return {grid,b,label,peak:s.peak,low:s.low};
+});
+const top=Math.ceil(Math.max(...layers.map(l=>l.peak))/500)*500;
+const peak=data.layers[2].peakIndex, initialRow=Math.floor(peak/n);
+let row=initialRow, column=peak%n, selected=2, yaw, pitch, zoom;
+$('location').textContent='시드 '+data.seed+'　·　X '+data.x+'–'+(data.x+n-1)+'　Z '+data.z+'–'+(data.z+n-1)+'　·　기본 배율 좌표';
+$('row').max=n-1;$('row').value=row;
+
+// The unit vector along each axis has exactly the same projected scale.
+// Build the terrain only once per layer. The underside drops to common sea level.
+function mesh(a){
+  const vertices=new Float32Array((n*n+4*(n-1))*6);
+  const faces=new Uint32Array(6*((n-1)*(n-1)+4*(n-1)));
+  let j=0;
+  function face(i,j0,k,l){faces[j++]=i;faces[j++]=j0;faces[j++]=k;faces[j++]=j0;faces[j++]=l;faces[j++]=k}
+  for(let z=0;z<n;z++)for(let x=0;x<n;x++){
+    const i=z*n+x, h=a[i];
+    const sx=(a[i+(x<n-1?1:0)]-a[i-(x?1:0)])/(x&&x<n-1?2*step:step);
+    const sz=(a[i+(z<n-1?n:0)]-a[i-(z?n:0)])/(z&&z<n-1?2*step:step);
+    // Neighbouring ridges occlude part of the sky in confined valleys.
+    let cover=0;
+    for(const d of [5,18,45]){
+      const rim=a[z*n+Math.min(n-1,x+d)]+a[z*n+Math.max(0,x-d)]+a[Math.min(n-1,z+d)*n+x]+a[Math.max(0,z-d)*n+x];
+      cover+=clamp((rim*.25-h)/(step*d),0,.5);
+    }
+    const k=6*i;
+    vertices[k]=x*step-width/2;vertices[k+1]=h;vertices[k+2]=z*step-width/2;
+    vertices[k+3]=sx;vertices[k+4]=sz;vertices[k+5]=1-cover*.34;
+    if(x<n-1&&z<n-1)face(i,i+1,i+n,i+n+1);
+  }
+  const ring=[];
+  for(let t=0;t<n-1;t++)ring.push(t);
+  for(let t=0;t<n-1;t++)ring.push(t*n+n-1);
+  for(let t=0;t<n-1;t++)ring.push(n*n-1-t);
+  for(let t=0;t<n-1;t++)ring.push((n-1-t)*n);
+  for(let t=0;t<ring.length;t++){
+    const next=(t+1)%ring.length, k=(n*n+t)*6, r=ring[t]*6;
+    vertices[k]=vertices[r];vertices[k+2]=vertices[r+2];vertices[k+5]=-1;
+    face(ring[t],ring[next],n*n+t,n*n+next);
+  }
+  return {vertices,faces};
+}
+
+function model(gl){
+  const program=gl.createProgram();
+  function shader(type,source){
+    const s=gl.createShader(type);gl.shaderSource(s,'#version 300 es\n'+source);gl.compileShader(s);
+    if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));
+    gl.attachShader(program,s);
+  }
+  shader(gl.VERTEX_SHADER,`
+    layout(location=0) in vec3 position;
+    layout(location=1) in vec3 gradient;
+    uniform vec4 orbit;
+    uniform float centre;
+    out vec3 pos;
+    out vec3 grad;
+    out float back;
+    void main(){
+      pos=position;grad=gradient;
+      float a=orbit.x, t=orbit.y;
+      float x=cos(a)*pos.x-sin(a)*pos.z;
+      float z=sin(a)*pos.x+cos(a)*pos.z;
+      float y=pos.y-centre;
+      back=z*cos(t)+y*sin(t);
+      gl_Position=vec4(x*orbit.z,(y*cos(t)-z*sin(t))*orbit.w,-back/18000.,1.);
+    }`);
+  shader(gl.FRAGMENT_SHADER,`
+    precision highp float;
+    in vec3 pos;
+    in vec3 grad;
+    in float back;
+    uniform float sliceZ;
+    out vec4 pixel;
+    void main(){
+      vec3 face=normalize(cross(dFdx(pos),dFdy(pos)));
+      vec3 normal=normalize(vec3(-grad.x,1.,-grad.y));
+      float grade=length(grad.xy);
+      float light=max(0.,dot(normal,normalize(vec3(-.65,.73,-.47))));
+      vec3 foliage=mix(vec3(.185,.355,.315),vec3(.515,.635,.395),smoothstep(400.,1640.,pos.y));
+      float rock=max(smoothstep(.42,1.03,grade),smoothstep(1410.,2250.,pos.y));
+      vec3 col=mix(foliage,vec3(.74,.687,.56),rock);
+      col=mix(col,vec3(.96,.946,.872),smoothstep(1950.,2400.,pos.y-120.*grade));
+      col*=vec3(.34,.4,.46)+vec3(.96,.89,.78)*light;
+      col*=grad.z;
+      col=mix(col,vec3(.66,.79,.82),.12*(1.-smoothstep(-7600.,3400.,back)));
+      if(abs(face.y)<.001){
+        col=mix(vec3(.14,.195,.188),vec3(.39,.42,.355),smoothstep(0.,2300.,pos.y));
+        col*=.82+.18*abs(face.z);
+        float band=abs(fract(pos.y/500.+.5)-.5)*500.;
+        col+=.067*(1.-smoothstep(0.,max(4.,fwidth(pos.y)*1.3),band));
+      }else{
+        float ink=1.-smoothstep(.38,1.18,abs(pos.z-sliceZ)/max(1.,fwidth(pos.z)));
+        col=mix(col,vec3(1.,.814,.332),ink);
+      }
+      pixel=vec4(col,1.);
+    }`);
+  gl.linkProgram(program);
+  if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));
+  gl.useProgram(program);gl.enable(gl.DEPTH_TEST);
+  const uniform=name=>gl.getUniformLocation(program,name);
+  const orbit=uniform('orbit'), slice=uniform('sliceZ');
+  gl.uniform1f(uniform('centre'),top/2);
+  const index=gl.createBuffer();
+  let count=0;
+  for(const layer of layers){
+    const {vertices,faces}=mesh(layer.grid);
+    layer.vao=gl.createVertexArray();gl.bindVertexArray(layer.vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ARRAY_BUFFER,vertices,gl.STATIC_DRAW);
+    for(let a=0;a<2;a++){gl.enableVertexAttribArray(a);gl.vertexAttribPointer(a,3,gl.FLOAT,false,24,12*a)}
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,index);
+    if(!count){gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,faces,gl.STATIC_DRAW); count=faces.length}
+  }
+  return ()=>{
+    const w=canvas.width,h=canvas.height;
+    const span=width*(Math.abs(Math.cos(yaw))+Math.abs(Math.sin(yaw)));
+    const scale=zoom*.92*Math.min(w/span,h/(span*Math.sin(pitch)+top*Math.cos(pitch)));
+    gl.viewport(0,0,w,h);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+    gl.uniform4f(orbit,yaw,pitch,2*scale/w,2*scale/h);
+    gl.uniform1f(slice,row*step-width/2);
+    gl.bindVertexArray(layers[selected].vao);gl.drawElements(gl.TRIANGLES,count,gl.UNSIGNED_INT,0);
+  };
+}
+
+function mapFallback(){
+  $('gesture').textContent='이 브라우저에서는 위에서 본 높이 지도로 표시합니다.';
+  const ctx=canvas.getContext('2d');
+  for(const layer of layers){
+    const m=document.createElement('canvas');m.width=m.height=n;
+    const c=m.getContext('2d'),img=c.createImageData(n,n);
+    layer.grid.forEach((v,i)=>{
+      const f=v/top, light=clamp(1+((layer.grid[i+1]||v)-(layer.grid[i-1]||v))/90,.55,1.3);
+      img.data.set([(39+188*f)*light,(83+141*f)*light,(76+112*f)*light,255],i*4);
+    });
+    c.putImageData(img,0,0);layer.map=m;
+  }
+  return ()=>{
+    const w=canvas.width,h=canvas.height,s=.92*Math.min(w,h)*zoom;
+    ctx.clearRect(0,0,w,h);ctx.save();ctx.translate(w/2,h/2);ctx.rotate(yaw);
+    ctx.drawImage(layers[selected].map,-s/2,-s/2,s,s);
+    ctx.fillStyle='#ffdb8b';ctx.fillRect(-s/2,((row+.5)/n-.5)*s,s,2);ctx.restore();
+  };
+}
+const gl=canvas.getContext('webgl2',{antialias:true,alpha:true});
+const draw=gl?model(gl):mapFallback();
+function reset(){yaw=gl?-.29:0;pitch=.31;zoom=1;draw()}
+function magnify(factor){zoom=clamp(zoom*factor,.65,4);draw()}
+let drag=null;
+canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);drag=[e.clientX,e.clientY,yaw,pitch]};
+canvas.onpointermove=e=>{
+  if(!drag||!canvas.hasPointerCapture(e.pointerId))return;
+  yaw=drag[2]+(e.clientX-drag[0])*.008;pitch=clamp(drag[3]+(e.clientY-drag[1])*.007,.025,Math.PI/2);draw();
+};
+canvas.onwheel=e=>{e.preventDefault();magnify(Math.exp(-e.deltaY*.001))};
+canvas.ondblclick=$('reset').onclick=reset;
+$('plus').onclick=()=>magnify(1.22);$('minus').onclick=()=>magnify(1/1.22);
+canvas.onkeydown=e=>{
+  if(!e.key.startsWith('Arrow'))return;
+  e.preventDefault();yaw+=(e.key==='ArrowRight'?.1:e.key==='ArrowLeft'?-.1:0);
+  pitch=clamp(pitch+(e.key==='ArrowUp'?.06:e.key==='ArrowDown'?-.06:0),.025,Math.PI/2);draw();
+};
+window.addEventListener('keydown',e=>{
+  if(e.metaKey||e.altKey||e.ctrlKey)return;
+  if(['1','2','3'].includes(e.key))select(+e.key-1);
+  if(['+','='].includes(e.key))magnify(1.22);
+  if(e.key==='-')magnify(1/1.22);
+});
+
+// Absolute metres in both dimensions. The section never rescales per row or variant.
+let xStart, scaleX, bottom;
+function inspect(){
+  $('point').textContent='X '+(data.x+column)+'　·　Z '+(data.z+row);
+  const x=xStart+column*scaleX;
+  $('guide').setAttribute('x1',x);$('guide').setAttribute('x2',x);
+  layers.forEach((layer,i)=>{
+    const y=layer.grid[row*n+column];
+    layer.label.lastChild.textContent=fmt(y);
+    $('dot'+i).setAttribute('cx',x);$('dot'+i).setAttribute('cy',bottom-y*scaleX/step);
+  });
+}
+function section(){
+  const w=svg.getBoundingClientRect().width;
+  xStart=w<480?43:60;scaleX=(w-xStart-10)/(n-1);bottom=top*scaleX/step+14;
+  svg.setAttribute('height',bottom+26);
+  let content='<g fill="#a9bcb9" font-size="11">';
+  for(let value=0;value<=top;value+=w<480?1000:500){
+    const y=bottom-value*scaleX/step;
+    content+='<text x="'+(xStart-8)+'" y="'+(y+4)+'" text-anchor="end">'+value+' m</text><path stroke="#364a48" d="M'+xStart+' '+y+'H'+(w-10)+'"/>';
+  }
+  content+='<text x="'+xStart+'" y="'+(bottom+18)+'">서쪽</text><text x="'+(w-10)+'" y="'+(bottom+18)+'" text-anchor="end">동쪽</text></g>';
+  for(const i of [0,1,2].filter(k=>k!==selected).concat(selected)){
+    let path='';
+    for(let x=0;x<n;x++)path+=(x?'L':'M')+(xStart+x*scaleX).toFixed(2)+' '+(bottom-layers[i].grid[row*n+x]*scaleX/step).toFixed(2);
+    content+='<path d="'+path+'" stroke="'+colors[i]+'" fill="none" stroke-linejoin="round" opacity="'+(i===selected?1:.78)+'" stroke-width="'+(i===selected?2.3:1.45)+'"/>';
+  }
+  content+='<line id="guide" y1="8" y2="'+bottom+'" stroke="#fff" opacity=".48" stroke-dasharray="3 3"/>';
+  colors.forEach((c,i)=>content+='<circle id="dot'+i+'" fill="'+c+'" stroke="#152321" stroke-width="1.25" r="4"/>');
+  svg.innerHTML=content;$('z').textContent='Z '+(data.z+row);inspect();
+}
+svg.onpointermove=svg.onpointerdown=e=>{
+  column=clamp(Math.round((e.clientX-svg.getBoundingClientRect().left-xStart)/scaleX),0,n-1);inspect();
+};
+$('row').oninput=e=>{row=+e.target.value;section();draw()};
+$('summit').onclick=()=>{column=peak%n;$('row').value=row=initialRow;section();draw()};
+function select(i){
+  selected=i;
+  layers.forEach((layer,k)=>{
+    layer.b.setAttribute('aria-pressed',String(i===k));
+    layer.label.style.color=colors[k];
+  });
+  $('active').style.color=colors[i];$('active').textContent=names[i];
+  $('relief').textContent='최고점과 최저점 차이 '+fmt(layers[i].peak-layers[i].low);
+  draw();section();
+}
+function resize(){
+  const ratio=Math.min(2,window.devicePixelRatio||1);
+  canvas.width=Math.round(canvas.clientWidth*ratio);canvas.height=Math.round(canvas.clientHeight*ratio);
+  draw();section();
+}
+reset();select(2);resize();
+window.addEventListener('resize',resize);
+})();
+</script>
+</body>
+</html>

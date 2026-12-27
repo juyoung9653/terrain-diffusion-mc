@@ -1,14 +1,41 @@
 package com.github.xandergos.terraindiffusionmc.world.ecology;
 
+import com.github.xandergos.terraindiffusionmc.pipeline.ShoreClassifier;
+
 /** Single exposed mineral cap. Depth zero is dry land, depths 1–4 are the surf zone. */
 final class CoastalSubstrate {
     enum Zone { BEACH, ROCK, SHINGLE, TEMPERATE, COLD }
-    enum Material { KEEP, GRAVEL, STONE, ANDESITE }
+    enum Material { KEEP, GRAVEL, STONE, ANDESITE, SAND }
 
     private CoastalSubstrate() { }
 
     static boolean matchesRiverBed(int bedY, int depth, int riverBedY, int riverWaterY) {
         return depth > 0 && bedY == riverBedY && bedY + depth == riverWaterY;
+    }
+
+    /** TD shore labels are per column. Do not infer substrate from a displaced quart biome. */
+    static Material independent(short id, float rock, float gravel, int depth, long seed, int x, int z) {
+        if (depth < 0 || depth > 4) return Material.KEEP;
+        if (id == ShoreClassifier.SHINGLE) return Material.GRAVEL;
+        if (id == ShoreClassifier.STONY_SHORE) return select(Zone.ROCK, rock, gravel, depth, seed, x, z);
+        if (id == ShoreClassifier.BEACH || id == ShoreClassifier.SNOWY_BEACH) {
+            if (depth == 0) return Material.SAND;
+            var cap = select(Zone.BEACH, rock, gravel, depth, seed, x, z);
+            return cap == Material.KEEP ? Material.SAND : cap;
+        }
+        if (depth == 0) return Material.KEEP;
+        return switch (id) {
+            case ShoreClassifier.WARM, ShoreClassifier.LUKEWARM -> {
+                var bar = select(Zone.BEACH, rock, gravel, depth, seed, x, z);
+                yield bar == Material.KEEP ? Material.SAND : bar;
+            }
+            case ShoreClassifier.TEMPERATE -> {
+                var bar = select(Zone.TEMPERATE, rock, gravel, depth, seed, x, z);
+                yield bar == Material.KEEP ? Material.SAND : bar;
+            }
+            case ShoreClassifier.COLD, ShoreClassifier.FROZEN -> select(Zone.COLD, rock, gravel, depth, seed, x, z);
+            default -> Material.KEEP;
+        };
     }
 
     static Material select(Zone zone, float rock, float gravel, int depth, long seed, int x, int z) {

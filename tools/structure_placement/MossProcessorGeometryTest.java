@@ -5,7 +5,36 @@ import java.nio.file.*;
 public final class MossProcessorGeometryTest {
     private static int checks;
     private static void check(boolean value,String message) { checks++; if(!value) throw new AssertionError(message); }
+    private static void structureMarkers() {
+        var ignore=JsonParser.parseString("""
+                {"processor_type":"minecraft:block_ignore","blocks":[{"Name":"minecraft:structure_block"}]}
+                """).getAsJsonObject();
+        check(MossProcessorGeometry.ignoresStructureBlocksOnly(ignore),"marker-only block ignore rejected");
+        var normalized=ignore.deepCopy();
+        var state=normalized.getAsJsonArray("blocks").get(0).getAsJsonObject();
+        state.add("Properties",JsonParser.parseString("{\"mode\":\"load\"}"));
+        check(MossProcessorGeometry.ignoresStructureBlocksOnly(normalized),"encoded default marker state rejected");
+        state.getAsJsonObject("Properties").addProperty("mode","save");
+        check(!MossProcessorGeometry.ignoresStructureBlocksOnly(normalized),"non-default marker state admitted");
+        for (String name : new String[]{"minecraft:air","minecraft:dirt","minecraft:jigsaw","other:structure_block"}) {
+            var changed=ignore.deepCopy();
+            changed.getAsJsonArray("blocks").get(0).getAsJsonObject().addProperty("Name",name);
+            check(!MossProcessorGeometry.ignoresStructureBlocksOnly(changed),"unsafe ignored block admitted: "+name);
+        }
+        var extra=ignore.deepCopy();
+        extra.getAsJsonArray("blocks").add(JsonParser.parseString("{\"Name\":\"minecraft:air\"}"));
+        check(!MossProcessorGeometry.ignoresStructureBlocksOnly(extra),"marker plus air admitted");
+        var custom=ignore.deepCopy();
+        custom.addProperty("processor_type","other:block_ignore");
+        check(!MossProcessorGeometry.ignoresStructureBlocksOnly(custom),"foreign processor admitted");
+        var mutation=ignore.deepCopy();
+        mutation.addProperty("output_state","minecraft:air");
+        check(!MossProcessorGeometry.ignoresStructureBlocksOnly(mutation),"unknown fields admitted");
+        check(!MossProcessorGeometry.ignoresStructureBlocksOnly(JsonNull.INSTANCE),"missing processor admitted");
+    }
+
     public static void main(String[] args) throws Exception {
+        structureMarkers();
         for(String path:args) {
             var original=JsonParser.parseString(Files.readString(Path.of(path))).getAsJsonObject()
                     .getAsJsonArray("processors").get(0).getAsJsonObject();

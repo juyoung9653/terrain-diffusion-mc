@@ -81,8 +81,23 @@ public final class ChunkProfileClient {
         if (INSTANCE != null) return;
         INSTANCE = new ChunkProfileClient();
         NeoForge.EVENT_BUS.addListener((ClientTickEvent.Post event) -> INSTANCE.tick());
-        if (INSTANCE.biomeVisualReview)
-            NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.client.event.RenderFrameEvent.Post event) -> CaptureFrameWait.afterFrame());
+        if (INSTANCE.biomeVisualReview) {
+            RiverPlayerTrial.install();
+            if (Boolean.getBoolean("td.weather.trace")) {
+                NeoForge.EVENT_BUS.addListener(net.neoforged.bus.api.EventPriority.LOWEST, true,
+                        net.neoforged.neoforge.client.event.ViewportEvent.RenderFog.class, WeatherAudit::fog);
+                NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.client.event.RenderFrameEvent.Pre event) ->
+                        WeatherAudit.beforeFrame());
+                NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.client.event.RenderFrameEvent.Post event) ->
+                        WeatherAudit.afterFrame());
+            }
+            NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.client.event.RenderFrameEvent.Pre event) ->
+                    MotionClip.beforeFrame());
+            NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.client.event.RenderFrameEvent.Post event) -> {
+                CaptureFrameWait.afterFrame();
+                MotionClip.afterFrame(event.getPartialTick());
+            });
+        }
     }
 
     private static int integer(String key, int fallback, int min, int max) {
@@ -257,6 +272,8 @@ public final class ChunkProfileClient {
                 if (biomeReviewPlan.isBlank()) throw new IllegalStateException("Biome visual review needs chunkprofile.biomeReviewPlan");
                 atomic(progress, Map.of("status", "biome_visual_review"));
                 Map<String,Object> review = BiomeVisualReview.run(server, Path.of(biomeReviewPlan), output);
+                Object weatherAudit = review.remove("weatherAudit");
+                if (weatherAudit != null) root.put("weatherAudit", weatherAudit);
                 root.put("biomeVisualReview", review);
                 if (!"captured".equals(review.get("status")))
                     throw new IllegalStateException("Biome visual review did not capture required evidence");

@@ -32,6 +32,16 @@ public final class SurfaceRiverMaterials {
                 original, solidSupport);
     }
 
+    /** Fine deposits collect offshore. Sandy shallows and exposed rock survive at the margins. */
+    static BlockState lakeBed(BlockState original, long seed, int x, int z, int scale, int depth) {
+        double patch = SurfaceRiverHydraulics.patch(seed, x, z, scale);
+        if (depth > (1 + 2 * patch) * scale) return Blocks.CLAY.defaultBlockState();
+        if (original.is(Blocks.SAND) || original.is(Blocks.RED_SAND)
+                || patch > .66 && original.is(BlockTags.BASE_STONE_OVERWORLD)) return original;
+        if (patch < .20) return Blocks.SAND.defaultBlockState();
+        return (patch > .85 ? Blocks.CLAY : Blocks.GRAVEL).defaultBlockState();
+    }
+
     static BlockState bedV2(BlockState original, long seed, int x, int z,
                             SurfaceRiverPlan.Sample sample, boolean solidSupport, double speed) {
         double patch = SurfaceRiverHydraulics.patch(seed, x, z, sample.scale());

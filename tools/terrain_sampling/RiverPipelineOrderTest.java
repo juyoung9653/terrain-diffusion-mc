@@ -29,6 +29,29 @@ public final class RiverPipelineOrderTest {
             assert Float.floatToRawIntBits(full[i]) == Float.floatToRawIntBits(actual[i]) : i;
     }
 
+    private static void profileSwitch(long seed) {
+        PipelineModels models = new PipelineModels();
+        try (var main = new WorldPipeline(seed, models, 2); var other = new WorldPipeline(seed, models, 3)) {
+            float[] previous = crop(main, 0);
+            WorldPipeline previousRiver = main.riverInputs();
+            main.setSeed(seed, 3);
+            assert main.riverInputs() != previousRiver;
+            models.net.largest = 0;
+            float[] wide = main.get(-29, -37, 248, 277, true)[0];
+            var replay = main.realismInput(0, 0, 211, 245);
+            float[] expected = replay.apply(RealisticTerrain.Settings.DEFAULT);
+            assert Arrays.equals(expected, main.getElevationCrop(-450, -860, 478, 730, 0, 0, 211, 245));
+            assert Arrays.equals(expected, main.riverInputs().get(0, 0, 211, 245, false)[0]);
+            crop(other, 256);
+            assert Arrays.equals(expected, other.get(0, 0, 211, 245, false)[0]);
+            for (int z = 0; z < 211; z++) for (int x = 0; x < 245; x++)
+                assert wide[(z + 29) * 314 + x + 37] == expected[z * 245 + x] : "seam at " + x + ", " + z;
+            assert models.net.largest == 1;
+            main.setSeed(seed, 2);
+            assert Arrays.equals(previous, crop(main, 0)) : "legacy profile did not recover";
+        }
+    }
+
     public static void main(String[] args) {
         compareCrop(976, 360, 360, 256, true);
         compareCrop(976, 359, 359, 258, true);
@@ -37,6 +60,7 @@ public final class RiverPipelineOrderTest {
         compareCrop(976, 0, 360, 256, false);
         compareCrop(976, 360, 720, 256, false);
         long seed = 8984794872968810960L;
+        profileSwitch(seed);
         for (String mode : new String[]{"blended", "one_step", "local_two_step"}) {
             System.setProperty("td.inference.latentSampler", mode);
             PipelineModels models = new PipelineModels();
@@ -95,12 +119,15 @@ final class ModelAssetManager {
 }
 
 final class SyntheticMapFactory {
-    SyntheticMapFactory(long seed) {}
+    private final boolean realistic;
+    SyntheticMapFactory(long seed, boolean realistic) { this.realistic = realistic; }
+    boolean proceduralRanges() { return realistic; }
     String conditioningFingerprint() { return "fixture"; }
     float[][][] sample(int x, int z, int x2, int z2) { return new float[5][z2 - z][x2 - x]; }
 }
 
 final class WorldPipelineModelConfig {
+    static float nativeResolution() { return 30; }
     static float[] coarseMeans() { return new float[6]; }
     static float[] coarseStds() { return new float[]{1, 1, 1, 1, 1, 1}; }
     static float[] conditioningSnr() { return new float[]{1, 1, 1, 1, 1}; }

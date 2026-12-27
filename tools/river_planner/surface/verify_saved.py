@@ -11,6 +11,13 @@ from pathlib import Path
 import struct
 import sys
 import zlib
+from collections import Counter
+from functools import lru_cache
+
+if __package__:
+    from .realism_receipt import validate, REALISM_KEYS, MINERALS
+else:
+    from realism_receipt import validate, REALISM_KEYS, MINERALS
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from geology.render_saved import Chunk, array_values
@@ -216,6 +223,47 @@ def same(left, right, keys, where):
         require(left[key] == right[key], f'{where} 불일치 {key}')
 
 
+def read_realism(world, data):
+    """Independent census from the saved sections. Source level and motion blocking are live-game evidence."""
+    summary = validate(data)
+
+    @lru_cache(maxsize=16)
+    def loaded(cx, cz):
+        return chunk(world, cx, cz)
+
+    for row in data['geology']:
+        cx, cz = row['cx'], row['cz']
+        c = loaded(cx, cz)
+        target = set(row['ores']) | set(MINERALS)
+        found, witnesses = Counter(), {}
+        for y in range(row['minY'], row['maxY']+1):
+            for z in range(16*cz, 16*cz+16):
+                for x in range(16*cx, 16*cx+16):
+                    material = c.state(x, y, z)
+                    if material in target or material.endswith('_ore'):
+                        found[material] += 1
+                        if material not in witnesses:
+                            witnesses[material] = [x, y, z]
+        require(found == Counter(row['ores'] | row['minerals']) and witnesses == row['witnesses'],
+                f'저장한 지하 광물 수 또는 표본 위치 불일치 {cx}, {cz}')
+    if data['lakeFound']:
+        lake = data['lakeFinal']
+        for wet in lake['water']:
+            x, z = wet['x'], wet['z']
+            c = loaded(x >> 4, z >> 4)
+            require([c.state(x, y, z) for y in range(wet['bed']-2, wet['water']+1)] == wet['column'],
+                    f'저장한 호수 바닥 또는 물기둥 불일치 {x}, {z}')
+        for bank in lake['banks']:
+            x, z = bank['x'], bank['z']
+            c = loaded(x >> 4, z >> 4)
+            require([c.state(x, bank['low']+i, z) for i in range(len(bank['materials']))] == bank['materials'],
+                    f'저장한 호수 둑 불일치 {x}, {z}')
+            x, z = bank['outerX'], bank['outerZ']
+            require(loaded(x >> 4, z >> 4).state(x, summary['waterY'], z) == bank['outerBlock'],
+                    f'저장한 호수 둑 바깥 블록 불일치 {x}, {z}')
+    return summary
+
+
 def terrain(run, data):
     """Compare the native heights and runoff, including cells away from the four probe chunks."""
     folder = run / 'world/data/terrain_diffusion_surface_rivers'
@@ -297,13 +345,17 @@ def audit(run, downstream=()):
     fresh, first = receipt(run, 'fresh', digest(manifest))
     restart, last = receipt(run, 'restart', digest(manifest))
     same(first, last, ('sourceFingerprint', 'diagnosticInputsSha256'), '재접속 소스')
-    require(restart.get('version') in (3, 4, 5, 6, 7, 8, 9) and restart['structures'] and restart['sharedCurves'] > 0
+    require(restart.get('version') in range(3, 11) and restart['structures'] and restart['sharedCurves'] > 0
             and restart['plannedWetColumns'] == len(restart['samples']) and restart['metrics']['tilesLoaded'] > 0,
             '이 검사는 구조물을 켠 무한 하천의 새 월드 및 재접속 성공 자료가 필요합니다.')
     same(restart, inputs, ('seed', 'scale', 'naturalProfile'), '월드 입력')
     same(restart, fresh, STABLE, '재접속 보고서')
     require(fresh['order'] == restart['order'][::-1], '재접속의 계획 조회 순서가 반대가 아닙니다.')
     wet, result = read_sites(run / 'world', restart, downstream)
+    if restart['version'] == 10:
+        validate(fresh)
+        same(restart, fresh, [key for key in REALISM_KEYS if key in restart], '재접속 호수와 지하')
+        result['realism'] = read_realism(run / 'world', restart)
     result.update(fixture=run.name, seed=restart['seed'], scale=restart['scale'],
                   freshOrder=fresh['order'], plannedCrossings=len(restart['crossings']),
                   samplePoints=restart.get('samplePoints', []),
@@ -326,6 +378,8 @@ def verify(run, other, downstream=()):
                 '서로 반대 순서로 시작한 시험이 필요합니다.')
         output['terrain'] = compare_terrain(tiles, tiles2)
         same(data, data2, STABLE, '다른 생성 순서의 보고서')
+        if data['version'] == 10:
+            same(data, data2, [key for key in REALISM_KEYS if key in data], '다른 생성 순서의 호수와 지하')
         same(result, result2, ('savedColumnsSha256', 'savedCrossings', 'village'), '다른 생성 순서의 저장 자료')
         if downstream:
             same(result, result2, ('savedDownstreamPaths', 'extraSurfaceColumns', 'extraSurfaceSha256'),

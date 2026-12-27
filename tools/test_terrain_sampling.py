@@ -10,7 +10,7 @@ PACKAGE = "com/github/xandergos/terraindiffusionmc"
 STUBS = {
 "org/slf4j/Logger.java": "package org.slf4j; public interface Logger { default boolean isDebugEnabled(){return false;} default void info(String s,Object... a){} default void debug(String s,Object... a){} default void warn(String s,Object... a){} default void error(String s,Object... a){} }",
 "org/slf4j/LoggerFactory.java": "package org.slf4j; public final class LoggerFactory { public static Logger getLogger(Class<?> c){return new Logger(){};} }",
-PACKAGE+"/world/WorldScaleManager.java": "package com.github.xandergos.terraindiffusionmc.world; import com.github.xandergos.terraindiffusionmc.pipeline.LocalTerrainProvider; public final class WorldScaleManager { public static int scale=1; public static boolean fastGroundSampling=false,naturalTerrain=true; public static boolean isFastGroundSampling(){return fastGroundSampling;} public static boolean isNaturalTerrain(){return naturalTerrain;} public static int naturalTerrainProfile(){return naturalTerrain?2:0;} public static int getCurrentScale(){Integer preview=LocalTerrainProvider.previewScale();return preview==null?scale:preview;} public static int clampScale(int s){return Math.max(1,Math.min(6,s));} }",
+PACKAGE+"/world/WorldScaleManager.java": "package com.github.xandergos.terraindiffusionmc.world; import com.github.xandergos.terraindiffusionmc.pipeline.LocalTerrainProvider; public final class WorldScaleManager { public static int scale=1,profile=2; public static boolean fastGroundSampling=false,naturalTerrain=true; public static boolean isFastGroundSampling(){return fastGroundSampling;} public static boolean isNaturalTerrain(){return naturalTerrain;} public static int naturalTerrainProfile(){return naturalTerrain?profile:0;} public static int getCurrentScale(){Integer preview=LocalTerrainProvider.previewScale();return preview==null?scale:preview;} public static int clampScale(int s){return Math.max(1,Math.min(6,s));} }",
 PACKAGE+"/config/TerrainDiffusionConfig.java": "package com.github.xandergos.terraindiffusionmc.config; public final class TerrainDiffusionConfig { public static int tileSize(){return 256;} public static int explorerPort(){return 0;} public static boolean offloadModels(){return false;} }",
 PACKAGE+"/pipeline/WorldPipelineModelConfig.java": "package com.github.xandergos.terraindiffusionmc.pipeline; public final class WorldPipelineModelConfig { public static float nativeResolution(){return 16;} static int latentCompression(){return 8;} }",
 PACKAGE+"/pipeline/OnnxModel.java": "package com.github.xandergos.terraindiffusionmc.pipeline; final class OnnxModel { static String getResolvedInferenceProvider(){return \"fixture\";} }",
@@ -28,10 +28,11 @@ final class WorldPipeline {
     static volatile CountDownLatch entered, release;
     static volatile boolean failClimate;
     static volatile boolean wetlandFixture;
+    static volatile boolean coldPlateau;
     private long seed;
-    WorldPipeline(long seed, PipelineModels models) { this.seed = seed; }
+    WorldPipeline(long seed, PipelineModels models, int profile) { this.seed = seed; }
     WorldPipeline riverInputs() { return this; }
-    void setSeed(long seed) { this.seed = seed; }
+    void setSeed(long seed, int profile) { this.seed = seed; }
     void enableDecoderDiskCache() {}
     void close() {}
     long getTotalComputedWindowCount() { return calls.get(); }
@@ -100,7 +101,8 @@ final class WorldPipeline {
         int w=BroadEcologyClimate.floorCoarse(ej-1,scale,stride)+2+radius-c0;
         float[] e=new float[h*w],t=new float[h*w],p=new float[h*w],v=new float[h*w];
         float rainfall = wetlandFixture ? 1200 : 650;
-        java.util.Arrays.fill(e,12);java.util.Arrays.fill(t,16);java.util.Arrays.fill(p,rainfall);java.util.Arrays.fill(v,.3f);
+        java.util.Arrays.fill(e,coldPlateau ? 48 : 12);java.util.Arrays.fill(t,coldPlateau ? -4 : 16);
+        java.util.Arrays.fill(p,rainfall);java.util.Arrays.fill(v,.3f);
         return new BroadEcologyClimate(e,t,p,v,r0,c0,h,w,i,j,ei,ej,scale,stride);
     }
 }
@@ -113,7 +115,7 @@ def _check_river_pipeline(java_home, run):
     src = ROOT / "common/src/main/java" / PACKAGE
     with tempfile.TemporaryDirectory(prefix="td-river-order-") as work:
         sources = sorted((src / "infinitetensor").glob("*.java"))
-        for name in ("WorldPipeline", "EDMScheduler", "GaussianNoisePatch", "PortableRng",
+        for name in ("WorldPipeline", "RealisticTerrain", "RealisticTerrainClimate", "MountainRelief", "EDMScheduler", "GaussianNoisePatch", "PortableRng",
                      "LaplacianUtils", "ExactLaplacianCrop", "BroadEcologyClimate"):
             sources.append(src / "pipeline" / (name + ".java"))
         for name in ("org/slf4j/Logger.java", "org/slf4j/LoggerFactory.java",

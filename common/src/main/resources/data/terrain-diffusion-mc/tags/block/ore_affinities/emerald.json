@@ -1,0 +1,10 @@
+{
+  "replace": false,
+  "values": [
+    "minecraft:emerald_ore",
+    {
+      "id": "#c:ores/emerald",
+      "required": false
+    }
+  ]
+}

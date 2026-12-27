@@ -4,16 +4,21 @@ import com.github.xandergos.terraindiffusionmc.pipeline.EcologyClassifier;
 import com.github.xandergos.terraindiffusionmc.config.TerrainDiffusionConfig;
 import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSource;
 import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSources;
+import com.github.xandergos.terraindiffusionmc.world.Realism;
+import com.github.xandergos.terraindiffusionmc.world.WorldScaleManager;
 import com.github.xandergos.terraindiffusionmc.world.ecology.NaturalEcology;
 import net.minecraft.core.BlockPos;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.biome.Biome.Precipitation;
 import net.minecraft.world.level.LevelAccessor;
 import net.minecraft.world.level.LevelReader;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.SnowLayerBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.chunk.ChunkGenerator;
@@ -38,20 +43,29 @@ public final class NaturalSnowCover {
 
     public static void finish(WorldGenLevel level, ChunkGenerator generator, BlockPos origin) {
         if (!isNatural(generator)) return;
+        int scale = Realism.enabled(generator) ? WorldScaleManager.getCurrentScale() : 0;
         int x0 = origin.getX(), z0 = origin.getZ();
         for (int dz = 0; dz < 16; dz++) for (int dx = 0; dx < 16; dx++) {
             int x = x0 + dx, z = z0 + dz;
-            if (!eligible(generator, x, z)) continue;
+            var surface = NaturalEcology.reliefSample(generator, x, z, scale);
+            if (!eligible(surface, x, z)) continue;
             // One ground-climate decision caps the exposed crown and the sheltered floor.
             BlockPos exposed = new BlockPos(x, level.getHeight(Heightmap.Types.MOTION_BLOCKING, x, z), z);
             BlockPos ground = floor(level, x, z);
-            place(level, exposed);
-            if (ground != null && !ground.equals(exposed)) place(level, ground);
+            int layers = scale == 0 || ground == null || surface.terrainBiomeId() != 0
+                    || surface.climate().biomeId() == 0 ? 1
+                    : surface.hillslope().snowLayers(surface.climate(), surface.snowRetention(), level.getSeed(),
+                            x, z, scale, !ground.equals(exposed));
+            place(level, exposed, exposed.equals(ground) ? layers : 1);
+            if (ground != null && !ground.equals(exposed)) place(level, ground, layers);
         }
     }
 
     public static boolean eligible(ChunkGenerator generator, int x, int z) {
-        var surface = NaturalEcology.surfaceSample(generator, x, z);
+        return eligible(NaturalEcology.surfaceSample(generator, x, z), x, z);
+    }
+
+    private static boolean eligible(NaturalEcology.SurfaceSample surface, int x, int z) {
         return surface != null && EcologyClassifier.naturalSnowCover(x, z, surface.elevation(),
                 surface.climate().temperature(), surface.snowRetention());
     }
@@ -64,6 +78,13 @@ public final class NaturalSnowCover {
         if (!isNatural(generator)) return null;
         var surface = NaturalEcology.cachedSurfaceSample(generator, pos.getX(), pos.getZ());
         if (surface == null) {
+            // Saved profile-3 chunks without live weather columns use the saved biome on both sides.
+            if (reader instanceof ServerLevel && Realism.enabled(generator)) {
+                var chunk = level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
+                if (chunk == null) return null;
+                var biome = chunk.getNoiseBiome(pos.getX() >> 2, pos.getY() >> 2, pos.getZ() >> 2);
+                return biome.value().getPrecipitationAt(pos) == Precipitation.SNOW;
+            }
             // Preserve already generated snow/ice without repainting a label's entire transition.
             BlockState existing = reader.getBlockState(pos);
             return freezing ? existing.is(Blocks.ICE) : isSnow(existing)
@@ -74,6 +95,13 @@ public final class NaturalSnowCover {
                         surface.climate().temperature(), surface.snowRetention())
                 : EcologyClassifier.naturalSnowCover(pos.getX(), pos.getZ(), surface.elevation(),
                         surface.climate().temperature(), surface.snowRetention());
+    }
+
+    public static Precipitation phase(Precipitation original, Level level, BlockPos pos) {
+        if (original == Precipitation.NONE
+                || !(level instanceof ServerLevel server) || !Realism.enabled(server)) return original;
+        Boolean snow = weatherEligible(server, pos, false);
+        return snow == null ? original : snow ? Precipitation.SNOW : Precipitation.RAIN;
     }
 
     /** Retain vanilla water freezing while replacing its biome-label-driven snow placement. */
@@ -128,12 +156,17 @@ public final class NaturalSnowCover {
     }
 
     public static boolean place(WorldGenLevel level, BlockPos pos) {
+        return place(level, pos, 1);
+    }
+
+    private static boolean place(WorldGenLevel level, BlockPos pos, int layers) {
         if (!canPlace(level, pos)) return false;
         BlockState state = level.getBlockState(pos);
         boolean placed = false;
-        if (state.isAir()) placed = level.setBlock(pos, Blocks.SNOW.defaultBlockState(), 2);
+        if (state.isAir()) placed = level.setBlock(pos,
+                Blocks.SNOW.defaultBlockState().setValue(SnowLayerBlock.LAYERS, layers), 2);
         else if (CONVERT != null) {
-            try { placed = (boolean) CONVERT.invoke(null, level, pos, state, 1, 2, true); }
+            try { placed = (boolean) CONVERT.invoke(null, level, pos, state, layers, 2, true); }
             catch (ReflectiveOperationException error) { throw new IllegalStateException("Snow compatibility failed", error); }
         }
         // Without the optional plant-preserving adapter, leave existing plants intact.

@@ -1,0 +1,7 @@
+{
+  "values": [
+    { "id": "terralith:lavender_forest", "required": false },
+    { "id": "biomesoplenty:seasonal_forest", "required": false },
+    { "id": "regions_unexplored:maple_forest", "required": false }
+  ]
+}

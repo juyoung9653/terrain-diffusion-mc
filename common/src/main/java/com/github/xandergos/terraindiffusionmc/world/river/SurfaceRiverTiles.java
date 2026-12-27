@@ -17,7 +17,7 @@ import java.util.zip.GZIPOutputStream;
 
 /** Persist the world planning rules with the terrain shared across region boundaries. */
 final class SurfaceRiverTiles {
-    static final int FIRST_INFINITE = 3, VERSION = 9;
+    static final int FIRST_INFINITE = 3, VERSION = 9, LAKES = 10;
     static final int SIDE = 256, SPACING = 32, CORE = 512;
     static final int CAPACITY = 128, WEIGHT_SIDE = SIDE / SPACING;
     static final int TILE_BYTES = 2 * SIDE * SIDE + 4 * WEIGHT_SIDE * WEIGHT_SIDE;
@@ -77,7 +77,7 @@ final class SurfaceRiverTiles {
         this.settings = settings;
         this.source = source;
         if (fresh) {
-            version = VERSION;
+            version = settings.naturalProfile == 3 ? LAKES : VERSION;
             Files.createDirectories(directory.getParent());
             Files.createDirectory(directory);
             write(directory.resolve(MARKER), 0, 0, null);
@@ -158,7 +158,7 @@ final class SurfaceRiverTiles {
         try (var in = new DataInputStream(new BufferedInputStream(new GZIPInputStream(
                 Files.newInputStream(path), 65536), 65536))) {
             int magic = in.readInt(), saved = in.readInt();
-            if (magic != MAGIC || saved < FIRST_INFINITE || saved > VERSION
+            if (magic != MAGIC || saved < FIRST_INFINITE || saved > LAKES || (saved == LAKES && settings.naturalProfile != 3)
                     || (tile != null && saved != version) || in.readLong() != settings.seed
                     || in.readInt() != settings.scale || in.readInt() != settings.profile
                     || in.readInt() != settings.resolution || in.readInt() != settings.naturalProfile

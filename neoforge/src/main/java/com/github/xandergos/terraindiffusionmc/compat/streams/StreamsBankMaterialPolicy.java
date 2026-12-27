@@ -4,7 +4,6 @@ import com.github.xandergos.terraindiffusionmc.config.TerrainDiffusionConfig;
 import com.github.xandergos.terraindiffusionmc.pipeline.FastNoiseLite;
 import com.github.xandergos.terraindiffusionmc.pipeline.LocalTerrainProvider;
 import com.github.xandergos.terraindiffusionmc.pipeline.ShoreClassifier;
-import com.github.xandergos.terraindiffusionmc.pipeline.TerralithBiomeClassifier;
 import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSource;
 import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSources;
 import com.github.xandergos.terraindiffusionmc.world.WorldScaleManager;
@@ -24,7 +23,6 @@ import net.minecraft.world.level.block.state.BlockState;
 
 /** Preserves the terrain-selected shore substrate when Streams selects point-bar sand. */
 public final class StreamsBankMaterialPolicy {
-    private static final short GRAVEL_BEACH = terrainId("terralith:gravel_beach");
     private static final FastNoiseLite POINT_BAR_SEDIMENT = pointBarSediment();
     private static final AtomicLong GRAVEL_SUBSTITUTIONS = new AtomicLong();
     private static final AtomicLong STONE_SUBSTITUTIONS = new AtomicLong();
@@ -56,7 +54,7 @@ public final class StreamsBankMaterialPolicy {
         if (tile == null || tile.ecology == null) return proposed;
 
         short terrainBiomeId = tile.ecology.terrainBiomeId(blockX - tileX, blockZ - tileZ);
-        if (terrainBiomeId == GRAVEL_BEACH) {
+        if (ShoreClassifier.isGravel(terrainBiomeId)) {
             if (sand) {
                 GRAVEL_SUBSTITUTIONS.incrementAndGet();
                 return Blocks.GRAVEL.defaultBlockState();
@@ -119,7 +117,7 @@ public final class StreamsBankMaterialPolicy {
         if (surface == null) return proposed;
         var sample = surface.climate();
         if (surface.terrainBiomeId() == ShoreClassifier.STONY_SHORE) return Blocks.STONE.defaultBlockState();
-        if (surface.terrainBiomeId() == GRAVEL_BEACH)
+        if (ShoreClassifier.isGravel(surface.terrainBiomeId()))
             return supportedMineralTop(level, top, Blocks.GRAVEL.defaultBlockState());
         // Snow, ocean and other retained terrain are not ordinary river soil.
         if (version < 10 && sample.biomeId() == 0
@@ -294,7 +292,7 @@ public final class StreamsBankMaterialPolicy {
         if (retainedSoil.is(Blocks.MUD)) return retainedSoil;
         short terrainBiomeId = terrainBiome(level, blockX, blockZ);
         if (terrainBiomeId == ShoreClassifier.STONY_SHORE) return Blocks.STONE.defaultBlockState();
-        if (terrainBiomeId == GRAVEL_BEACH) return Blocks.GRAVEL.defaultBlockState();
+        if (ShoreClassifier.isGravel(terrainBiomeId)) return Blocks.GRAVEL.defaultBlockState();
         if (!nearEdge) return retainedSoil;
         double exposure = NaturalRiverBankShape.exposure(blockX, blockZ);
         if (exposure >= .72) return Blocks.GRAVEL.defaultBlockState();
@@ -322,9 +320,4 @@ public final class StreamsBankMaterialPolicy {
                 : tile.ecology.terrainBiomeId(blockX - tileX, blockZ - tileZ);
     }
 
-    private static short terrainId(String id) {
-        int index = TerralithBiomeClassifier.biomeNames().indexOf(id);
-        if (index < 0) throw new IllegalStateException("Missing terrain biome " + id);
-        return (short) (index + 1);
-    }
 }

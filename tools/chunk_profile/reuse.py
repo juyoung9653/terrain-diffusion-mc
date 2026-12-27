@@ -526,6 +526,11 @@ def materialize(api, args, m):
     prep.fresh_streams_3 = bool(m.get('streams_setup'))
     prep.without_streams = m['streams_ablation']['enabled']
     prep.td_surface_rivers = bool(m.get('td_surface_rivers'))
+    prep.preview_profile = m.get('td_surface_rivers', {}).get('biome_profile')
+    prep.realism_preview = prep.preview_profile is not None
+    independent = m.get('td_surface_rivers', {}).get('independent_biomes', {})
+    prep.independent_biomes = bool(independent)
+    prep.independent_companion = Path(independent['companion']['path']) if independent else None
     prep.copy_streams_cache = m['streams_cache']['enabled']
     prep.keep_structure_templates = bool(m.get('keep_structure_templates'))
     prep.no_shaders = m['shaders_disabled_for_diagnostic']

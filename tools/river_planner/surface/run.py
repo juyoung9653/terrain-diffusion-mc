@@ -10,7 +10,12 @@ ROOT = HERE.parents[2]
 sys.path[:0] = [str(ROOT / 'tools'), str(ROOT)]
 from probe_suite import Job, atomic_json, environment, exclusive_lock, gradle_command, prepared_run, run_suite
 from streams_probe.prepare import write_fresh_scale_marker, write_world_preset
+from chunk_profile.independent import PRESET, validate_preset
 from structure_placement.prepare_fixture import DIRECTORIES, _atomic_copy, _sha256, _walk_files
+if __package__:
+    from .realism_receipt import validate, REALISM_KEYS
+else:
+    from realism_receipt import validate, REALISM_KEYS
 
 
 def prepare(source, target, seed, scale, infinite, mods, profile):
@@ -50,9 +55,17 @@ def prepare(source, target, seed, scale, infinite, mods, profile):
     if infinite:
         # Match the natural TD worlds used for this test. The bare server preset is legacy.
         settings = json.loads(preset.read_text(encoding='utf-8'))
-        biome = settings['dimensions']['minecraft:overworld']['generator']['biome_source']
-        biome.update(natural_biomes=True, biome_profile=profile,
-                     terralith=any(name.lower().startswith('terralith_') for name in mods))
+        terralith = any(name.lower().startswith('terralith_') for name in mods)
+        if profile == 3 and not terralith:
+            bundled = ROOT / 'neoforge/src/main/resources/compat/td_independent' / PRESET
+            selected = json.loads(bundled.read_text(encoding='utf-8'))
+            validate_preset(selected)
+            # Exercise the shipped preset. Only the saved scale comes from this fixture.
+            selected['dimensions']['minecraft:overworld']['type'] = settings['dimensions']['minecraft:overworld']['type']
+            settings = selected
+        else:
+            biome = settings['dimensions']['minecraft:overworld']['generator']['biome_source']
+            biome.update(natural_biomes=True, biome_profile=profile, terralith=terralith)
         atomic_json(preset, settings)
     hashes = {p.relative_to(target).as_posix(): _sha256(p) for p in _walk_files(target)}
     atomic_json(target / 'input-manifest.json', dict(version=1, seed=seed, scale=scale, mods=mods,
@@ -65,7 +78,7 @@ def prepare(source, target, seed, scale, infinite, mods, profile):
           'files,', len(mods), 'extra mods, fresh terrain', flush=True)
 
 
-def check(path, seed, phase, scale, infinite, profile, sample_points):
+def check(path, seed, phase, scale, infinite, profile, sample_points, lake=None, geology=(), independent=False):
     data = json.loads(path.read_text(encoding='utf-8'))
     if (data.get('success') is not True or data['seed'] != seed or data['phase'] != phase
             or data['scale'] != scale or data['tickingTicks'] < 100 or not data['samples']
@@ -73,11 +86,24 @@ def check(path, seed, phase, scale, infinite, profile, sample_points):
             or data['checkedCenters'] < 2):
         return 'invalid_surface_result'
     stable = ['plan', 'curves', 'samples', 'chunk', 'sites', 'checkedCenters']
+    if independent:
+        palette = data.get('independentPalette', [])
+        expected = {'terrain-diffusion-mc:' + p.relative_to(directory).with_suffix('').as_posix()
+                    for directory in [ROOT / 'common/src/main/resources/data/terrain-diffusion-mc/worldgen/biome']
+                    for kind in ('ecology', 'cave') for p in (directory / kind).glob('*.json')}
+        expected.update('minecraft:' + name for name in (
+            'ocean', 'warm_ocean', 'lukewarm_ocean', 'cold_ocean', 'frozen_ocean', 'deep_ocean',
+            'deep_lukewarm_ocean', 'deep_cold_ocean', 'deep_frozen_ocean', 'beach', 'snowy_beach',
+            'stony_shore', 'lush_caves', 'dripstone_caves', 'deep_dark'))
+        if palette != sorted(expected) or not data.get('biomeSource'):
+            print('Independent biome mismatch', sorted(set(palette) ^ expected), flush=True)
+            return 'invalid_independent_palette'
+        stable.extend(['biomeSource', 'independentPalette'])
     if infinite:
         wet = {(s['x'], s['z']) for s in data['samples']}
         if data.get('samplePoints') != sample_points or any(tuple(p) not in wet for p in sample_points):
             return 'missing_requested_river_sample'
-        if (data['version'] != 9 or data['naturalProfile'] != profile
+        if (data['version'] != (10 if profile == 3 else 9) or data['naturalProfile'] != profile
                 or not data['structures'] or not data['crossings']
                 or not data['sharedCurves'] or not data['village']['support']
                 or len(data['village']['supportSites']) != data['village']['support']
@@ -87,6 +113,16 @@ def check(path, seed, phase, scale, infinite, profile, sample_points):
         if phase == 'restart' and not data['metrics']['tilesLoaded']:
             return 'terrain_not_restored'
         stable.extend(['crossings', 'sharedCurves', 'village', 'samplePoints'])
+        if profile == 3:
+            try:
+                evidence = validate(data)
+            except (KeyError, ValueError, TypeError, IndexError) as failure:
+                print('Invalid profile 3 data',failure,flush=True)
+                return 'invalid_realism_evidence'
+            if (lake is not None and evidence['lake'] != list(lake)) or data['geologyPoints'] != list(geology):
+                return 'wrong_realism_sites'
+            stable.extend(k for k in REALISM_KEYS if k in data)
+            print('Profile 3 blocks', phase, evidence, flush=True)
     elif phase == 'fresh' and data['projected']:
         rows = data['projected']
         if ([r['scale'] for r in rows] != list(range(1, 7)) or
@@ -95,7 +131,7 @@ def check(path, seed, phase, scale, infinite, profile, sample_points):
     if phase == 'restart':
         before = json.loads((path.parent / 'surface-fresh.json').read_text(encoding='utf-8'))
         for key in stable:
-            if data[key] != before[key]:
+            if data[key] != before.get(key):
                 return 'changed_after_restart_' + key
     liquid = sum(s['water'] - int(s['ice']) > s['bed'] for s in data['samples'])
     print('Surface river audit', phase, data['sites'], liquid, 'flowing columns,',
@@ -113,12 +149,16 @@ def main():
     parser.add_argument('--seed', type=int, default=8984794872968810960)
     parser.add_argument('--scale', type=int, choices=range(1, 7), default=1)
     parser.add_argument('--infinite', action='store_true', help='Enable structures and test adjacent river tiles')
-    parser.add_argument('--biome-profile', type=int, choices=(1, 2), default=1, help='Natural biome version for --infinite')
+    parser.add_argument('--biome-profile', type=int, choices=(1, 2, 3), default=1, help='Natural biome version for --infinite')
     parser.add_argument('--window', type=int, nargs=4, metavar=('X', 'Z', 'NX', 'NZ'),
                         help='Minimum tile coordinates and tile counts for the infinite-world audit')
     parser.add_argument('--reverse', action='store_true', help='Request tiles in reverse order on first launch')
     parser.add_argument('--sample', type=int, nargs=2, metavar=('X', 'Z'), action='append', default=[],
                         help='Also verify the wet column at these world coordinates and its entire chunk')
+    parser.add_argument('--lake', type=int, nargs=2, metavar=('X', 'Z'),
+                        help='Require this exact lake low point, even outside the river window (profile 3)')
+    parser.add_argument('--geology', type=int, nargs=2, metavar=('X', 'Z'), action='append', default=[],
+                        help='Include the chunk containing these block coordinates in the mineral census (max 4)')
     parser.add_argument('--with-mod', action='append', default=[], help='Exact file name under the instance mods directory')
     parser.add_argument('--origin-x', type=int, help='Minimum world X in blocks (default -512 times scale)')
     parser.add_argument('--origin-z', type=int, help='Minimum world Z in blocks (default -1536 times scale)')
@@ -130,6 +170,10 @@ def main():
         parser.error('Use --window to select the infinite-world test area')
     if (args.window or args.reverse or args.sample) and not args.infinite:
         parser.error('--window, --reverse and --sample require --infinite')
+    if (args.lake or args.geology) and not (args.infinite and args.biome_profile == 3):
+        parser.error('--lake and --geology require --infinite --biome-profile 3')
+    if len(args.geology) > 4 or any(abs(n) > 29_990_000 for pair in [args.lake or [], *args.geology] for n in pair):
+        parser.error('Use valid world coordinates and no more than four additional geology points')
     if args.infinite:
         args.window = args.window or [3, 0, 2, 2]
         if not all(1 <= n <= 6 for n in args.window[2:]) or args.window[2:] == [1, 1]:
@@ -172,6 +216,10 @@ def main():
                             '-PtdSurfaceReverse=' + str(reverse).lower()])
             if args.sample:
                 options.append('-PtdSurfaceSamples=' + ','.join(str(v) for point in args.sample for v in point))
+            if args.lake:
+                options.append('-PtdSurfaceLake=' + ','.join(map(str,args.lake)))
+            if args.geology:
+                options.append('-PtdSurfaceGeology=' + ','.join(str(v) for point in args.geology for v in point))
             if phase == 'fresh':
                 options.append('-PtdRiver.surface=true')
         elif phase == 'fresh':
@@ -179,8 +227,12 @@ def main():
                             f'-PtdRiver.originZ={args.origin_z}', f'-PtdRiver.size={args.size}',
                             f'-PtdRiver.spacing={args.spacing}'])
         job = Job(run, gradle_command(ROOT, options, False, args.neoforge_version), run / f'world/surface-{phase}.json',
-                  lambda path: check(path, args.seed, phase, args.scale, args.infinite, args.biome_profile, args.sample),
-                  diagnostic_inputs=(HERE / 'java', HERE / 'probe.init.gradle', Path(__file__).resolve()))
+                  lambda path: check(path, args.seed, phase, args.scale, args.infinite, args.biome_profile,
+                                     args.sample, args.lake, args.geology,
+                                     args.infinite and args.biome_profile == 3
+                                     and not any(m.lower().startswith('terralith_') for m in mods)),
+                  diagnostic_inputs=(HERE / 'java', HERE / 'probe.init.gradle', Path(__file__).resolve(),
+                                     HERE / 'realism_receipt.py', ROOT / 'tools/chunk_profile/independent.py'))
         code = run_suite(ROOT, family, [job], env)
         if code:
             return code

@@ -22,6 +22,11 @@ final class Understory {
     }
 
     static GroundcoverKind colony(Sample climate, Weights wet, float elevation, long seed, int x, int z) {
+        return colony(climate, wet, elevation, seed, x, z, false);
+    }
+
+    static GroundcoverKind colony(Sample climate, Weights wet, float elevation, long seed, int x, int z,
+                                  boolean independent) {
         float t = climate.temperature();
         float growth = coldGroundcoverAcceptance(t) * smooth(-6, 0, t)
                 * (1 - smooth(.30F, .78F, climate.slope()));
@@ -58,6 +63,8 @@ final class Understory {
         // Damp temperate lowland rainforest has a carpet of moss and high
         // ferns. The mountain floor grades into shorter ferns and berry scrub.
         float montane = smooth(480, 940, elevation);
+        if (independent && wet.total() < .05f && climate.wetness() < .17f && climate.marineInfluence() < .12f)
+            montane = CanopyPolicy.mountainShare(climate, montane);
         float woodland = smooth(.42F, .96F, moisture) * (.25F + .75F * cover);
         float rainforest = woodland * mild * smooth(1.22F, 1.54F, moisture) * (1 - montane);
         if ((roll -= .44F * rainforest + .09F * cool * woodland) < 0) return GroundcoverKind.MOSS;

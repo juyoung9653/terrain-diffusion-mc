@@ -132,6 +132,8 @@ public final class OnnxModel implements AutoCloseable {
      */
     private byte[] optimizedModelBytes;
     private final String name;
+    private final long cudaArenaMiB;
+    private final boolean offload;
     private final Path sourceModelPath;
     private final String sourceDigest;
     private String preparedDigest;
@@ -258,6 +260,13 @@ public final class OnnxModel implements AutoCloseable {
 
     /** FP16 derivatives must go directly to GPU optimization: CPU optimization promotes Conv back to FP32. */
     public OnnxModel(Path modelFilePath, String name, boolean preoptimizedGpuGraph) {
+        this(modelFilePath, name, preoptimizedGpuGraph, TerrainDiffusionConfig.offloadModels(),
+                Long.getLong("td.inference.cudaArenaMiB", 0L));
+    }
+
+    OnnxModel(Path modelFilePath, String name, boolean preoptimizedGpuGraph, boolean offload, long arenaMiB) {
+        this.offload = offload;
+        this.cudaArenaMiB = arenaMiB;
         this.name = name;
         this.sourceModelPath = modelFilePath.toAbsolutePath().normalize();
         try {
@@ -380,7 +389,7 @@ public final class OnnxModel implements AutoCloseable {
                     name, optimizedModelBytes.length / 1024, System.currentTimeMillis() - startMillis);
             return;
         }
-        if (!TerrainDiffusionConfig.offloadModels()) {
+        if (!offload) {
             gpuSession = openPreparedSession(SessionMode.RESIDENT_GPU);
             LOG.info("ONNX model '{}' loaded on GPU ({} KB) in {} ms",
                     name, optimizedModelBytes.length / 1024, System.currentTimeMillis() - startMillis);
@@ -582,6 +591,8 @@ public final class OnnxModel implements AutoCloseable {
 
         try (var cudaOpts = new OrtCUDAProviderOptions(0)) {
             // Only grow the BFC arena by exactly what is needed, never pre-allocate.
+            if (cudaArenaMiB > 0)
+                cudaOpts.add("gpu_mem_limit", Long.toString(Math.multiplyExact(cudaArenaMiB, 1L << 20)));
             cudaOpts.add("arena_extend_strategy", "kSameAsRequested");
             // Heuristic: fast startup, no exhaustive benchmarking, workspace-efficient.
             cudaOpts.add("cudnn_conv_algo_search", "HEURISTIC");

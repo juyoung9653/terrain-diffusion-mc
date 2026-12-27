@@ -14,7 +14,8 @@ public final class WidthReview {
     record Run(long seed, int profile, int naturalProfile, int resolution, List<Tile> order, List<Edge> route,
                int checkScale, List<Saved> samples) {}
     record Velocity(int x, int z) {}
-    record Center(int x, int z, int water, int depth, double speed, boolean downstream, boolean linked, boolean seam) {}
+    record Center(int x, int z, int water, int depth, double speed, boolean downstream, boolean linked, boolean seam,
+                  boolean lake) {}
     record Section(double distance, double x, double z, double planned, double main, double total,
                    boolean clippedMain, boolean clippedTotal, int water, int depth, double speed, double confinement) {}
     record Leg(double start, double end, PathPoint a, PathPoint b) {
@@ -68,7 +69,7 @@ public final class WidthReview {
                 if (last != null && x == last.x && z == last.z) continue;
                 var owner = Objects.requireNonNull(core(x, z), "center outside survey");
                 var s = owner.plan().sample(x, z, owner.ground(x, z));
-                var c = s.column();
+                var c = owner.column(x,z); // Includes the completed lake mask in version 10.
                 boolean seam = false, linked = true;
                 if (last != null) {
                     int px = last.x, pz = last.z;
@@ -82,9 +83,10 @@ public final class WidthReview {
                             : bridge(px, z, prev, c) || bridge(x, pz, prev, c);
                 }
                 int depth = wet(c) ? c.waterY() - c.groundY() : 0;
-                var v = flow(s, depth);
+                boolean lake = wet(c) && c.halfWidth() == 0;
+                var v = lake ? new Velocity(0,0) : flow(s,depth);
                 centers.add(new Center(x, z, c.waterY(), depth, Math.hypot(v.x, v.z) / 127,
-                        v.x * dx + v.z * dz > 0, linked, seam));
+                        v.x * dx + v.z * dz > 0, linked, seam, lake));
             }
         }
     }
@@ -109,8 +111,9 @@ public final class WidthReview {
                     break;
                 }
                 int ground = owner.ground(x, z);
-                if (!wet(owner.plan().column(x, z, ground))) break;
-                if (onMain) onMain = wet(main.get(atlas.key(x, z)).column(x, z, ground));
+                var combined = owner.column(x,z);
+                if (!wet(combined)) break;
+                if (onMain) onMain = combined.halfWidth() > 0 && wet(main.get(atlas.key(x, z)).column(x, z, ground));
                 double tx = sx == 0 ? Double.POSITIVE_INFINITY : (x + .5 * sx - X) / nx;
                 double tz = sz == 0 ? Double.POSITIVE_INFINITY : (z + .5 * sz - Z) / nz;
                 double end = Math.min(tx, tz);
@@ -124,9 +127,9 @@ public final class WidthReview {
         int x = (int) Math.round(X), z = (int) Math.round(Z);
         var owner = core(x, z);
         var sample = owner.plan().sample(x, z, owner.ground(x, z));
-        var c = sample.column();
+        var c = owner.column(x,z);
         int depth = wet(c) ? c.waterY() - c.groundY() : 0;
-        var v = flow(sample, depth);
+        var v = c.halfWidth() == 0 ? new Velocity(0,0) : flow(sample,depth);
         return new Section(distance, X, Z, leg.width(distance), mainWidth, total, clippedMain, clippedTotal,
                 c.waterY(), depth, Math.hypot(v.x, v.z) / 127, Flow.confinement(sample));
     }

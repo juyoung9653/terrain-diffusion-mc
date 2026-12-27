@@ -4,6 +4,7 @@ import com.github.xandergos.terraindiffusionmc.config.TerrainDiffusionConfig;
 import com.github.xandergos.terraindiffusionmc.pipeline.EcologyClassifier;
 import com.github.xandergos.terraindiffusionmc.pipeline.EcologyShowcaseProfile;
 import com.github.xandergos.terraindiffusionmc.pipeline.LocalTerrainProvider;
+import com.github.xandergos.terraindiffusionmc.pipeline.WorldPipelineModelConfig;
 import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSources;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 
@@ -13,7 +14,17 @@ import java.util.Map;
 /** Feature-facing read-only lookup; uses the same cached fields as biome assignment. */
 public final class NaturalEcology {
     public record SurfaceSample(EcologyClassifier.Sample climate, short terrainBiomeId, float elevation,
-                                float snowRetention) { }
+                                float snowRetention, Hillslope hillslope, CliffProfile cliff) {
+        public SurfaceSample(EcologyClassifier.Sample climate, short terrainBiomeId, float elevation,
+                             float snowRetention, Hillslope hillslope) {
+            this(climate, terrainBiomeId, elevation, snowRetention, hillslope, CliffProfile.FLAT);
+        }
+
+        public SurfaceSample(EcologyClassifier.Sample climate, short terrainBiomeId, float elevation,
+                             float snowRetention) {
+            this(climate, terrainBiomeId, elevation, snowRetention, Hillslope.FLAT, CliffProfile.FLAT);
+        }
+    }
 
     private NaturalEcology() { }
 
@@ -78,12 +89,17 @@ public final class NaturalEcology {
 
     /** Surface-only lookup retains shore climate without enabling land vegetation on shores. */
     public static SurfaceSample surfaceSample(ChunkGenerator generator, int x, int z) {
-        return surfaceSample(generator, x, z, false);
+        return surfaceSample(generator, x, z, false, 0);
+    }
+
+    /** Only new-world surface and snow passes request the physical gradient. */
+    public static SurfaceSample reliefSample(ChunkGenerator generator, int x, int z, int scale) {
+        return surfaceSample(generator, x, z, false, scale);
     }
 
     /** Optional weather/native-decoration lookup: no tile inference on a cache miss. */
     public static SurfaceSample cachedSurfaceSample(ChunkGenerator generator, int x, int z) {
-        return surfaceSample(generator, x, z, true);
+        return surfaceSample(generator, x, z, true, 0);
     }
 
     /**
@@ -102,7 +118,7 @@ public final class NaturalEcology {
         return data.ecology.openWaterFraction(x - x0, z - z0);
     }
 
-    private static SurfaceSample surfaceSample(ChunkGenerator generator, int x, int z, boolean cachedOnly) {
+    private static SurfaceSample surfaceSample(ChunkGenerator generator, int x, int z, boolean cachedOnly, int scale) {
         var source = TerrainDiffusionBiomeSources.find(generator.getBiomeSource());
         if (source == null || !source.naturalBiomes())
             return null;
@@ -125,6 +141,10 @@ public final class NaturalEcology {
             return new SurfaceSample(EcologyShowcaseProfile.sample(source.ecologyShowcase(), x, z, result.slope()),
                     (short) 0, elevation, snowRetention);
         }
-        return new SurfaceSample(result, terrainId, elevation, snowRetention);
+        if (scale == 0) return new SurfaceSample(result, terrainId, elevation, snowRetention);
+        float metres = WorldPipelineModelConfig.nativeResolution() / scale;
+        return new SurfaceSample(result, terrainId, elevation, snowRetention,
+                Hillslope.at(data.heightmap, x - x0, z - z0, metres),
+                CliffProfile.at(data.heightmap, x - x0, z - z0, metres, scale));
     }
 }

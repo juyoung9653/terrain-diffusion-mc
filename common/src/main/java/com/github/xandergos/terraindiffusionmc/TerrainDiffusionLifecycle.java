@@ -115,7 +115,7 @@ public final class TerrainDiffusionLifecycle {
     public static void onPlayerMovementSample(net.minecraft.server.MinecraftServer server) {
         if ((server.getTickCount() % 20) != 0 || isPreviewServer(server)) return;
         var provider = LocalTerrainProvider.peekInstance();
-        if (provider == null) return;
+        if (provider == null || !provider.directionalPrefetchEnabled()) return;
         var players = server.getPlayerList().getPlayers();
         var level = server.overworld();
         if (players.size() != 1 || level == null || players.getFirst().serverLevel() != level
@@ -124,7 +124,9 @@ public final class TerrainDiffusionLifecycle {
             return;
         }
         var player = players.getFirst();
-        provider.samplePlayerFocus(player.getUUID(), player.getBlockX(), player.getBlockZ());
+        var look = player.getLookAngle();
+        provider.samplePlayerFocus(player.getUUID(), player.getBlockX(), player.getBlockZ(),
+                server.getPlayerList().getViewDistance() * 16, look.x, look.z);
     }
 
     /**
@@ -136,9 +138,10 @@ public final class TerrainDiffusionLifecycle {
             WorldScaleManager.initializeForWorld(world);
             var terrainSource = TerrainDiffusionBiomeSources.find(world.getChunkSource().getGenerator().getBiomeSource());
             if (terrainSource != null) terrainSource.bindUndergroundScale(WorldScaleManager.getCurrentScale());
+            if (terrainSource != null) terrainSource.bindTerrainFloor(world.getMinBuildHeight());
             if (world.getChunkSource().getGenerator() instanceof net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator noise)
                 com.github.xandergos.terraindiffusionmc.world.geology.UndergroundGeneration.validateProfile(noise);
-            LocalTerrainProvider.init(world.getSeed());
+            LocalTerrainProvider.init(world.getSeed(), terrainSource != null && terrainSource.independentBiomes());
         }
     }
 
@@ -153,6 +156,7 @@ public final class TerrainDiffusionLifecycle {
      */
     public static void onServerStopping(net.minecraft.server.MinecraftServer server) {
         com.github.xandergos.terraindiffusionmc.world.FastLocateCommand.stop(server);
+        com.github.xandergos.terraindiffusionmc.world.TerrainFindCommand.stop(server);
         com.github.xandergos.terraindiffusionmc.world.AsyncStructureLocate.stop(server);
         ExplorerServer.stop();
     }
@@ -194,6 +198,7 @@ public final class TerrainDiffusionLifecycle {
                     return 1;
                 })));
         com.github.xandergos.terraindiffusionmc.world.FastLocateCommand.register(dispatcher);
+        com.github.xandergos.terraindiffusionmc.world.TerrainFindCommand.register(dispatcher);
         dispatcher.register(Commands.literal("td-explore").executes(TerrainDiffusionLifecycle::executeExplore));
     }
 

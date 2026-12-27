@@ -73,7 +73,9 @@ def main() -> int:
         pipeline.mkdir(parents=True)
         production = ROOT / "common/src/main/java" / PACKAGE / "pipeline"
         source_hashes = {}
-        for name in ("WorldPipeline.java", "PipelineModels.java", "OnnxModel.java", "WorldPipelineModelConfig.java"):
+        for name in ("WorldPipeline.java", "PipelineModels.java", "CudaMemoryPlan.java", "OnnxModel.java", "WorldPipelineModelConfig.java",
+                     "SyntheticMapFactory.java", "ExternalConditioningMap.java",
+                     "RealisticTerrain.java", "RealisticTerrainClimate.java", "MountainRelief.java"):
             source_hashes[name] = sha(production / name)
             text = (production / name).read_text(encoding="utf-8")
             if name == "OnnxModel.java":
@@ -88,6 +90,7 @@ def main() -> int:
         config.parent.mkdir(parents=True)
         config.write_text('package com.github.xandergos.terraindiffusionmc.config;\n'
                           'public final class TerrainDiffusionConfig {\n'
+                          'public static int gpuMemoryMiB() { return 0; }\n'
                           'public static String inferenceDevice() { return System.getProperty("td.bench.device"); }\n'
                           'public static boolean offloadModels() { return Boolean.getBoolean("td.bench.offload"); }\n}\n', encoding="utf-8")
         dependencies = {"releaseJar": capture["releaseJar"],

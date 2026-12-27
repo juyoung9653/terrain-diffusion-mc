@@ -2,6 +2,8 @@
 
 완료된 전용 서버 시험의 원본 고도와 강수 가중치로 같은 물길을 다시 계산한다. 게임과 모델을 실행하지 않는다. 기준은 `build/structure-density/tdsurf-dec25-v3wide6`의 긴 강 191장과 `tdsurf-dec25-v3final`의 대조 구간 173장이다. 각 폴더의 `world/surface-fresh.json`과 `world/data/terrain_diffusion_surface_rivers/`만 읽는다.
 
+버전 10은 임시 복사본에서만 프로필 3으로 바꾸고, 버전 3 당시의 고도와 강수량에 현재 강과 호수 계산을 적용한다. `lakeCenters`는 중심선에서 호수에 해당하는 칸 수다. 이 칸은 물살이 없으므로 흐름 오류 집계에서 제외한다. 실제 프로필 3 월드에서 생성한 블록은 상위 폴더의 전용 서버 검사로 확인한다.
+
 ## 실행
 
 저장해 둔 기존 소스와 현재 소스를 비교하려면 새 결과 폴더 이름을 정한다. `--source`는 `HeightConverter.java`와 `river/`가 있는 폴더를 가리킨다. 생략하면 현재 작업 중인 `world/`를 쓴다. JDK 21과 로컬 Gradle 저장소의 Gson 2.10.1이 필요하다.
@@ -12,6 +14,7 @@ python -X utf8 -B tools/river_planner/surface/width/measure.py --version 4 --out
 python -X utf8 -B tools/river_planner/surface/width/measure.py --version 5 --fixture v3final --scale 1 --out build/surface-width-v5
 python -X utf8 -B tools/river_planner/surface/width/measure.py --version 6 --fixture v3final --scale 1 --out build/surface-width-v6
 python -X utf8 -B tools/river_planner/surface/width/measure.py --version 7 --fixture v3final --scale 1 --out build/surface-width-v7
+python -X utf8 -B tools/river_planner/surface/width/measure.py --version 10 --fixture v3final --scale 1 --out build/surface-width-v10
 ```
 
 `--java-home`으로 JDK 폴더를 지정할 수 있다. `--fixture v3wide6 --scale 6`이면 긴 강 6배만 확인한다. 버전 5부터 `SurfaceRiverMorphology.java`, 버전 6부터 `SurfaceRiverShore.java`, 버전 7부터 `SurfaceRiverChannel.java`가 필요하다. 이전 버전은 각 버전에 맞는 저장 소스로도 실행할 수 있다. 임시 복사본의 머리글에서 버전과 배율만 바꾼다. 게임 전역 설정은 저장 해상도 30과 배율 1~6에 맞춰 고정한다. 원본 지형이 빠져 있으면 계산을 멈춘다.

@@ -1,0 +1,80 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>현실 지형 실험실</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101c20;color:#eef1e9;font:15px/1.55 system-ui,sans-serif}main{max-width:1380px;padding:3vw;margin:auto}h1{font-weight:600;letter-spacing:-1.6px;margin:4px 0 10px}small,output,.dim{color:#a7c5c2;font-size:13px}small{letter-spacing:2px}section{display:grid;grid-template-columns:minmax(0,1fr) 295px;gap:22px;margin:24px 0}aside{background:#192b30;border:1px solid #355058;padding:18px;border-radius:13px}canvas{display:block;width:100%;border-radius:12px}#view{cursor:grab;touch-action:none;background:#13252b}button,select{cursor:pointer;border:1px solid #4f666a;border-radius:6px;background:#263d40;color:inherit;font:inherit;padding:6px 10px;margin:3px 2px}button.active,button:hover{background:#a3dac0;color:#102220}label{display:flex;align-items:center;justify-content:space-between;margin:9px 0}input{accent-color:#90d7ae;width:47%}hr{border:0;border-top:1px solid #395054;margin:17px 0}p{margin:9px 0}#meta{font-variant-numeric:tabular-nums}#line{background:#14262b}b{color:#ace4bf}#loc{display:block;min-height:30px}@media(max-width:880px){section{display:block}aside{margin-top:20px}}
+</style>
+<main><small>TERRAIN DIFFUSION &nbsp; / &nbsp; 03</small>
+<h1>현실 지형 실험실</h1><div id="meta"></div>
+<section><div><canvas id="view" width="1120" height="740"></canvas>
+<p class="dim">드래그로 회전 · 휠로 확대 · 두 번 누르면 시점 초기화</p>
+<canvas id="line" width="1120" height="155"></canvas>
+<p class="dim">동서 단면 &nbsp; <b>선택한 높이</b> &nbsp; · &nbsp; 회색은 침식 전 높이</p>
+</div><aside><strong>같은 시드에서 비교</strong><p id="buttons"></p>
+<div id="desc" class="dim"></div><hr>
+<label>표현<select id="mode"><option>지형</option><option>경사</option><option>높이 변화</option></select></label>
+<label>높이 강조<input id="ex" type="range" min="1" max="8" step=".25" value="2"><output id="factor"></output></label>
+<label>단면 위치<input id="cross" type="range" min="0"><output id="row"></output></label><hr>
+<strong>지형 찾기</strong><p><select id="find"><option>가파른 산비탈</option><option>해안 평지</option><option>높고 평탄한 곳</option><option>침식이 큰 곳</option><option>퇴적이 큰 곳</option></select></p>
+<output id="loc"></output><hr><div id="sliders"></div>
+<div class="dim" id="stat"></div></aside></section>
+<p class="dim">AI가 만든 높이와 지형 보정 결과를 비교합니다. 색은 높이와 기울기를 나타냅니다. 강 블록, 나무, 마을과 지하 동굴은 게임에서 생성됩니다. 좌표는 배율 1 기준입니다.</p></main>
+<script>
+const D=__DATA__, live=!!"__KEY__", $=s=>document.getElementById(s), N=D.w, R=D.resolution, c=$('view'), gl=c.getContext('webgl2',{antialias:true});
+const decode=s=>new Float32Array(Uint8Array.from(atob(s),v=>v.charCodeAt(0)).buffer);
+let surfaces={},current='current',zrow=N>>1,mark=-1,angle=-.4,tilt=.65,zoom=1,base=0,last;
+for(let k of ['old','original','current','soft','rugged'])if(D[k])surfaces[k]=decode(D[k]);
+$('meta').textContent='시드 '+D.seed+'　·　X '+D.x+'　Z '+D.z+'　·　한 변 '+(N*R/1000).toFixed(2)+' km　·　한 칸 '+R+' m';
+$('cross').max=N-1;$('cross').value=zrow;
+let draw;
+if(gl){
+const program=gl.createProgram();
+function shader(type,s){let a=gl.createShader(type);gl.shaderSource(a,'#version 300 es\n'+s);gl.compileShader(a);if(!gl.getShaderParameter(a,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(a));gl.attachShader(program,a)}
+shader(gl.VERTEX_SHADER,'in vec3 pos; in vec3 rgb; out vec3 color; uniform vec4 orbit; uniform vec2 band; void main(){float a=orbit.x,t=orbit.y;float x=cos(a)*pos.x-sin(a)*pos.z,z=sin(a)*pos.x+cos(a)*pos.z,h=pos.y*orbit.w;gl_Position=vec4(orbit.z*vec2(x*.66,h*cos(t)-z*sin(t)),-.22*(z*cos(t)+h*sin(t)),1.);color=mix(rgb,vec3(1.,.77,.31),1.-smoothstep(0.,band.y,abs(pos.z-band.x)));}');
+shader(gl.FRAGMENT_SHADER,'precision highp float; in vec3 color; out vec4 pixel;void main(){pixel=vec4(color,1.);}');
+gl.linkProgram(program);gl.useProgram(program);gl.enable(gl.DEPTH_TEST);gl.clearColor(.075,.145,.168,1);
+let buf=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buf);
+for(const [i,n] of ['pos','rgb'].entries()){let l=gl.getAttribLocation(program,n);gl.enableVertexAttribArray(l);gl.vertexAttribPointer(l,3,gl.FLOAT,false,24,i*12)}
+let idx=new Uint32Array(6*(N-1)**2),count=0;
+for(let y=0;y<N-1;y++)for(let x=0;x<N-1;x++){let i=x+y*N;idx.set([i,i+N,i+1,i+1,i+N,i+N+1],count);count+=6}
+gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,idx,gl.STATIC_DRAW);
+draw=data=>{if(data)gl.bufferData(gl.ARRAY_BUFFER,data,gl.DYNAMIC_DRAW);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.uniform4f(gl.getUniformLocation(program,'orbit'),angle,tilt,zoom*1.8,+$('ex').value);gl.uniform2f(gl.getUniformLocation(program,'band'),zrow/N-.5,1.2/N);gl.drawElements(gl.TRIANGLES,count,gl.UNSIGNED_INT,0)};
+}else{
+let ctx=c.getContext('2d');
+draw=data=>{if(data)last=data;const a=document.createElement('canvas');a.width=a.height=N;let g=a.getContext('2d'),img=g.createImageData(N,N);for(let i=0;i<N*N;i++){for(let k=0;k<3;k++)img.data[4*i+k]=last[6*i+3+k]*255;img.data[4*i+3]=255}g.putImageData(img,0,0);ctx.drawImage(a,190,0,740,740)};
+}
+function update(){
+let a=surfaces[current],m=$('mode').selectedIndex,f=$('find').selectedIndex,score=-Infinity;
+let vertices=new Float32Array(6*a.length);base=a.reduce((x,y)=>x+y,0)/a.length;mark=-1;
+for(let i=0;i<a.length;i++){let x=i%N,z=Math.floor(i/N),v=a[i],d=v-surfaces.original[i],dx=(a[i+(x<N-1?1:0)]-a[i-(x?1:0)])/(2*R),dz=(a[i+(z<N-1?N:0)]-a[i-(z?N:0)])/(2*R),s=Math.hypot(dx,dz);
+let b=[v>0&&s>.15?s:-Infinity,v>=0&&v<50&&s<.15&&(a[i-5]<0||a[i+5]<0||a[i+5*N]<0||a[i-5*N]<0)?-s:-Infinity,v>100&&s<.15?v-2000*s:-Infinity,d<-.01?-d:-Infinity,d>.01?d:-Infinity][f];
+if(x>=5&&x<N-5&&z>=5&&z<N-5&&b>score){score=b;mark=i}
+let light=Math.max(.32,Math.min(1.42,(.84+.55*dx+.78*dz)/Math.sqrt(1+s*s)));
+let rgb=v<0?[.12,.38,.47]:v>3000?[.87,.92,.92]:s>.6?[.59,.55,.49]:v>1400?[.66,.63,.48]:[.39,.58,.39];
+if(m===1)rgb=[.18+s,.49,.54-.42*s];
+if(m===2){let k=Math.min(1,Math.abs(d)/4);rgb=d>0?[.23+.76*k,.31+.38*k,.34]:[.23,.31+.45*k,.34+.65*k]}
+vertices.set([x/N-.5,(v-base)/(N*R),z/N-.5,...rgb.map(q=>q*light)],i*6)}
+$('loc').textContent=mark<0?'이 범위에는 조건에 맞는 곳이 없습니다.':'X '+(D.x+mark%N)+'　Z '+(D.z+Math.floor(mark/N))+'　'+a[mark].toFixed(1)+' m';
+if(mark>=0)vertices.set([1,.4,.17],mark*6+3);
+$('desc').textContent=m===2?'침식 전과 비교해 낮아진 곳은 청록, 높아진 곳은 주황입니다.':current==='old'?'이전 대륙 생성 규칙입니다. 새 지형과 위치별 차이는 침식량과 다릅니다.':'새 대륙에서 같은 높이 자료에 지형 보정을 적용합니다.';
+draw(vertices);section();
+}
+function section(){zrow=+$('cross').value;$('row').textContent=D.z+zrow;$('factor').textContent=$('ex').value+'배';draw();
+const g=$('line').getContext('2d');g.clearRect(0,0,1120,155);let lines=[surfaces.original,surfaces[current]].map(a=>a.slice(zrow*N,(zrow+1)*N));let high=Math.max(...lines[0],...lines[1]),low=Math.min(...lines[0],...lines[1]);
+lines.forEach((a,k)=>{g.beginPath();a.forEach((v,i)=>g.lineTo(84+i*1018/(N-1),15+(high-v)*125/Math.max(high-low,1)));g.strokeStyle=k?'#a3dac0':'#677b80';g.lineWidth=k?2:4;g.stroke()});
+g.font='16px system-ui';g.fillStyle='#aac7c1';g.fillText(Math.round(high)+'m',8,24);g.fillText(Math.round(low)+'m',8,140)}
+for(const [k,label] of Object.entries({old:'기존 대륙',original:'침식 전',current:'현실 지형',soft:'완만한 후보',rugged:'험한 후보'})){
+if(!surfaces[k])continue;let el=document.createElement('button');el.textContent=label;el.classList.toggle('active',k===current);el.onclick=()=>{document.querySelectorAll('button').forEach(e=>e.classList.remove('active'));el.classList.add('active');current=k;update()};$('buttons').append(el)}
+$('mode').onchange=update;$('find').onchange=()=>{update();if(mark>=0){$('cross').value=Math.floor(mark/N);section()}};
+$('ex').oninput=$('cross').oninput=section;
+c.onpointerdown=e=>{c.setPointerCapture(e.pointerId);last=[e.clientX,e.clientY]};
+c.onpointermove=e=>{if(gl&&c.hasPointerCapture(e.pointerId)){angle+=(e.clientX-last[0])*.009;tilt=Math.max(.05,Math.min(1.57,tilt+(e.clientY-last[1])*.008));last=[e.clientX,e.clientY];draw()}};
+c.onwheel=e=>{if(gl){e.preventDefault();zoom=Math.max(.5,Math.min(6,zoom*Math.exp(-e.deltaY*.001)));draw()}};
+c.ondblclick=()=>{angle=-.4;tilt=.65;zoom=1;draw()};
+if(live){let timer,seq=0;for(let label of ['침식','퇴적','빙하','산사태','해안','지층']){
+let l=document.createElement('label');l.innerHTML=label+'<input type="range" min="0" max="2" step=".05" value="1"><output>1</output>';$('sliders').append(l);
+l.children[0].oninput=e=>{l.lastChild.textContent=e.target.value;clearTimeout(timer);let id=++seq;timer=setTimeout(async()=>{
+let q=Array.from(document.querySelectorAll('#sliders input'),n=>n.value).join(',');let r=await fetch('?'+q);if(id!==seq||!r.ok)return;
+surfaces.test=decode(await r.text());current='test';document.querySelectorAll('button').forEach(e=>e.classList.remove('active'));update()},150)}}}
+$('stat').textContent='설정 '+D.trials.length+'개 비교 · '+(D.sweepMs/1000).toFixed(2)+'초 · 최대 높이 변화 '+D.nativeDelta.maxChange.toFixed(1)+'m';
+update()
+</script></html>

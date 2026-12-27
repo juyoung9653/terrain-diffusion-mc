@@ -119,11 +119,14 @@ class PrepareFixtureTest(unittest.TestCase):
         (self.source / "village-census-only.txt").unlink()
         self.write("reverse-order.txt", b"")
         self.write("verify-support.txt", b"")
+        self.write("verify-structure-namespace.txt", b"desert_ruins,remnantia\n")
         self.prepare()
         self.assertFalse((self.target / "village-census-only.txt").exists())
         manifest = json.loads((self.target / fixture.MANIFEST).read_text())
         self.assertIn("reverse-order.txt", manifest["sha256"])
         self.assertIn("verify-support.txt", manifest["sha256"])
+        self.assertIn("verify-structure-namespace.txt", manifest["sha256"])
+        self.assertEqual((self.target / "verify-structure-namespace.txt").read_bytes(), b"desert_ruins,remnantia\n")
 
     def test_invalid_source_controls_fail_before_writing(self) -> None:
         self.write("density-radius.txt", b"-1")

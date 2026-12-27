@@ -42,6 +42,26 @@ final class SurfaceRiverStructureRules {
         return raise > 0 && raise <= Math.min(maxFill, FREEBOARD) ? nativeFreeY + raise : nativeFreeY;
     }
 
+    /** Favor elevated terraces with contiguous fields and accessible approaches.
+     * A hard exclusion here would lower village density. Native start and support
+     * checks still decide which of the ranked candidates can be built. */
+    static int farmScore(StructureRiverView rivers, int x, int z, int band) {
+        if (band == 2) return 1000;
+        int y = rivers.ground(x,z);
+        if (y < 64) return 900;
+        int fields = 0, access = 0;
+        for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) {
+            if (dx == 0 && dz == 0) continue;
+            int near = rivers.ground(x + dx * 16, z + dz * 16);
+            int far = rivers.ground(x + dx * 32, z + dz * 32);
+            if (near < 64 || far < 64) continue;
+            int grade = Math.max(Math.abs(near-y), Math.abs(far-near));
+            if (grade <= 2) fields++;
+            if (grade <= 4 && (dx == 0 || dz == 0)) access++;
+        }
+        return 6 * (8 - fields) + 4 * (4 - access) + 24 * band;
+    }
+
     /** Close water loses to dry land; a broad, dry river terrace wins over either. */
     static int villageBand(StructureRiverView rivers, int x, int z) {
         var bank = rivers.bank(x, z);

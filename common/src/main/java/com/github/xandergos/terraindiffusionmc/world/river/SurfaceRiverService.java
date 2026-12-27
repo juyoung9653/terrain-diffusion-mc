@@ -61,6 +61,19 @@ public final class SurfaceRiverService {
         return state.plan().column(x, z, state.terrain().ground(x, z));
     }
 
+    /** Immutable snapshot, including only already-computed catchments. Never schedules terrain. */
+    public static java.util.List<SurfaceLakes.Lake> knownLakes(ServerLevel level) {
+        var state = WorldSurfaceRiverState.state(level);
+        return state == null || state.atlas() == null ? java.util.List.of() : state.atlas().knownLakes();
+    }
+
+    /** Called during the pinned CARVERS step, before marking any geology in this chunk. */
+    public static SurfaceLakes lakesForCarving(ServerLevel level, int x, int z) {
+        var state = WorldSurfaceRiverState.state(level);
+        return state == null || state.atlas() == null || state.atlas().version() != SurfaceRiverTiles.LAKES
+                ? SurfaceLakes.EMPTY : lookup(state.atlas(), x, z).lakes();
+    }
+
     /** A missing plan is control flow inside a generation step, never evidence of a dry area. */
     public static final class Deferred extends RuntimeException {
         private final long key;
@@ -117,10 +130,11 @@ public final class SurfaceRiverService {
         }
     }
 
-    static StructureRiverView structureView(SurfaceRiverAtlas atlas) {
+    static StructureRiverView structureView(SurfaceRiverAtlas atlas, boolean realism) {
         return new StructureRiverView() {
+            public boolean realisticSettlements() { return realism; }
             public boolean touchesChunk(int cx, int cz) {
-                return lookup(atlas, cx << 4, cz << 4).plan().touchesChunk(cx, cz);
+                return lookup(atlas, cx << 4, cz << 4).touchesChunk(cx, cz);
             }
             public RiverGeometry.Column column(int x, int z) { return lookup(atlas, x, z).column(x, z); }
             public int ground(int x, int z) { return lookup(atlas, x, z).ground(x, z); }
@@ -136,7 +150,7 @@ public final class SurfaceRiverService {
         var pos = chunk.getPos();
         var core = state.atlas() == null ? null : lookup(state.atlas(), pos.getMinBlockX(), pos.getMinBlockZ());
         var plan = core == null ? state.plan() : core.plan();
-        if (!plan.touchesChunk(pos.x, pos.z)) return;
+        if (!(core == null ? plan.touchesChunk(pos.x, pos.z) : core.touchesChunk(pos.x, pos.z))) return;
         var terrain = state.terrain();
         long seed = core == null ? terrain.settings.seed() : state.atlas().seed();
         boolean modern = core != null || terrain.version() >= 2;
@@ -149,12 +163,19 @@ public final class SurfaceRiverService {
             int x = pos.getMinBlockX() + lx, z = pos.getMinBlockZ() + lz;
             if (core == null && !terrain.settings.contains(x, z)) continue;
             var sample = plan.sample(x, z, core == null ? terrain.ground(x, z) : core.ground(x, z));
-            var c = sample.column();
+            var c = core == null ? sample.column() : core.combine(x, z, sample.column());
             if (!c.active() || c.sealY() < chunk.getMinBuildHeight()
                     || Math.max(c.groundY(), c.waterY()) >= chunk.getMaxBuildHeight()) continue;
             boolean wet = c.waterY() > c.groundY();
             int floor = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx, lz);
             int top = chunk.getHeight(Heightmap.Types.WORLD_SURFACE_WG, lx, lz);
+            // combine returns the original record by identity for an unmodified river.
+            if (core != null && c != sample.column()) {
+                int liner = Math.max(chunk.getMinBuildHeight(), core.liner(x, z, c.sealY()));
+                fillLake(chunk, block, x, z, c, top, floor, liner, seed, sample.scale());
+                changed = true;
+                continue;
+            }
             int bankDetail = modern && !wet ? sample.bankDetail(floor) : 0;
             int groundY = Math.min(chunk.getMaxBuildHeight() - 1, c.groundY() + bankDetail);
             int clearTop = Math.min(chunk.getMaxBuildHeight() - 1, modern ? top : Math.max(top, c.originalGroundY()));
@@ -231,5 +252,28 @@ public final class SurfaceRiverService {
         }
         if (changed) Heightmap.primeHeightmaps(chunk,
                 EnumSet.of(Heightmap.Types.OCEAN_FLOOR_WG, Heightmap.Types.WORLD_SURFACE_WG));
+    }
+
+    private static void fillLake(ChunkAccess chunk, BlockPos.MutableBlockPos pos, int x, int z,
+                                 RiverGeometry.Column c, int top, int floor, int liner, long seed, int scale) {
+        int bed = c.groundY(), water = c.waterY();
+        boolean wet = water > bed;
+        // A rim is a seal only. Retain the biome soil, exposed rock and small variations
+        // wherever the measured ground is already above the waterline.
+        int cap = wet ? bed : Math.min(bed, c.sealY() + 2);
+        for (int y = liner; y <= cap; y++) {
+            var existing = chunk.getBlockState(pos.set(x, y, z));
+            if (wet && y == bed) {
+                var sediment = SurfaceRiverMaterials.lakeBed(existing, seed, x, z, scale, water - bed);
+                chunk.setBlockState(pos, sediment, false);
+            } else if (y > floor || !existing.isFaceSturdy(chunk, pos, Direction.UP)
+                    || !existing.getFluidState().isEmpty()) {
+                chunk.setBlockState(pos, Blocks.CLAY.defaultBlockState(), false);
+            }
+        }
+        if (!wet) return;
+        for (int y = bed + 1; y <= Math.max(top, water); y++) {
+            chunk.setBlockState(pos.set(x, y, z), (y <= water ? Blocks.WATER : Blocks.AIR).defaultBlockState(), false);
+        }
     }
 }

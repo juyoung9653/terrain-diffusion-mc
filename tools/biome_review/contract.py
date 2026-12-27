@@ -69,7 +69,9 @@ INSPECTION_KINDS = {"root", "bank", "underwater", "boundary"}
 # run inside the capture client. Acceptance checks still run on every use.
 CAPTURE_INPUTS = (
     Path("tools/chunk_profile/java"), Path("tools/chunk_profile/resources"),
-    Path("tools/chunk_profile/run.py"), Path("tools/optimization_bench/launch.py"),
+    Path("tools/chunk_profile/run.py"), Path("tools/chunk_profile/independent.py"),
+    Path("tools/structure_placement/independent_families.py"),
+    Path("tools/optimization_bench/launch.py"),
     Path("tools/river_planner/prepare-playtest.py"),
     Path("tools/biome_review/presets.py"),
 )
@@ -485,6 +487,7 @@ def _validate_bundle(bundle_path: Path | str, root: Path, *, historical_source: 
     # current working diff is only meaningful for a review of the current JAR.
     changed_biomes = changed_biome_resource_ids(root) if historical_source is None else set()
     presets.verify_plan(plan, manifest, manifest_path.parent, root, changed_biomes)
+    presets.verify_underground(plan, capture)
     if capture.get("seed") != manifest.get("seed") or capture.get("scale") != manifest.get("scale"):
         raise ValueError("Capture world identity differs")
     images = bundle.get("images")
@@ -612,6 +615,11 @@ def _validate_release_review(path: Path | str, root: Path, artifact: str | None,
 def _validate_review(path: Path | str, root: Path, artifact: str | None, *, historical: bool) -> dict:
     path = Path(path).resolve()
     row = load(path)
+    if row.get("kind") == "player-simulation-review":
+        from biome_review.simulation import validate_player_review
+        return validate_player_review(path, row, root, artifact, historical)
+    if row.get("kind") == "simulation-review":
+        raise ValueError("A simulation draft needs the player's decision and the matching build")
     if row.get("kind") == "player-biome-review":
         from biome_review.player import validate_player_review
         return validate_player_review(path, row, root, artifact, historical)

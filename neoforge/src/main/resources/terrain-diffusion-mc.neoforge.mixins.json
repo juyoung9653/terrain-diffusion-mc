@@ -21,6 +21,8 @@
     "SimpleSnowyFixSnowMixin",
     "NaturalSnowCoverMixin",
     "NaturalSnowWeatherMixin",
+    "NaturalPrecipitationMixin",
+    "NaturalRainAtMixin",
     "SnowRealMagicClimateMixin",
     "SeagrassFeatureMixin",
     "SeaPickleFeatureMixin",
@@ -73,7 +75,21 @@
     "StreamsBankMaterial2138Mixin",
     "StreamsBankMaterial2152Mixin"
   ],
-  "client": ["ChunkPacketFailureCaptureMixin"],
+  "client": [
+    "ChunkPacketFailureCaptureMixin",
+    "client.RealismWeatherMixin",
+    "client.WeatherParticleBiomeMixin",
+    "client.RealismRainLevelMixin",
+    "client.IrisBiomeWeatherMixin",
+    "client.IrisPrecipitationMixin",
+    "client.RealismCloudMixin",
+    "client.RiverFluidRendererMixin",
+    "client.RiverPlayerFluidMixin",
+    "client.RiverPlayerTravelMixin",
+    "client.RiverOceanProcessorMixin",
+    "client.RiverOceanLayerMixin",
+    "client.RiverOceanShaderMixin"
+  ],
   "injectors": {
     "defaultRequire": 1
   }

@@ -244,7 +244,13 @@ public final class StructureReservations {
             for (var hop : hops) bands.put(hop, SurfaceRiverStructureRules.villageBand(surfaceRivers,
                     hop.getMiddleBlockX(), hop.getMiddleBlockZ()));
             hops = new ArrayList<>(hops);
-            hops.sort(Comparator.comparingInt(bands::get));
+            if (surfaceRivers.realisticSettlements()) {
+                // Sample once per microcell, never inside a comparator or by starting a chunk.
+                Map<ChunkPos, Integer> scores = new HashMap<>();
+                for (var hop : hops) scores.put(hop, SurfaceRiverStructureRules.farmScore(surfaceRivers,
+                        hop.getMiddleBlockX(), hop.getMiddleBlockZ(), bands.get(hop)));
+                hops.sort(Comparator.comparingInt(scores::get));
+            } else hops.sort(Comparator.comparingInt(bands::get));
             riverBands = bands;
         } else if (rivers != SettlementRiverPlan.EMPTY && hops.stream()
                 .allMatch(pos -> rivers.covers(pos.getMiddleBlockX(), pos.getMiddleBlockZ()))) {

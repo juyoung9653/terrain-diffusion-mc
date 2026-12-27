@@ -47,6 +47,11 @@ public final class TerrainDiffusionConfig {
         return readBoolean("inference.offload_models", DEFAULT_OFFLOAD_MODELS);
     }
 
+    /** CUDA allocator budget for the entire pipeline, in MiB. 0 auto, -1 no limit. */
+    public static int gpuMemoryMiB() {
+        return readInt("inference.gpu_memory_mib", 0);
+    }
+
     /** Explicit decoder precision; FP16 changes terrain and requires the CUDA build. */
     public static String decoderPrecision() {
         String precision = readString("inference.decoder_precision", "fp32");

@@ -670,9 +670,13 @@ Lithostitched 1.8.1 and C2ME on NeoForge 21.1.264 passed this combined lifecycle
 loot tables loaded, and 100 subsequent river-settlement ticks. This fixture is
 not evidence of compatibility with every mod in the player's full instance.
 
+## 독립형 자연 지형 (1.21.1)
+
+새 월드에서 **Terrain Diffusion · 자연 지형 (독립형)** 팩을 켜면 설정 3으로 자체 숲과 동굴, 기본 바다와 해안을 사용한다. 기존 월드의 모드와 팩은 유지한다. RPG 구성에서 별도 구조물 목록을 만드는 방법과 비교 절차는 [현실 지형 안내](tools/realism/README.md)를 따른다.
+
 ## Terralith compatibility (1.21.1)
 
-New bundled TD presets save `biome_profile: 2` in the overworld biome source.
+The base TD preset saves `biome_profile: 2` in the overworld biome source.
 On the legacy climate map, ID 31 selects `terrain-diffusion-mc:dry_grove`,
 which retains TD's warm, dry grove and its spruce features. Vanilla worlds use
 Minecraft's snowy `minecraft:grove`. Existing TD worlds without the field
@@ -1555,7 +1559,35 @@ native structures (up to 512); surface shaping must remain inside the existing
 eight-chunk generation dependency. For audited candidates the radius limits accepted
 extent and bounds the neighbor search; small buildings no longer occupy that entire
 radius. Conservative custom candidates still reserve the full envelope.
-New accepted starts store terrain policy 5. For audited rigid template contact
+새로 생성하는 구조물에는 지형 보정 규칙 6을 저장합니다. 이전 규칙 1~5로
+저장한 구조물은 원래 방식으로 이어서 생성합니다.
+
+TD 월드에서 외부 모드의 지상 구조물이 허용한 바이옴이 **하나도 나오지 않을 때**,
+TD는 바닐라 육지 바이옴과 같은 태그를 물려받은 생태 바이옴을 찾습니다.
+예를 들어 바닐라 사막만 허용하는 유적은 TD 사막에서도 생성할 수 있습니다.
+구조물 배치와 위치 찾기에 같은 조건을 씁니다. 이미 생성 가능한 바이옴이
+있으면 모드의 범위를 유지합니다. 기존 개별 호환 규칙이 우선합니다.
+
+`surfaceMode`의 기본값인 `AUTO`에서는 높이 차이가 0이고 지표면에 맞춰
+생성되며 지형 보정을 요청하는 표준 직소 구조물이 보정 대상입니다.
+바다나 강에서만 생성되는 구조물은 원래 배치를 유지합니다. 고정된 단일
+템플릿이 구조물 블록(`minecraft:structure_block`)만 무시하는 경우에도
+실제 바닥 모양을 계산합니다. 지형이 맞지 않거나 다른 구조물과 너무
+가까우면 생성되지 않을 수 있습니다. 이미 생성한 청크는 바뀌지 않습니다.
+
+Realm RPG Fallen Adventurers의 해골과 지하 방은 모드가 직접 배치합니다.
+이 모드의 구버전 파일에서 바닥 조건이나 교체할 블록을 지정한 태그가
+`tags/blocks`에만 있으면
+게임이 읽을 수 있게 연결합니다. 같은 이름의 `tags/block` 파일이 있으면
+그 파일을 우선합니다. 이 처리는 블록 태그를 불러올 때 모든 월드에 적용되며
+지하 방에 지상 구조물용 평탄화를 적용하지 않습니다.
+Fallen Adventurers의 원본 JAR을 사용해 다음 명령으로 확인할 수 있습니다.
+
+```text
+python -B tools/structure_placement/run_legacy_placement_block_tags_tests.py <Fallen-Adventurers.jar> --java-home <JDK>
+```
+
+Policy 5 added a contact check. For audited rigid template contact
 masks of at least 16 columns, a candidate is rejected if more than half of a
 piece's actual contacts need two or more blocks of cutting/filling. The existing
 local retry sequence then tries another layout/site. Small decorations, paths
@@ -1652,6 +1684,13 @@ reject the entire candidate before block placement. This reduces monument sites
 to sufficiently deep open water and leaves the monument's rooms/processors intact.
 The rule uses native base-height queries, never neighboring chunk generation.
 Existing generated structures/terrain are not repaired by either change.
+
+새 모드의 구조물로 바닥과 위치 찾기를 검사하려면 검사 원본 폴더의
+`verify-structure-namespace.txt`에 모드 ID를 쉼표로 구분해 적습니다.
+`prepare_fixture.py`로 새 검사 월드를 만든 뒤 거리 검사를 실행하면 지정한
+모드 중 보정된 구조물 한 곳을 검사합니다. 한 조각짜리 유적도 포함합니다.
+해당 구역에 대상이 없으면 검사가 실패합니다. 마을만 조사하는
+`village-census-only.txt`는 이 검사에서 제외하세요.
 
 The `structure-site` fast check covers the full monument envelope and a single
 shallow corner. A density fixture with `verify-structure-sites.txt`, Structory,
@@ -1869,7 +1908,7 @@ reads 256 chunks, skips vegetation, and writes `build/ecology-audit/saved`; it
 checks source-region hashes after reading and refuses output inside the save.
 Its maps show existing blocks, not the outcome of regenerating that world.
 
-Ocean, gravel coast and steep rock retain selected Terralith
+In a Terralith-enabled world, ocean, gravel coast and steep rock retain selected Terralith
 biomes; underground biomes retain the depth-based Terralith selector. The legacy
 mode still represents all 95 Terralith IDs. The natural land palette intentionally
 omits fantasy biomes. Terralith density functions are not applied.
@@ -2906,16 +2945,35 @@ rechecked at build/install. Production sources or the manifest changing during a
 is provenance, not a claim that the fixture covers the complete installed modpack.
 
 For an installable build, pass `--validation <fixture>/validation-evidence.json`
-and `--biome-review <review-output>/review.json` to `tools/build_neoforge.py`,
+and `--biome-review <player-approved-review.json>` to `tools/build_neoforge.py`,
 repeating `--validation` for all reviewed required runs.
 Stale source/result evidence stops before Gradle. After a successful build, the
 tool checks again and writes `<mod.jar>.validation.json` beside the JAR, binding
 its exact hash to those results. A build without this option is still available
 for development, but has no validated-install permission.
 
+### Offline simulation review
+
+지형과 숲은 저장한 시험 월드와 지형 모델 입력으로 먼저 비교한다. 프로젝트 루트에서 아래 명령을 실행하고 출력된 `review.html`을 연다. 게임, 촬영, 빌드, 모델 추론은 실행하지 않는다. [준비 자료와 화면별 범위](tools/realism/README.md#독립형을-빠르게-확인하기)를 먼저 확인한다.
+
+```powershell
+python -X utf8 -B tools/realism/compare/run.py
+```
+
+독립형 기후 실험에서는 지면을 누르고 다른 지역의 같은 Y에서 기온과 예상 눈 덮임을 비교한다. **기온 보기**를 켜면 같은 지형에서 기온 계산의 전후 차이를 볼 수 있다. 이전 두 월드의 저장 블록, 설정별 산맥, 지면 보정 전후와 식생 예측은 따로 표시한다. 기후 실험의 `experiment.json`은 설치 승인에 사용할 수 없다. 실행 중 모드 충돌, 저장과 재시작, 셰이더 동작은 각 검사로 확인한다.
+
+기후 변경 전 독립형의 겨울 숲 보정만 아래 절차로 외관 판정을 기록할 수 있다. `$review`는 출력된 `review.json` 경로다. 첫 명령은 자료 확인용이다. 두 번째는 플레이어가 모형을 보고 **명시적으로 승인한 경우에만** 동일한 소스로 만든 개발용 JAR과 그 빌드 기록, 실제 답변을 사용한다.
+
+```powershell
+python -X utf8 -B tools/biome_review/simulation.py check $review
+python -X utf8 -B tools/biome_review/simulation.py approve $review --jar $jar --reply $playerReply
+```
+
+이때 생성한 `player-simulation-review.json`을 `--biome-review`에 전달한다. 초안은 승인 기록으로 사용할 수 없다. 설치에 필요한 별도 `--validation`과 등록된 복수 설정 검사, 번역 전용 빌드 절차는 유지한다. 게임에서만 보이는 효과나 플레이어가 요청한 사진은 다음 절차를 쓴다.
+
 ### Player photo review
 
-The player makes the visual release decision. For a focused change, photograph
+The player makes the visual release decision. For a focused change needing native photos, photograph
 one representative location per affected biome or setting. Show its aerial view
 then its oblique view, one photograph at a time. Use the left and right keys or
 the previous/next buttons. Add a boundary or detail shot if the question needs it.
@@ -2952,7 +3010,7 @@ source and exact JAR. A request for revisions leaves the candidate pending.
 ### Independent biome realism review
 
 This section documents the earlier AI review workflow and historical receipts.
-Use the player photo workflow above for new decisions. For a translation-only release, keep a separate copy of
+Use the applicable player review workflow above for new decisions. For a translation-only release, keep a separate copy of
 the directly reviewed baseline JAR and its original review evidence. In place of
 `--biome-review`, pass `--biome-review-baseline BASELINE_REVIEW.json` and
 `--biome-review-baseline-jar BASELINE.jar` along with the candidate's normal
@@ -3182,7 +3240,7 @@ can affect rivers change. Builds and installs reuse a verified result for the
 same river inputs and Streams JAR across changes such as above-water plant
 placement, biome colors and translations. A missing or invalid baseline also
 requires a fresh check. The current build still needs its own successful
-`--validation` evidence and applicable photo review.
+`--validation` evidence and applicable player review.
 
 Use `tools/memory_probe/disk_libraries.py RECEIPT LIBRARY MOD --install-mods DIR`
 for local disk-library updates. Under the shared lock it checks the validation

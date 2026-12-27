@@ -7,6 +7,8 @@ import com.github.xandergos.terraindiffusionmc.pipeline.LocalTerrainProvider;
 import com.github.xandergos.terraindiffusionmc.pipeline.ShoreClassifier;
 import com.github.xandergos.terraindiffusionmc.pipeline.WetlandEcology;
 import com.github.xandergos.terraindiffusionmc.world.WorldScaleManager;
+import com.github.xandergos.terraindiffusionmc.world.Realism;
+import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSources;
 import com.github.xandergos.terraindiffusionmc.world.structure.StructurePieceOccupancy;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -38,8 +40,6 @@ import java.util.Map;
 
 /** Applies climate-driven soils before vegetation, including naturally flooded wetland beds. */
 public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
-    private static final short GRAVEL_BEACH = (short) (com.github.xandergos.terraindiffusionmc.pipeline.TerralithBiomeClassifier
-            .biomeNames().indexOf("terralith:gravel_beach") + 1);
     private static final TagKey<Block> GRASS = TagKey.create(Registries.BLOCK,
             ResourceLocation.fromNamespaceAndPath("greeneries", "grass"));
     private static final TagKey<Block> FERN = TagKey.create(Registries.BLOCK,
@@ -58,6 +58,9 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
     public boolean place(FeaturePlaceContext<NoneFeatureConfiguration> context) {
         WorldGenLevel level = context.level();
         ChunkGenerator generator = context.chunkGenerator();
+        int reliefScale = Realism.enabled(generator) ? WorldScaleManager.getCurrentScale() : 0;
+        var source = reliefScale > 0 ? TerrainDiffusionBiomeSources.find(generator.getBiomeSource()) : null;
+        boolean independent = source != null && source.independentBiomes();
         int startX = context.origin().getX();
         int startZ = context.origin().getZ();
         BoundedSurfaceSampler boundarySamples = new BoundedSurfaceSampler();
@@ -84,7 +87,7 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
                 BlockPos top = new BlockPos(x, topY, z);
                 boolean waterCover = surfaceWaterCover(level, top, surfaceY);
                 if (!level.getFluidState(top).isEmpty()) continue;
-                NaturalEcology.SurfaceSample surfaceSample = NaturalEcology.surfaceSample(generator, x, z);
+                NaturalEcology.SurfaceSample surfaceSample = NaturalEcology.reliefSample(generator, x, z, reliefScale);
                 if (surfaceSample == null) continue;
                 EcologyClassifier.Sample sample = surfaceSample.climate();
                 int localWaterLevel = plannedWater == null ? 0 : plannedWater.levelAt(x, z);
@@ -106,7 +109,7 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
                 boolean dryShore = surfaceSample.terrainBiomeId() == ShoreClassifier.BEACH
                         && FeatureEcologyMath.dryMineralShore(sample.temperature(), sample.moisture());
                 boolean dryGravelShore = com.github.xandergos.terraindiffusionmc.world.river.WorldNaturalRiverState.version(level.getLevel()) >= 10
-                        && surfaceSample.terrainBiomeId() == GRAVEL_BEACH
+                        && ShoreClassifier.isGravel(surfaceSample.terrainBiomeId())
                         && FeatureEcologyMath.dryMineralShore(sample.temperature(), sample.moisture());
                 ResourceLocation currentBiome = biomeId(level, top);
                 boolean wetlandBiome = isWetlandBiomeId(currentBiome);
@@ -142,6 +145,10 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
                 }
                 if (!dryShore && !dryGravelShore && !dryOriginalLandBeach && !riverOverlay
                         && (currentBiome == null || !isEcologyBiomeId(currentBiome))) continue;
+                boolean upland = reliefScale > 0 && !waterCover && localWaterLevel == 0 && !wetlandBiome
+                        && !riverOverlay && !dryOriginalLandBeach && !dryShore && !dryGravelShore
+                        && currentBiome != null && isEcologyBiomeId(currentBiome)
+                        && !currentBiome.getPath().equals("ecology/reed_marsh");
                 // Ice can overlie exposed stone, which deliberately bypasses the soil palette.
                 if (sample.biomeId() == 19 && surfaceSample.terrainBiomeId() == 0
                         && currentBiome != null && isEcologyBiomeId(currentBiome)
@@ -150,10 +157,16 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
                         && level.getBlockState(top.above()).isAir()) {
                     GlacialSurface.Column ice = GlacialSurface.column(sample, surfaceSample.snowRetention(),
                             surfaceSample.elevation(), level.getSeed(), x, z, WorldScaleManager.getCurrentScale());
-                    if (ice.thickness() > 0 && placeGlacialCap(level, top, ice, protectedStructurePieces)) {
+                    if (ice.thickness() > 0 && placeGlacialCap(level, top, ice, protectedStructurePieces, reliefScale > 0)) {
                         changed = true;
+                        if (upland && ice.cap() == GlacialSurface.Cap.MORAINE)
+                            WeatheredSurface.shape(level, top, surfaceSample, reliefScale, protectedStructurePieces);
                         continue;
                     }
+                }
+                if (upland && WeatheredSurface.rock(surface)) {
+                    changed |= WeatheredSurface.shape(level, top, surfaceSample, reliefScale, protectedStructurePieces);
+                    continue;
                 }
                 if (!isExposedSoil(surface, true)) continue;
                 // Water in a labelled wetland is part of its shaped habitat.
@@ -211,9 +224,17 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
                     if (intersectsStructureEnvelope(protectedStructurePieces, top)) continue;
                     if (material == FeatureEcologyMath.SurfaceMaterial.SAND) {
                         changed |= placeSupportedSand(level, top, allowImmersiveWeatheringSandySoil);
+                        if (upland && nearbyWaterLevel == 0 && sample.marineInfluence() < .05f)
+                            changed |= WeatheredSurface.shape(level, top, surfaceSample, reliefScale, protectedStructurePieces);
                     } else if (dryGravelShore) {
                         changed |= placeSupportedMineral(level, top, Blocks.GRAVEL.defaultBlockState(), Blocks.STONE.defaultBlockState());
                     } else {
+                        if (independent && upland && nearbyWaterLevel == 0 && wetland.total() < .05f
+                                && surfaceSample.terrainBiomeId() == 0 && material == FeatureEcologyMath.SurfaceMaterial.GRASS) {
+                            var stand = StandClimate.at(surfaceSample.climate(), surfaceSample.elevation(),
+                                    surfaceSample.hillslope(), level.getSeed(), x, z, reliefScale);
+                            if (stand != null) material = stand.soil(material);
+                        }
                         BlockState target = switch (material) {
                             case COARSE_DIRT -> Blocks.COARSE_DIRT.defaultBlockState();
                             case PODZOL -> Blocks.PODZOL.defaultBlockState();
@@ -222,6 +243,9 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
                             default -> Blocks.GRASS_BLOCK.defaultBlockState();
                         };
                         changed |= replace(level, top, target);
+                        if (upland && !preserveMineralShore && nearbyWaterLevel == 0)
+                            changed |= WeatheredSurface.shape(level, top, surfaceSample, reliefScale,
+                                    protectedStructurePieces, independent);
                     }
                 }
                 // A neighbouring patch can arrive before this chunk paints its soil.
@@ -515,7 +539,7 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
     }
 
     private static boolean placeGlacialCap(WorldGenLevel level, BlockPos top, GlacialSurface.Column ice,
-                                           List<StructureProtection> structures) {
+                                           List<StructureProtection> structures, boolean foldedBeds) {
         // Validate the entire column and its support before changing anything.
         // Leave shallow cave roofs, water, ores and structure foundations intact.
         if (top.getY() - ice.thickness() < level.getMinBuildHeight()) return false;
@@ -524,7 +548,8 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
             BlockState state = level.getBlockState(pos);
             if (!(state.is(Blocks.STONE) || state.is(Blocks.DIRT) || state.is(Blocks.GRASS_BLOCK)
                     || state.is(Blocks.COARSE_DIRT) || state.is(Blocks.GRAVEL)
-                    || state.is(Blocks.ANDESITE) || state.is(Blocks.GRANITE) || state.is(Blocks.DIORITE))
+                    || state.is(Blocks.ANDESITE) || state.is(Blocks.GRANITE) || state.is(Blocks.DIORITE)
+                    || foldedBeds && state.is(Blocks.TUFF))
                     || intersectsStructureEnvelope(structures, pos)) return false;
         }
         for (int depth = ice.thickness() - 1; depth >= 0; depth--) {

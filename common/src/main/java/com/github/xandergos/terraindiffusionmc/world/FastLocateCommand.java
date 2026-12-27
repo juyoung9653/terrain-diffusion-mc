@@ -173,7 +173,7 @@ public final class FastLocateCommand {
                     if (supported) {
                         holder.value().biomes().forEach(biomes::add);
                         InstanceStructureCompatibility.addEligibleBiomes(biomeSource,
-                                String.valueOf(registry.getKey(holder.value())), biomes);
+                                String.valueOf(registry.getKey(holder.value())), holder.value(), biomes);
                     }
                 }
                 if (placements.isEmpty()) {
@@ -344,7 +344,10 @@ public final class FastLocateCommand {
                     level.getMinBuildHeight() + 1, level.getMaxBuildHeight() - 1, 32).map(y -> Math.floorDiv(y, 4) * 4).distinct().toArray();
             this.highest = java.util.Arrays.stream(heights).max().orElseThrow();
             int caveScale = biomeSource.underground() ? biomeSource.boundUndergroundScale() : 1;
-            this.caveHeights = java.util.stream.IntStream.of(-40, 0, 24, -8, -56, -90, 64).map(y ->
+            var caveBands = biomeSource.independentBiomes()
+                    ? java.util.stream.IntStream.of(-40, 0, 24, -8, -56, -90, 64, -180, -320)
+                    : java.util.stream.IntStream.of(-40, 0, 24, -8, -56, -90, 64);
+            this.caveHeights = caveBands.map(y ->
                     Mth.clamp(63 + (y - 63) * Math.max(1, caveScale), level.getMinBuildHeight(), level.getMaxBuildHeight() - 1) >> 2 << 2)
                     .distinct().toArray();
             this.wantsCaves = !searchingStructures && accepted.stream().anyMatch(biomeSource::fastLocateIsCave);
@@ -920,7 +923,8 @@ public final class FastLocateCommand {
                 // Dense quart coverage for narrow beaches/wetlands, sparse 3D probes for
                 // the 96-cell cave Voronoi (scaled in deep profiles). Don't search hundreds
                 // of identical cave samples at every surface quart of a tall scale-6 tile.
-                int top = Mth.clamp(Math.max(level.getSeaLevel(), biomeSource.terrainBoundaryY(data.heightmap[p.z()-tile.z()][p.x()-tile.x()])) + 3,
+                int boundary = biomeSource.terrainBoundaryY(data.heightmap[p.z()-tile.z()][p.x()-tile.x()]);
+                int top = Mth.clamp(Math.max(level.getSeaLevel(), boundary) + 3,
                         level.getMinBuildHeight(), level.getMaxBuildHeight()-1) >> 2 << 2;
                 var surface = exact(p, top, tile, data, seenInTile);
                 if (mayCollect(surface)) {
@@ -929,7 +933,13 @@ public final class FastLocateCommand {
                 }
                 int stride = Math.min(tileSize, 32) - 1;
                 if ((pendingCaves == 0 && active == biomeSource) || (p.x() & stride) != 0 || (p.z() & stride) != 0) return null;
-                for (int y : active == biomeSource ? caveHeights : heights) {
+                int[] probes = active == biomeSource ? caveHeights : heights;
+                // The first dry cave habitat on a high mountain can sit above every fixed Y band.
+                int roof = (boundary - 29) & ~3;
+                int first = biomeSource.independentBiomes() && roof >= level.getMinBuildHeight()
+                        && roof < level.getMaxBuildHeight() ? -1 : 0;
+                for (int index = first; index < probes.length; index++) {
+                    int y = index < 0 ? roof : probes[index];
                     if (!budget.live()) break;
                     var actual = exact(p, y, tile, data, seenInTile);
                     if (mayCollect(actual)) {

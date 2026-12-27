@@ -34,6 +34,8 @@ public final class StructureTerrain {
         if (!StructureSurfaceMetadata.projectsToGround(start.getStructure(),access)) return false;
         return start.getStructure().step() == GenerationStep.Decoration.SURFACE_STRUCTURES
                 && start.getStructure().terrainAdaptation() != TerrainAdjustment.NONE
+                && (((PolicyStructureStart)(Object)start).terrainDiffusion$policyVersion() < 6
+                    || !InstanceStructureCompatibility.waterOnly(start.getStructure()))
                 && start.getPieces().stream().allMatch(p -> p.getClass()==PoolElementStructurePiece.class);
     }
 
@@ -75,7 +77,8 @@ public final class StructureTerrain {
         boolean rounded = terrainVersion >= 2;
         List<PlacementGeometry.Rect> paths = new ArrayList<>();
         for (StructurePiece piece : start.getPieces()) {
-            if (rounded ? !StructurePieceOccupancy.requiresTerrainSupport(piece) : !StructurePieceOccupancy.hasLegacyTerrainSupport(piece)) continue;
+            if (rounded ? !StructurePieceOccupancy.requiresTerrainSupport(piece, terrainVersion)
+                    : !StructurePieceOccupancy.hasLegacyTerrainSupport(piece)) continue;
             if (rounded && StructurePieceOccupancy.buriedWellBottom(piece,start.getPieces())) continue;
             BoundingBox box = piece.getBoundingBox();
             if (piece instanceof PoolElementStructurePiece pool) {
@@ -85,7 +88,7 @@ public final class StructureTerrain {
                     continue;
                 }
                 int grade=box.minY()+pool.getGroundLevelDelta()-1;
-                var mask=rounded ? StructurePieceOccupancy.groundMask(pool) : null;
+                var mask=rounded ? StructurePieceOccupancy.groundMask(pool, terrainVersion) : null;
                 if (mask==null) pads.add(new Pad(rect(box),grade,piece));
                 else {
                     auditedFoundations.add(piece);

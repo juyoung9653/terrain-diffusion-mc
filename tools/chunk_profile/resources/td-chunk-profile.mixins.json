@@ -2,6 +2,7 @@
   "required": true,
   "package": "com.terrain.chunkprofile.mixin",
   "compatibilityLevel": "JAVA_21",
+  "client": ["MotionCameraMixin", "MotionViewMixin", "WeatherParticleTraceMixin", "WeatherIrisTraceMixin"],
   "mixins": [
     "StreamsBuildTraceMixin",
     "GenerationStageTraceMixin",

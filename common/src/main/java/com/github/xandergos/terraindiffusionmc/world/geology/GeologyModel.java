@@ -5,6 +5,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.IntUnaryOperator;
 
 /** Seeded geology in TD coordinates: x/scale, (y-63)/scale, z/scale. */
 public final class GeologyModel {
@@ -12,10 +13,18 @@ public final class GeologyModel {
             ROCK_TUFF = 4, ROCK_GRANITE = 5, ROCK_DIORITE = 6, ROCK_DEEPSLATE = 7;
     public static final int ORE_COAL = 16, ORE_COPPER = 17, ORE_IRON = 18, ORE_GOLD = 19,
             ORE_REDSTONE = 20, ORE_LAPIS = 21, ORE_DIAMOND = 22;
+    public static final int ANDESITE = 8, BASALT = 9, DRIPSTONE = 10, RED_SANDSTONE = 11,
+            TERRACOTTA = 12, LIMESTONE = 13, SCORIA = 14, SCORCHIA = 15,
+            OCHRUM = 23, VERIDIUM = 24, CRIMSITE = 25, ASURINE = 26;
+    public static final int ICE = 27, SALT = 28, SULFUR = 29, GYPSUM = 30, GLOW = 31;
+    /** Only used to adapt actual mod feature attempts, never placed as an additional ore. */
+    public static final int ORE_ZINC = 32, ORE_EMERALD = 33;
     public static final int MIN_ROOF = 24, SEA_LEVEL = 63;
     private static final int CELL = 112, LEVEL = 92, ORE_CELL = 84;
     private final long seed;
     private final int minY, scale, profileVersion;
+    private final boolean realistic;
+    private final double depthScale;
     // Per-generation-pass cache. No shared mutable state or neighbor chunk reads.
     private final Map<Long, PassageTile> tiles = new LinkedHashMap<>(8, .75f, true);
 
@@ -30,6 +39,15 @@ public final class GeologyModel {
      * persist this value with the world profile; it is never inferred at runtime.
      */
     public GeologyModel(long seed, int minY, int scale, int profileVersion) {
+        this(seed, minY, scale, profileVersion, false);
+    }
+
+    /** Unexpanded worlds still need the full sequence above bedrock. Only compress buried depths. */
+    public static GeologyModel realistic(long seed, int minY, int scale) {
+        return new GeologyModel(seed, minY, minY == -64 ? 1 : scale, 2, true);
+    }
+
+    private GeologyModel(long seed, int minY, int scale, int profileVersion, boolean realistic) {
         if (minY < -2032 || minY > -64 || (minY & 15) != 0 || scale < 1 || scale > 6
                 || profileVersion < 1 || profileVersion > 2)
             throw new IllegalArgumentException("Invalid geology floor/scale/profile: "
@@ -38,9 +56,53 @@ public final class GeologyModel {
         this.minY = minY;
         this.scale = scale;
         this.profileVersion = profileVersion;
+        this.realistic = realistic;
+        depthScale = realistic && minY == -64 ? .34 : scale;
     }
 
-    public Column column(int x, int z, int surfaceY) { return new Column(x, z, surfaceY); }
+    public Column column(int x, int z, int surfaceY) { return column(x, z, surfaceY, 12, 30); }
+    public Column column(int x, int z, int surfaceY, float temperature, float waterDepthMeters) {
+        return column(x, z, surfaceY, temperature, waterDepthMeters, null);
+    }
+    Column column(int x, int z, int surfaceY, float temperature, float waterDepthMeters, IntUnaryOperator upperBeds) {
+        return new Column(x, z, surfaceY, temperature, waterDepthMeters, upperBeds);
+    }
+    int floor() { return minY; }
+
+    /** A predicted exposed contact. airY is inside the conduit and can be flooded. */
+    public record CaveMarker(int y, int material, int airY, boolean flooded) {}
+    private record Deposit(int wall, int air, int material, int last) {}
+    private static final Deposit[] NO_DEPOSITS = new Deposit[0];
+
+    double normalizedY(int y) {
+        return (y - SEA_LEVEL) / (y < SEA_LEVEL ? depthScale : scale);
+    }
+
+    // Biomes sample the same contact and water table before there is a chunk to carve.
+    // Keep this path independent of the passage cache, vein construction and lake planning.
+    record CaveSite(Lithology rock, double alteration, int waterY) {}
+
+    CaveSite caveSite(int x, int z, int ground, float depth) {
+        double gx = x / (double) scale, gz = z / (double) scale;
+        return new CaveSite(lithology(gx, gz), alteration(gx, gz), head(gx, gz, ground, depth));
+    }
+
+    private double alteration(double x, double z) {
+        return smooth(x, z, 777, 48) + .3 * smooth(x, z, 778, 11);
+    }
+
+    private int head(double x, double z, int ground, float depth) {
+        double head = -166 - depth * 2.15 + smooth(x, z, 811, 700) * 52 + smooth(x, z, 812, 170) * 18;
+        return Math.min(ground - MIN_ROOF - 4, (int) Math.floor(SEA_LEVEL + head * depthScale));
+    }
+
+    static int dryMineral(int host, double gy, double fracture, double alteration, float temperature, float depth) {
+        if (host == ROCK_SANDSTONE && depth > 32 && alteration > .12) return SALT;
+        if (host == ROCK_CALCITE && depth > 20 && alteration < -.08) return GYPSUM;
+        if ((host == ROCK_TUFF || host == ROCK_GRANITE) && fracture > .53
+                && alteration > -.1 && (temperature > 5 || gy < -100)) return SULFUR;
+        return 0;
+    }
     /** Cheap, immutable geological context for planners; inputs are normalized TD coordinates. */
     public RiverContext riverContext(double x, double y, double z) {
         Lithology here = lithology(x, z);
@@ -56,23 +118,34 @@ public final class GeologyModel {
         private final int x, z, surfaceY, waterY;
         private final Lithology lithology;
         private final Interval[] caves;
+        private final Deposit[] deposits;
+        private final IntUnaryOperator upperBeds;
         private final Vein[] veins;
+        private final float temperature, waterDepth;
+        private final double alteration;
 
-        private Column(int x, int z, int surfaceY) {
+        private Column(int x, int z, int surfaceY, float temperature, float waterDepth, IntUnaryOperator upperBeds) {
             this.x = x; this.z = z; this.surfaceY = surfaceY;
+            this.upperBeds = upperBeds;
+            this.temperature = temperature;
+            this.waterDepth = waterDepth;
             double gx = x / (double) scale, gz = z / (double) scale;
             lithology = lithology(gx, gz);
-            // A smooth regional hydraulic-head approximation, independent of bedrock.
-            // No local hill-height input: adjacent columns agree even under steep cliffs.
-            waterY = (int) Math.floor(SEA_LEVEL + scale * (profileVersion == 1
-                    ? -285 + smooth(gx, gz, 811, 700) * 24
-                    // A deterministic regional hydraulic head. Caves below it
-                    // are wet; cave geometry itself remains independent of
-                    // local terrain height so neighboring columns agree.
-                    : -232 + smooth(gx, gz, 811, 700) * 58
-                            + smooth(gx, gz, 812, 170) * 22));
+            alteration = realistic ? alteration(gx, gz) : 0;
+            // A confined aquifer responds to recharge, with lower heads in well-drained terrain.
+            // The upper bound keeps each column's cap dry, including along the ocean floor.
+            if (realistic) {
+                waterY = head(gx, gz, surfaceY, waterDepth);
+            } else {
+                // Historical hydraulic head is independent of the floor and of the local hill height.
+                waterY = (int) Math.floor(SEA_LEVEL + scale * (profileVersion == 1
+                        ? -285 + smooth(gx, gz, 811, 700) * 24
+                        : -232 + smooth(gx, gz, 811, 700) * 58
+                                + smooth(gx, gz, 812, 170) * 22));
+            }
             caves = intervals(x, z, surfaceY);
             veins = veins(gx, gz);
+            deposits = realistic && caves.length > 0 ? deposits() : NO_DEPOSITS;
         }
 
         public int cavity(int y) {
@@ -84,15 +157,107 @@ public final class GeologyModel {
             return 0;
         }
 
-        public int rock(int y) { return lithology.rock((y - SEA_LEVEL) / (double) scale); }
+        public int waterY() { return waterY; }
+
+        public int rock(int y) {
+            if (upperBeds != null) {
+                int upper = upperBeds.applyAsInt(y);
+                if (upper != 0) return upper;
+            }
+            double gy = normalizedY(y);
+            int host = lithology.rock(gy);
+            if (!realistic) return host;
+            double bed = gy + lithology.fold;
+            int seam = Math.floorMod((int) Math.floor(bed + lithology.facies * 14), 37);
+            // Thin metal-bearing alteration zones border intrusions. Keep crushable rocks sparse.
+            if (seam < 3 && Math.abs(alteration) > .58 && gy < -34 && gy > -280) {
+                if (host == ROCK_GRANITE || host == ROCK_DIORITE) return alteration > 0 ? CRIMSITE : ASURINE;
+                if (host == ROCK_TUFF || host == ROCK_CALCITE) return alteration > 0 ? OCHRUM : VERIDIUM;
+            }
+            return switch (host) {
+                case ROCK_SANDSTONE -> seam < 5 ? TERRACOTTA : lithology.facies > .2 ? RED_SANDSTONE : host;
+                case ROCK_CALCITE -> seam < 6 ? DRIPSTONE : seam < 23 ? LIMESTONE : host;
+                case ROCK_TUFF -> seam < 8 ? BASALT : lithology.facies > .4 ? SCORIA
+                        : lithology.facies < -.4 ? SCORCHIA : host;
+                case ROCK_GRANITE, ROCK_DIORITE -> seam < 10 ? ANDESITE : host;
+                default -> host;
+            };
+        }
+
+        private Deposit[] deposits() {
+            ArrayList<Deposit> result = new ArrayList<>();
+            for (Interval cave : caves) {
+                deposit(result, cave.low, -1);
+                deposit(result, cave.high, 1);
+            }
+            return result.isEmpty() ? NO_DEPOSITS : result.toArray(Deposit[]::new);
+        }
+
+        private int substrate(int y) {
+            int upper = upperBeds == null ? 0 : upperBeds.applyAsInt(y);
+            return upper != 0 ? upper : lithology.rock(normalizedY(y));
+        }
+
+        private void deposit(List<Deposit> result, int air, int step) {
+            int wall = air + step;
+            if (wall <= minY + 8 || wall >= surfaceY - MIN_ROOF) return;
+            int host = substrate(wall);
+            double gy = normalizedY(wall);
+            // Evaporites need an unsaturated wall. Sulfur favours fractured, warm igneous
+            // contacts. Cold near-surface caves and damp aquifer margins have other skins.
+            boolean dry = Math.min(air, wall) > waterY;
+            int material = 0;
+            if (dry) material = temperature < -2 && surfaceY - wall < 84 * scale ? ICE
+                    : dryMineral(host, gy, lithology.fracture(gy), alteration, temperature, waterDepth);
+            if (material == 0) {
+                if (waterDepth < 18 && Math.abs(wall - waterY) < 20 * scale && alteration > .14
+                        && unit(x, z, wall, 781) < .075) material = GLOW;
+                else return;
+            }
+            // Follow the rock into the wall, never into the passage or through another bed.
+            int thickness = material == ICE || material == GLOW ? 1
+                    : 1 + Math.min(2, (int) (Math.abs(alteration) * 3.2));
+            int last = wall;
+            for (int i = 1; i < thickness; i++) {
+                int y = wall + i * step;
+                if (y <= minY + 8 || y >= surfaceY - MIN_ROOF || y <= waterY
+                        || cavity(y) != 0 || substrate(y) != host) break;
+                last = y;
+            }
+            result.add(new Deposit(wall, air, material, last));
+        }
+
+        /** Only the first block of a lens is directly exposed. */
+        public int lining(int y) {
+            for (Deposit d : deposits) if (d.wall == y) return d.material;
+            return 0;
+        }
+
+        public List<CaveMarker> caveMarkers() {
+            if (deposits.length == 0) return List.of();
+            List<CaveMarker> markers = new ArrayList<>();
+            for (Deposit d : deposits) {
+                if (material(d.wall) == d.material)
+                    markers.add(new CaveMarker(d.wall, d.material, d.air, d.air <= waterY));
+            }
+            return markers;
+        }
 
         public int material(int y) {
-            int host = rock(y);
-            double gy = (y - SEA_LEVEL) / (double) scale;
+            return material(y, 0);
+        }
+
+        /** A folded upper unit must control both the visible wall and ore eligibility. */
+        int material(int y, int upperHost) {
+            int host = upperHost == 0 ? rock(y) : upperHost;
+            double gy = normalizedY(y);
             for (Vein vein : veins) {
                 if (gy >= vein.low && gy <= vein.high && acceptsHost(vein.ore, host)
                         // Block-sized mineral grains, even when a whole vein is enlarged.
                         && unit(x, z, y, vein.ore + 900) < vein.density) return vein.ore;
+            }
+            for (Deposit d : deposits) {
+                if (y >= Math.min(d.wall, d.last) && y <= Math.max(d.wall, d.last)) return d.material;
             }
             return host;
         }
@@ -117,7 +282,7 @@ public final class GeologyModel {
         return new Lithology(v2Fold, facies, phase, v2Intrusion, v2IntrusionY, 2, province);
     }
 
-    private record Lithology(double fold, double facies, double phase,
+    record Lithology(double fold, double facies, double phase,
                              double intrusion, double intrusionY, int profile, int province) {
         double fracture(double y) {
             double p = phase + y * .006;
@@ -163,6 +328,16 @@ public final class GeologyModel {
     }
 
     public static boolean acceptsHost(int ore, int host) {
+        if (ore == ORE_ZINC)
+            return host == LIMESTONE || host == ROCK_CALCITE || host == DRIPSTONE || host == ASURINE;
+        host = switch (host) {
+            case RED_SANDSTONE, TERRACOTTA -> ROCK_SANDSTONE;
+            case DRIPSTONE, LIMESTONE -> ROCK_CALCITE;
+            case SCORIA, BASALT, SCORCHIA -> ROCK_TUFF;
+            case ANDESITE, VERIDIUM, ASURINE -> ROCK_DIORITE;
+            case CRIMSITE, OCHRUM -> ROCK_GRANITE;
+            default -> host;
+        };
         return switch (ore) {
             case ORE_COAL -> host == ROCK_STONE || host == ROCK_SANDSTONE || host == ROCK_CALCITE;
             case ORE_COPPER -> host == ROCK_STONE || host == ROCK_CALCITE || host == ROCK_DIORITE;
@@ -171,6 +346,7 @@ public final class GeologyModel {
             case ORE_REDSTONE -> host == ROCK_GRANITE || host == ROCK_DEEPSLATE;
             case ORE_LAPIS -> host == ROCK_CALCITE || host == ROCK_DIORITE || host == ROCK_DEEPSLATE;
             case ORE_DIAMOND -> host == ROCK_DEEPSLATE;
+            case ORE_EMERALD -> host == ROCK_GRANITE || host == ROCK_CALCITE;
             default -> false;
         };
     }
@@ -201,8 +377,8 @@ public final class GeologyModel {
 
     private synchronized PassageTile tile(double x, double z, int surfaceY) {
         int cx = (int) Math.floor(x / CELL), cz = (int) Math.floor(z / CELL);
-        int low = (int) Math.floor((minY - SEA_LEVEL) / (double) scale / LEVEL) - 1;
-        int high = (int) Math.floor((surfaceY - SEA_LEVEL) / (double) scale / LEVEL) + 1;
+        int low = (int) Math.floor(normalizedY(minY) / LEVEL) - 1;
+        int high = (int) Math.floor(normalizedY(surfaceY) / LEVEL) + 1;
         long key = ((long) cx << 32) ^ (cz & 0xffffffffL);
         PassageTile cached = tiles.get(key);
         if (cached != null && cached.high >= high) return cached;
@@ -223,6 +399,7 @@ public final class GeologyModel {
                         : Math.max(.10, Math.min(.94, .38 + caveField * .25
                                 + geology.fracture(here.y) * .38
                                 + (carbonate ? .18 : 0)));
+                if (realistic) probability = Math.min(.98, probability + .24);
                 // Scatter/route in every direction. A single preferred outlet makes
                 // merging branches rather than the old repeated x/z quadrilateral mesh.
                 double angle = smooth(here.x, here.z, 841, 380) * Math.PI * 1.5
@@ -245,22 +422,30 @@ public final class GeologyModel {
                     passage(segments, here, first, gx, gz, level, 502, false);
                 double branchChance = profileVersion == 1 ? (carbonate ? .16 : .06)
                         : Math.max(.015, (carbonate ? .13 : .035) + caveField * .055);
+                if (realistic) branchChance += .12;
                 if (second != null && unit(gx, gz, level, 503) < branchChance)
                     passage(segments, here, second, gx, gz, level, 504, false);
                 // Inclined fractures connect different elevations; shafts no longer form a grid.
                 double shaftChance = profileVersion == 1 ? .12 + geology.fracture(here.y) * .55
                         : Math.max(.025, .07 + geology.fracture(here.y) * .36 + caveField * .10);
+                if (realistic) shaftChance += .11;
                 if (hasNode(gx, gz, level + 1)
                         && unit(gx, gz, level, 505) < shaftChance)
                     passage(segments, here, node(gx, gz, level + 1), gx, gz, level, 506, true);
                 double chamberChance = profileVersion == 1 ? (carbonate ? .28 : 0)
                         : Math.max(0, carbonate ? .12 + caveField * .10
                                 : geology.rock(here.y) == ROCK_TUFF ? .035 + caveField * .025 : 0);
+                if (realistic) chamberChance = .0025 + chamberChance * .32;
                 if (unit(gx, gz, level, 507) < chamberChance) {
                     double radius = profileVersion == 1 ? 10 + unit(gx, gz, level, 508) * 9
                             : 7 + unit(gx, gz, level, 508) * (carbonate ? 10 : 5);
                     double aspect = profileVersion == 1 ? .45 + unit(gx, gz, level, 509) * .35
                             : .42 + unit(gx, gz, level, 509) * .30;
+                    if (realistic) {
+                        // Solution chambers widen into low lakes, while fractured basement opens vertically.
+                        radius = (carbonate ? 11 : 7) + unit(gx, gz, level, 510) * 6;
+                        aspect = carbonate ? .45 : geology.rock(here.y) == ROCK_TUFF ? .62 : 1.2;
+                    }
                     segments.add(segment(here, here, radius, aspect));
                 }
             }
@@ -316,6 +501,7 @@ public final class GeologyModel {
                 double potential = smooth((previous.x + next.x) / 2, (previous.z + next.z) / 2, 847, 180);
                 radius = Math.max(1.8, radius * (.82 + potential * .18));
             }
+            if (realistic) radius = Math.max(2.25, radius * .66);
             out.add(segment(previous, next, shaft ? radius * .72 : radius, shaft ? 1 : .63));
             previous = next;
         }
@@ -325,7 +511,9 @@ public final class GeologyModel {
         return new Segment(world(a), world(b), radius * scale, aspect, 1.2 * scale);
     }
 
-    private Node world(Node n) { return new Node(n.x * scale, SEA_LEVEL + n.y * scale, n.z * scale); }
+    private Node world(Node n) {
+        return new Node(n.x * scale, SEA_LEVEL + n.y * (n.y < 0 ? depthScale : scale), n.z * scale);
+    }
 
     private Vein[] veins(double x, double z) {
         List<Vein> result = new ArrayList<>();

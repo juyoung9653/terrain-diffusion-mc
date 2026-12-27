@@ -8,6 +8,7 @@ public interface StructureRiverView {
 
     Bank NO_BANK = new Bank(Double.POSITIVE_INFINITY, Integer.MIN_VALUE);
 
+    default boolean realisticSettlements() { return false; }
     boolean touchesChunk(int chunkX, int chunkZ);
     RiverGeometry.Column column(int x, int z);
     Bank bank(int x, int z);

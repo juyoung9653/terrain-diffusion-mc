@@ -7,6 +7,7 @@
     "terrain-diffusion-mc:ecology/dry_grassland",
     "terrain-diffusion-mc:ecology/desert",
     "terrain-diffusion-mc:ecology/steppe",
-    "terrain-diffusion-mc:ecology/snowy_tundra"
+    "terrain-diffusion-mc:ecology/snowy_tundra",
+    "#terrain-diffusion-mc:subterranean"
   ]
 }

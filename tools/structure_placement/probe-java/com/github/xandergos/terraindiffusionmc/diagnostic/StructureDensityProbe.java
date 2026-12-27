@@ -319,13 +319,7 @@ public final class StructureDensityProbe {
             for(var start:actual) {
                 String id=registry.getKey(start.getStructure()).toString();
                 if(!VillageDistributionGeometry.isVillage(id,registry.wrapAsHolder(start.getStructure()).is(villageTag))) continue;
-                var owner=start.getChunkPos();
-                var found=server.submit(()->generator.findNearestMapStructure(level,
-                        net.minecraft.core.HolderSet.direct(registry.wrapAsHolder(start.getStructure())),
-                        new BlockPos(owner.getMiddleBlockX(),64,owner.getMiddleBlockZ()),0,false)).get(60,TimeUnit.SECONDS);
-                if(found==null || (found.getFirst().getX()>>4)!=owner.x || (found.getFirst().getZ()>>4)!=owner.z)
-                    throw new AssertionError("Native locate lost accepted village "+id+" at "+owner+": "+found);
-                locateChecks.add(Map.of("id",id,"owner",List.of(owner.x,owner.z),"found",found.getFirst().toShortString()));
+                locateChecks.add(verifyLocate(server,start));
                 if(locateChecks.size()>=3) break;
             }
             report.put("nativeLocateChecks",locateChecks);
@@ -375,20 +369,33 @@ public final class StructureDensityProbe {
             phaseBegan=System.nanoTime();
             boolean wellSupport=Boolean.getBoolean("td.densityWellSupport")
                     || Files.exists(server.getServerDirectory().resolve("verify-well-support.txt"));
-            boolean supportRequested=Boolean.getBoolean("td.densitySupport") || wellSupport
+            var namespaceFile=server.getServerDirectory().resolve("verify-structure-namespace.txt");
+            Set<String> namespaces=new LinkedHashSet<>();
+            if(Files.exists(namespaceFile)) {
+                for(String name:Files.readString(namespaceFile).split(",",-1)) {
+                    if(!name.trim().matches("[a-z0-9_.-]+")) throw new IllegalArgumentException("Invalid namespace: "+name);
+                    namespaces.add(name.trim());
+                }
+                report.put("supportNamespaces",namespaces);
+            }
+            boolean supportRequested=Boolean.getBoolean("td.densitySupport") || wellSupport || !namespaces.isEmpty()
                     || Files.exists(server.getServerDirectory().resolve("verify-support.txt"));
             if(supportRequested) {
                 var supportCandidates=new ArrayList<>(actual);
+                if(!namespaces.isEmpty())
+                    supportCandidates.removeIf(start -> !namespaces.contains(registry.getKey(start.getStructure()).getNamespace()));
                 supportCandidates.sort(Comparator.comparing(start -> !registry.getKey(start.getStructure()).toString().startsWith("terrain-diffusion-mc:basic_village_")));
                 if(wellSupport) {
                     supportCandidates.removeIf(start -> !registry.getKey(start.getStructure()).toString().startsWith("terrain-diffusion-mc:basic_village_")
                             || start.getPieces().stream().noneMatch(piece -> com.github.xandergos.terraindiffusionmc.world.structure.StructurePieceOccupancy.buriedWellBottom(piece,start.getPieces())));
                     if(supportCandidates.isEmpty()) throw new AssertionError("No accepted original village with a buried well");
                 }
-                for(var start:supportCandidates) if(start.getPieces().size()>1 && StructurePlacementRuntime.shapes(start,level.registryAccess())) {
-                    report.put("support",verifySupport(server,start,wellSupport));break;
+                for(var start:supportCandidates) if((!namespaces.isEmpty() || start.getPieces().size()>1)
+                        && StructurePlacementRuntime.shapes(start,level.registryAccess())) {
+                    if(!namespaces.isEmpty()) locateChecks.add(verifyLocate(server,start));
+                    report.put("support",verifySupport(server,start,wellSupport,!namespaces.isEmpty()));break;
                 }
-                if(!report.containsKey("support")) throw new AssertionError("Support verification requested but no eligible adapted structure start was found");
+                if(!report.containsKey("support")) throw new AssertionError("No eligible adapted structure start for support verification: "+namespaces);
             }
             phaseSeconds.put("supportVerification",DensityProbeTelemetry.seconds(System.nanoTime()-phaseBegan));
             if(shoreAudit) {
@@ -1072,7 +1079,22 @@ public final class StructureDensityProbe {
                 candidate,descriptor.bounds(),descriptor.influence());
     }
 
-    private static Map<String,Object> verifySupport(MinecraftServer server,StructureStart start,boolean wellSupport) throws Exception {
+    private static Map<String,Object> verifyLocate(MinecraftServer server,StructureStart start) throws Exception {
+        var level=server.overworld();
+        var registry=level.registryAccess().registryOrThrow(Registries.STRUCTURE);
+        String id=registry.getKey(start.getStructure()).toString();
+        var owner=start.getChunkPos();
+        var found=server.submit(()->level.getChunkSource().getGenerator().findNearestMapStructure(level,
+                net.minecraft.core.HolderSet.direct(registry.wrapAsHolder(start.getStructure())),
+                new BlockPos(owner.getMiddleBlockX(),64,owner.getMiddleBlockZ()),0,false)).get(60,TimeUnit.SECONDS);
+        if(found==null || found.getSecond().value()!=start.getStructure()
+                || (found.getFirst().getX()>>4)!=owner.x || (found.getFirst().getZ()>>4)!=owner.z)
+            throw new AssertionError("Native locate lost accepted structure "+id+" at "+owner+": "+found);
+        return Map.of("id",id,"owner",List.of(owner.x,owner.z),"found",found.getFirst().toShortString());
+    }
+
+    private static Map<String,Object> verifySupport(MinecraftServer server,StructureStart start,boolean wellSupport,
+                                                     boolean targeted) throws Exception {
         var level=server.overworld();
         var registry=level.registryAccess().registryOrThrow(Registries.STRUCTURE);
         var config=StructurePlacementConfig.snapshotFor(registry);
@@ -1115,13 +1137,22 @@ public final class StructureDensityProbe {
             }
         }
         var box=start.getPieces().getFirst().getBoundingBox();
-        int fx=(box.minX()+box.maxX())/2,fz=(box.minZ()+box.maxZ())/2;
-        var built=server.submit(() -> level.getChunkSource().getChunk(fx>>4,fz>>4,ChunkStatus.FEATURES,true)).get(180,TimeUnit.SECONDS);
+        ChunkPos center=new ChunkPos(((box.minX()+box.maxX())/2)>>4,((box.minZ()+box.maxZ())/2)>>4);
+        // An arch or a ring may have no foundation in its central chunk.
+        Map<Long,Integer> contacts=new TreeMap<>();
+        if(targeted) plan.columns().forEach((key,column) -> {
+            if(column.foundation()) contacts.merge(ChunkPos.asLong((int)(key>>32)>>4,key.intValue()>>4),1,Integer::sum);
+        });
+        if(targeted && contacts.isEmpty()) throw new AssertionError("No foundation in adapted start: "+id);
+        var probe=targeted ? new ChunkPos(Collections.max(contacts.entrySet(),Map.Entry.comparingByValue()).getKey()) : center;
+        var built=server.submit(() -> level.getChunkSource().getChunk(probe.x,probe.z,ChunkStatus.FEATURES,true)).get(180,TimeUnit.SECONDS);
         int featureSupport=0;
         for(var entry:plan.columns().entrySet()) {
             int x=(int)(entry.getKey()>>32),z=(int)(long)entry.getKey();
-            if(!entry.getValue().foundation() || (x>>4)!=(fx>>4) || (z>>4)!=(fz>>4)) continue;
-            if(built.getBlockState(new BlockPos(x,entry.getValue().target()-1,z)).isAir()) throw new AssertionError("Built support missing: "+x+","+z);
+            if(!entry.getValue().foundation() || (x>>4)!=probe.x || (z>>4)!=probe.z) continue;
+            var pos=new BlockPos(x,entry.getValue().target()-1,z);
+            var state=built.getBlockState(pos);
+            if(state.isAir() || (targeted && !state.isSolid())) throw new AssertionError("Built support missing: "+pos+" "+state);
             featureSupport++;
         }
         if(featureSupport==0) throw new AssertionError("No physical foundation columns checked");
@@ -1144,7 +1175,8 @@ public final class StructureDensityProbe {
         }
         return Map.of("id",id,"pieces",start.getPieces().size(),"carvedColumns",checked,"loadedColumns",loaded,
                 "featureSupport",featureSupport,"wellFloorBlocks",wellFloorBlocks,"samplingPlanParity",1,
-                "heightCacheAudit",heightCacheAudit);
+                "heightCacheAudit",heightCacheAudit,"owner",List.of(start.getChunkPos().x,start.getChunkPos().z),
+                "featureChunk",List.of(probe.x,probe.z));
     }
 
     /** Same-JVM parity/call-count evidence for the scoped raw-height cache, not a throughput benchmark. */

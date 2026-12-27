@@ -1,5 +1,7 @@
 package com.github.xandergos.terraindiffusionmc.world.ecology;
 
+import com.github.xandergos.terraindiffusionmc.pipeline.ShoreClassifier;
+
 import static com.github.xandergos.terraindiffusionmc.world.ecology.CoastalSubstrate.*;
 
 public final class CoastalSubstrateTest {
@@ -12,6 +14,13 @@ public final class CoastalSubstrateTest {
         int total = 0, bars = 0, coldRock = 0, changes = 0, warmEdge = 0, deepEdge = 0;
         for (long seed : new long[]{0L, -4246927325587241764L}) {
             for (int x = -64; x < 64; x++) for (int z = -64; z < 64; z++) {
+                require(independent(ShoreClassifier.SHINGLE, 0, 0, 0, seed, x, z) == Material.GRAVEL, "TD shingle");
+                require(independent(ShoreClassifier.BEACH, 1, 0, 0, seed, x, z) == Material.SAND, "TD sand");
+                require(independent(ShoreClassifier.WARM, 0, 0, 2, seed, x, z) == Material.SAND, "warm shelf");
+                require(independent(ShoreClassifier.COLD, 0, .4f, 1, seed, x, z) == Material.GRAVEL, "shingle fan");
+                require(independent(ShoreClassifier.TEMPERATE, .8f, 0, 5, seed, x, z) == Material.KEEP, "depth");
+                require(independent(ShoreClassifier.DEEP_COLD, 1, 0, 1, seed, x, z) == Material.KEEP, "deep ocean");
+                require(independent((short)0, 1, 0, 0, seed, x, z) == Material.KEEP, "retained inland column");
                 require(select(Zone.BEACH, 0, 0, 0, seed, x, z) == Material.KEEP, "plain sand control");
                 require(select(Zone.ROCK, 0, 0, 0, seed, x, z) != Material.KEEP, "exposed rock");
                 require(select(Zone.SHINGLE, .4F, 0, 0, seed, x, z) == Material.GRAVEL, "gravel beach core");

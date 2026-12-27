@@ -28,7 +28,23 @@ public final class SavedStructureIndex {
             new FieldSelector("Level", "Structures", CompoundTag.TYPE, "Starts")
     };
     private static final Map<Object, SavedStructureIndex> WORLDS = Collections.synchronizedMap(new WeakHashMap<>());
-    private record Entry(PlacementGeometry.Rect box, int gap) {}
+    private record Entry(PlacementGeometry.Rect box, int gap, int low, int high) {}
+    public record HorizonBounds(PlacementGeometry.Rect box, int low, int high) {}
+
+    /** The startup index is immutable after publication. Undo the 12-block reservation margin. */
+    public static List<HorizonBounds> horizonBounds(Object identity, int x, int z, int radius) {
+        var index = WORLDS.get(identity);
+        if (index == null || radius < 0 || radius > 4096) return List.of();
+        var out = new LinkedHashSet<HorizonBounds>();
+        for (int cx = Math.floorDiv(x - radius, 512); cx <= Math.floorDiv(x + radius, 512); cx++)
+            for (int cz = Math.floorDiv(z - radius, 512); cz <= Math.floorDiv(z + radius, 512); cz++)
+                for (var entry : index.cells.getOrDefault(key(cx, cz), List.of())) {
+                    var box = entry.box.inflate(-12);
+                    if (box.distance(x, z) <= radius) out.add(new HorizonBounds(box, entry.low, entry.high));
+                    if (out.size() == 256) return List.copyOf(out);
+                }
+        return List.copyOf(out);
+    }
     private final Map<Long, List<Entry>> cells = new HashMap<>();
     private final List<Entry> oversized = new ArrayList<>();
     private int count;
@@ -93,9 +109,12 @@ public final class SavedStructureIndex {
             if (id.isEmpty() || id.equals("INVALID")) continue;
             ListTag pieces=start.getList("Children",Tag.TAG_COMPOUND);
             PlacementGeometry.Rect box=null;
+            int low = Integer.MAX_VALUE, high = Integer.MIN_VALUE;
             for (int i=0;i<pieces.size();i++) {
                 int[] b=pieces.getCompound(i).getIntArray("BB");
                 if (b.length!=6 || b[0]>b[3] || b[2]>b[5]) throw new IOException("Invalid saved structure bounds: "+id);
+                low = Math.min(low, b[1]);
+                high = Math.max(high, b[4]);
                 box=box==null ? new PlacementGeometry.Rect(b[0],b[2],b[3],b[5])
                         : new PlacementGeometry.Rect(Math.min(box.minX(),b[0]),Math.min(box.minZ(),b[2]),
                             Math.max(box.maxX(),b[3]),Math.max(box.maxZ(),b[5]));
@@ -104,7 +123,7 @@ public final class SavedStructureIndex {
             // Includes the largest vanilla terrain-adaptation bounding expansion.
             box=box.inflate(12);
             int gap=config.resolve(id).minGapBlocks();
-            Entry entry=new Entry(box,gap);
+            Entry entry=new Entry(box,gap,low,high);
             var area=box.inflate(gap);
             int minX=Math.floorDiv(area.minX(),512),maxX=Math.floorDiv(area.maxX(),512);
             int minZ=Math.floorDiv(area.minZ(),512),maxZ=Math.floorDiv(area.maxZ(),512);

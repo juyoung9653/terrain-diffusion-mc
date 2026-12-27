@@ -2,6 +2,7 @@ package com.github.xandergos.terraindiffusionmc.diagnostic;
 
 import com.github.xandergos.terraindiffusionmc.world.river.RiverGeometry;
 import com.github.xandergos.terraindiffusionmc.world.WorldScaleManager;
+import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSources;
 import com.github.xandergos.terraindiffusionmc.world.river.SurfaceRiverCurrents;
 import com.github.xandergos.terraindiffusionmc.world.river.SurfaceRiverService;
 import com.github.xandergos.terraindiffusionmc.world.river.SurfaceScaleAudit;
@@ -41,6 +42,7 @@ public final class SurfaceRiverProbe {
     private static final List<ChunkPos> sites = new ArrayList<>(), forced = new ArrayList<>();
     private static final java.util.Set<BlockPos> centers = new java.util.HashSet<>();
     private static Map<BlockPos, Integer> expected;
+    private static RealismAudit realism;
     private static int tickingTicks, elapsed;
     private static ItemEntity item;
     private static Vec3 origin, direction;
@@ -61,6 +63,13 @@ public final class SurfaceRiverProbe {
         try {
             if (!WorldSurfaceRiverState.enabled(level)) throw new AssertionError("surface rivers disabled");
             report.put("version", WorldSurfaceRiverState.version(level));
+            var active = level.getChunkSource().getGenerator().getBiomeSource();
+            var td = TerrainDiffusionBiomeSources.find(active);
+            if (td != null && td.independentBiomes()) {
+                report.put("biomeSource", active.getClass().getName());
+                report.put("independentPalette", active.possibleBiomes().stream()
+                        .map(b -> b.unwrapKey().orElseThrow().location().toString()).sorted().toList());
+            }
             report.put("structures", level.getServer().getWorldData().worldGenOptions().generateStructures());
             String window = System.getProperty("td.surfaceWindow");
             if (window != null) {
@@ -73,7 +82,11 @@ public final class SurfaceRiverProbe {
                                 expected = survey.expected();
                                 target = sites.getFirst();
                                 report.put("chunk", List.of(target.x, target.z));
+                                realism = survey.realism();
                                 forceSites(level, survey.curves());
+                                centers.removeAll(survey.stillWater());
+                                if (realism != null) for (var pos : realism.extraSites())
+                                    if (level.setChunkForced(pos.x, pos.z, true)) forced.add(pos);
                             } catch (Throwable failure) {
                                 finish(level, failure);
                             }
@@ -208,7 +221,11 @@ public final class SurfaceRiverProbe {
             if (++elapsed > 2400) throw new AssertionError("chunk tick timeout");
             for (var pos : sites) if (!level.getChunkSource().isPositionTicking(pos.toLong())
                     || !level.isPositionEntityTicking(new BlockPos(pos.getMiddleBlockX(), 64, pos.getMiddleBlockZ()))) return;
+            if (realism != null) for (var pos : realism.extraSites())
+                if (!level.getChunkSource().isPositionTicking(pos.toLong())
+                        || !level.isPositionEntityTicking(new BlockPos(pos.getMiddleBlockX(), 64, pos.getMiddleBlockZ()))) return;
             if (tickingTicks++ == 0) {
+                if (realism != null) realism.start(level,report);
                 var samples = measureSites(level);
                 report.put("initialCount", samples.size());
                 var best = samples.stream().filter(s -> !s.ice && (s.x >> 4) == target.x && (s.z >> 4) == target.z)
@@ -230,6 +247,7 @@ public final class SurfaceRiverProbe {
                 report.put("tickingTicks", tickingTicks - 1);
                 report.put("samples", measureSites(level));
                 report.put("checkedCenters", centers.size());
+                if (realism != null) realism.finish(level,report);
                 if (WorldSurfaceRiverState.version(level) >= 3) {
                     report.put("metrics", SurfaceRiverService.metrics(level));
                     report.put("placementDiagnostics", com.github.xandergos.terraindiffusionmc.world.structure

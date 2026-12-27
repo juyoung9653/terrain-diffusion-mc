@@ -1,0 +1,16 @@
+gradle.projectsEvaluated {
+    def neo = gradle.rootProject.findProject(':neoforge')
+    if (neo == null) return
+    def params = gradle.rootProject.properties
+    neo.sourceSets.main.java.srcDir(new File(gradle.rootProject.rootDir, 'tools/realism/wildlife/java'))
+    neo.extensions.getByName('neoForge').runs.named('server') {
+        gameDirectory = neo.file(params['tdWildlifeDir'])
+    }
+    neo.tasks.named('runServer') {
+        args 'nogui'
+        maxHeapSize = '8G'
+        systemProperty 'td.rivers.surface', 'true'
+        systemProperty 'td.rivers.mode', 'infinite'
+        systemProperty 'td.wildlifeAudit', params['tdWildlifeAudit']
+    }
+}

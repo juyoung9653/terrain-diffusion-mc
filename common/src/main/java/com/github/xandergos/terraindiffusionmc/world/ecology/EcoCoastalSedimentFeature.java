@@ -54,15 +54,17 @@ public final class EcoCoastalSedimentFeature extends Feature<NoneFeatureConfigur
         BlockState silt = BuiltInRegistries.BLOCK.getOptional(IMMERSIVE_WEATHERING_SILT)
                 .orElse(Blocks.CLAY).defaultBlockState();
         int seaLevel = generator.getSeaLevel();
+        boolean independent = source.independentBiomes();
         boolean preserveRiverSand = WorldSurfaceRiverState.version(level.getLevel()) >= 9;
         boolean changed = StreamsWetlandCleanup.clean(level, generator, startX, startZ, protectedPieces);
         for (int localZ = 0; localZ < 16; localZ++) for (int localX = 0; localX < 16; localX++) {
             int x = startX + localX, z = startZ + localZ;
             Bed bed = shallowBed(level, x, z, seaLevel, silt);
-            if (bed == null) bed = bareShore(level, x, z, seaLevel);
+            if (bed == null) bed = bareShore(level, x, z, seaLevel, independent);
             if (bed == null || EcoSurfaceFeature.intersectsSedimentProtection(protectedPieces, bed.pos())) continue;
+            if (independent && bed.depth() > 0 && SurfaceRiverCurrents.get(owner, localX, localZ) != null) continue;
             if (bed.depth() == 0 || bed.state().is(Blocks.GRAVEL)) {
-                changed |= dressMineral(level, samples, bed, protectedPieces);
+                changed |= dressMineral(level, samples, bed, protectedPieces, independent);
                 continue;
             }
             CoastalContext.Sample support = samples.sedimentSample(x, z, level.getSeed());
@@ -90,7 +92,7 @@ public final class EcoCoastalSedimentFeature extends Feature<NoneFeatureConfigur
                     if (river != null && CoastalSubstrate.matchesRiverBed(bed.pos().getY(), bed.depth(),
                             river.bedY(), river.waterY())) continue;
                 }
-                changed |= dressMineral(level, samples, bed, protectedPieces);
+                changed |= dressMineral(level, samples, bed, protectedPieces, independent);
                 continue;
             }
             int sx = x + FeatureEcologyMath.contactOffset(seed ^ 0x53414e4458L, x, z);
@@ -119,23 +121,27 @@ public final class EcoCoastalSedimentFeature extends Feature<NoneFeatureConfigur
         return changed;
     }
 
-    private static Bed bareShore(WorldGenLevel level, int x, int z, int seaLevel) {
+    private static Bed bareShore(WorldGenLevel level, int x, int z, int seaLevel, boolean independent) {
         int y = level.getHeight(Heightmap.Types.WORLD_SURFACE_WG, x, z) - 1;
         if (y < seaLevel - 1 || y > seaLevel + 6) return null;
         BlockPos pos = new BlockPos(x, y, z);
         BlockState cap = level.getBlockState(pos);
-        if (!cap.is(Blocks.SAND) && !cap.is(Blocks.GRAVEL)) return null;
+        if (!cap.is(Blocks.SAND) && !cap.is(Blocks.GRAVEL)
+                && !(independent && (cap.is(Blocks.GRASS_BLOCK) || cap.is(Blocks.DIRT) || cap.is(Blocks.COARSE_DIRT)))) return null;
         return level.getBlockState(pos.above()).isAir() ? new Bed(pos, cap, 0) : null;
     }
 
     private static boolean dressMineral(WorldGenLevel level, CoastalContext samples, Bed bed,
-                                        List<EcoSurfaceFeature.StructureProtection> pieces) {
+                                        List<EcoSurfaceFeature.StructureProtection> pieces, boolean independent) {
         BlockPos pos = bed.pos();
         if (EcoSurfaceFeature.intersectsStructureEnvelope(pieces, pos)) return false;
         var biome = level.getBiome(pos);
         boolean water = biome.is(Biomes.OCEAN) || biome.is(Biomes.COLD_OCEAN);
         boolean shore = biome.is(Biomes.STONY_SHORE) || biome.is(Biomes.BEACH)
-                || biome.unwrapKey().map(key -> GRAVEL_BEACH.equals(key.location())).orElse(false);
+                || (independent ? biome.is(Biomes.SNOWY_BEACH)
+                : biome.unwrapKey().map(key -> GRAVEL_BEACH.equals(key.location())).orElse(false));
+        if (independent) water |= biome.is(Biomes.LUKEWARM_OCEAN) || biome.is(Biomes.WARM_OCEAN)
+                || biome.is(Biomes.FROZEN_OCEAN);
         if (!shore && !water) return false;
         // Leave flowing water and covered columns alone.
         if (bed.depth() > 0) {
@@ -147,8 +153,10 @@ public final class EcoCoastalSedimentFeature extends Feature<NoneFeatureConfigur
         NaturalEcology.SurfaceSample original = samples.surface(x, z);
         if (original == null || original.climate().biomeId() != 0) return false;
         short id = original.terrainBiomeId();
-        CoastalSubstrate.Zone zone;
-        if (id == ShoreClassifier.STONY_SHORE) zone = CoastalSubstrate.Zone.ROCK;
+        CoastalSubstrate.Zone zone = null;
+        if (independent) {
+            if (id >= 0 || ShoreClassifier.isIndependentOcean(id) && bed.depth() == 0) return false;
+        } else if (id == ShoreClassifier.STONY_SHORE) zone = CoastalSubstrate.Zone.ROCK;
         else if (ShoreClassifier.isGravel(id)) zone = CoastalSubstrate.Zone.SHINGLE;
         else if (id == ShoreClassifier.BEACH) zone = CoastalSubstrate.Zone.BEACH;
         else if (water && bed.depth() > 0 && id == 0 && original.elevation() < 0)
@@ -158,10 +166,12 @@ public final class EcoCoastalSedimentFeature extends Feature<NoneFeatureConfigur
         long seed = level.getSeed();
         var support = samples.sedimentSample(x, z, seed);
         if (support.peak() > .03F || !support.nextToMarineBed()) return false;
-        var material = CoastalSubstrate.select(zone, support.rockFraction(), support.gravelFraction(),
-                bed.depth(), seed, x, z);
+        var material = independent
+                ? CoastalSubstrate.independent(id, support.rockFraction(), support.gravelFraction(), bed.depth(), seed, x, z)
+                : CoastalSubstrate.select(zone, support.rockFraction(), support.gravelFraction(), bed.depth(), seed, x, z);
         BlockState target = switch (material) {
             case KEEP -> bed.state();
+            case SAND -> Blocks.SAND.defaultBlockState();
             case GRAVEL -> Blocks.GRAVEL.defaultBlockState();
             case STONE -> Blocks.STONE.defaultBlockState();
             case ANDESITE -> Blocks.ANDESITE.defaultBlockState();

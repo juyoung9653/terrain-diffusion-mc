@@ -38,7 +38,7 @@ public final class SurfaceRiverAtlasTest {
                 int dx = x - Math.clamp(x, x0, x0 + 15), dz = z - Math.clamp(z, z0, z0 + 15);
                 if (dx * dx + dz * dz >= best) continue;
                 var core = source.at(x0, z0);
-                if (!core.plan().touchesChunk(cx, cz)) continue;
+                if (!core.touchesChunk(cx, cz)) continue;
                 for (int j = z0; j < z0 + 16; j++) for (int i = x0; i < x0 + 16; i++) {
                     int d = (x - i) * (x - i) + (z - j) * (z - j);
                     if (d >= best) continue;
@@ -156,7 +156,7 @@ public final class SurfaceRiverAtlasTest {
         assert calls.get() == count;
     }
 
-    // V3 through V9 persist the same terrain inputs. Only the rule version differs.
+    // V3 through V10 persist the same terrain inputs. Only the rule version differs.
     private static void changeVersion(Path path, int expected, int replacement) throws IOException {
         byte[] data;
         try (var in = new GZIPInputStream(Files.newInputStream(path))) {
@@ -167,6 +167,48 @@ public final class SurfaceRiverAtlasTest {
         header.putInt(4, replacement);
         try (var out = new GZIPOutputStream(Files.newOutputStream(path))) {
             out.write(data);
+        }
+    }
+
+    private static void lakes(Path root) throws Exception {
+        var directory = root.resolve("lakes");
+        var settings = new SurfaceRiverTiles.Settings(SETTINGS.seed(), 1, 1, 30, 3);
+        SurfaceRiverTiles.Source source = (x, z, n, spacing, m, weights) -> {
+            for (int i = 0; i < m.length; i++)
+                m[i] = (short) SurfaceLakesTest.BOWL.applyAsInt(x + i % n, z + i / n);
+            Arrays.fill(weights, 1.32f);
+        };
+        for (boolean fresh : new boolean[]{true, false}) {
+            var tiles = new SurfaceRiverTiles(directory, settings, fresh ? source : (x,z,n,s,m,r) -> {
+                throw new AssertionError("Recomputed a saved tile");
+            }, fresh);
+            try (var atlas = new SurfaceRiverAtlas(tiles, HEIGHT)) {
+                assert atlas.version() == 10;
+                assert atlas.horizonGround().applyAsInt(-1, 0) == Integer.MIN_VALUE;
+                for (int x : fresh ? new int[]{-1, 0} : new int[]{0, -1}) {
+                    var core = atlas.request(atlas.key(x, 0)).get(30, TimeUnit.SECONDS);
+                    var water = core.column(x, 0);
+                    assert water.waterY() == 68 && water.groundY() < water.waterY() : water;
+                    assert core.touchesChunk(x >> 4, 0);
+                    assert atlas.horizonGround().applyAsInt(x, 0) == (0x40000000 | 69);
+                    assert core.liner(x, 0, water.sealY()) <= water.groundY() - 2;
+                    if (x == 0) {
+                        var river = new RiverGeometry.Column(true, 62, 64, 68, 4, 60);
+                        assert core.combine(7, 0, river).waterY() == 68;
+                        assert core.combine(8, 0, river).waterY() == 67;
+                        assert core.combine(18, 0, river) == river;
+                    }
+                }
+                assert atlas.knownLakes().size() == 1;
+            }
+        }
+        // An existing profile-3 marker keeps its old drainage algorithm.
+        var saved = root.resolve("p3-before-lakes");
+        new SurfaceRiverTiles(saved, settings, source, true);
+        changeVersion(saved.resolve("infinite.bin.gz"), 10, 9);
+        try (var old = new SurfaceRiverAtlas(new SurfaceRiverTiles(saved, settings, source, false), HEIGHT)) {
+            assert old.version() == 9;
+            assert old.request(old.key(-1, 0)).get(30, TimeUnit.SECONDS).lakes() == SurfaceLakes.EMPTY;
         }
     }
 
@@ -195,7 +237,7 @@ public final class SurfaceRiverAtlasTest {
             new SurfaceRiverTiles(directory, SETTINGS, SurfaceRiverAtlasTest::sample, false).get(0, 0);
             throw new AssertionError("Mixed v" + version + "/v" + SurfaceRiverTiles.VERSION + " terrain accepted");
         } catch (IOException expected) { }
-        changeVersion(marker, version, SurfaceRiverTiles.VERSION + 1);
+        changeVersion(marker, version, SurfaceRiverTiles.LAKES + 1);
         try {
             new SurfaceRiverTiles(directory, SETTINGS, SurfaceRiverAtlasTest::sample, false);
             throw new AssertionError("Unknown river version accepted");
@@ -230,6 +272,7 @@ public final class SurfaceRiverAtlasTest {
         Path temp = Files.createTempDirectory("td-surface-atlas-");
         try {
             verify(temp);
+            lakes(temp);
             legacy(temp, 3);
             legacy(temp, 4);
             legacy(temp, 5);

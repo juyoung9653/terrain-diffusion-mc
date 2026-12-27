@@ -1,0 +1,55 @@
+{
+  "roundLimit": 3,
+  "requiredDetailViews": [],
+  "labels": {
+    "peaks": "설산과 골짜기",
+    "coast": "해안 절벽",
+    "winter": "추운 산지의 숲",
+    "basin": "골짜기에 고인 호수"
+  },
+  "seed": "8984794872968810960",
+  "scale": 1,
+  "profile": 3,
+  "baseCase": "r11c-p3",
+  "baselineSites": [
+    "peaks",
+    "coast",
+    "winter",
+    "basin"
+  ],
+  "reference": [
+    "tools/realism/fixtures/independent/sights.json",
+    "tools/realism/fixtures/completion/sights.json",
+    "tools/realism/fixtures/independent/caves.json",
+    "build/realism/completion/r11c/new-saves.json",
+    "build/realism/completion/r11c/extra-saves.json",
+    "build/realism/completion/r11c/new-lakes.json",
+    "build/realism/compare/r11c/photos-p3/photos.html"
+  ],
+  "expectation": [
+    "네 곳의 원래 높이와 수계를 유지한다. 숲과 지표 재료는 달라질 수 있다.",
+    "추운 숲과 산지 숲의 나무 높이와 숲 밀도가 능선과 골짜기를 따라 변한다. 잘린 듯한 경계나 뜬 나무가 보이지 않는다.",
+    "해안 절벽을 따라 자갈과 모래가 자연스럽게 이어진다. 설산과 호수 분지의 지표와 원경에 새 구멍이나 단차가 없다.",
+    "원본 모드와 지표 팩을 뺀 월드에서 외부 바이옴이 저장되지 않고 실제 동굴 안에서 여섯 종류를 모두 찾는다."
+  ],
+  "suspects": [
+    "지형의 높이와 수계 입력",
+    "지하수 깊이와 바람에 따른 나무 및 지표 선택",
+    "바다에 노출되는 정도와 경사에 따른 모래와 자갈 선택",
+    "지하 깊이, 기온, 지질, 지하수에 따른 동굴 배치"
+  ],
+  "disprove": [
+    "기본 높이가 다르면 장식보다 지형 입력을 먼저 확인한다.",
+    "바이옴과 실제 나무·표토가 다르면 식생 생성 순서와 나중에 추가되는 모드 장식을 추적한다.",
+    "일부 지하 공간이 지정 범위 안에서 일치하지 않으면 규칙과 저장된 격자 양쪽을 확인한다."
+  ],
+  "protocol": "기본 검토는 같은 시드와 시점에서 지형과 식생을 모의 비교한다. 네 곳의 저장 블록과 예상값을 구분한다. 동굴은 열린 공간과 저장 바이옴을 대조한다. 플레이어가 요청한 사진이나 게임에서만 보이는 효과는 맑은 정오에 같은 구도로 확인한다.",
+  "observations": [
+    "겨울 숲 6080열과 분지 구름숲 496열에 Terralith 바이옴이 선택됐다.",
+    "해안은 바다와 육지의 접합을, 설산은 기존 산맥 높이와 윤곽을 대조한다."
+  ],
+  "omitted": [
+    "지난 산지와 평야에서는 Terralith 숲이 관측되지 않았다.",
+    "고산 호수의 원래 높이는 같은 산지의 저장 자료로 대조한다."
+  ]
+}

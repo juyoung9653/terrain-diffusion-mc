@@ -1,0 +1,47 @@
+{
+  "roundLimit": 3,
+  "requiredDetailViews": [],
+  "labels": {
+    "peaks": "설산과 골짜기",
+    "prior": "지난 시안의 산지",
+    "coast": "해안 절벽",
+    "divide": "산악 호수와 능선",
+    "plain": "평야 대조 지점",
+    "winter": "추운 산지의 숲",
+    "basin": "골짜기에 고인 호수"
+  },
+  "seed": "8984794872968810960",
+  "scale": 1,
+  "profile": 3,
+  "baseCase": "ranges-a-p3",
+  "baselineSites": [
+    "peaks",
+    "prior",
+    "coast",
+    "divide",
+    "plain"
+  ],
+  "reference": [
+    "tools/realism/fixtures/ranges/sights.json",
+    "build/realism/completion/old-saves.json",
+    "build/realism/completion/unchanged.json",
+    "build/realism/completion/lakes.json"
+  ],
+  "expectation": [
+    "산맥과 해안, 평야의 원본 높이는 앞서 고른 산지 시안과 같다. 지표의 물과 수목은 달라질 수 있다.",
+    "바위 능선 옆 분지에 산악 호수나 얼음이 보인다. 시험 지점인 X 1654, Z 228 주변의 호수는 가장자리에서 땅과 자연스럽게 만난다.",
+    "눈 덮인 숲과 다른 지표 바이옴이 급격한 사각 경계 없이 이어진다. 바위와 나무가 물 위에 떠 있지 않다.",
+    "원경이 가까운 산이나 건물을 덮지 않는다. 먼 곳의 구멍, 겹친 능선과 끊긴 숲을 확인한다."
+  ],
+  "suspects": [
+    "강과 호수의 수위가 만날 때 생기는 단차",
+    "지역 기온과 습도를 읽는 단계",
+    "원경을 그릴 때 Voxy가 채운 픽셀과 빈 곳을 구분하는 단계"
+  ],
+  "disprove": [
+    "같은 모델에서 기본 높이가 달라졌다면 수면과 장식보다 높이 계산부터 확인한다.",
+    "지표 물의 높이가 같아도 부유물이 보이면 지표 이후 식생과 구조물 배치를 추적한다.",
+    "새 지형이 화면에 그려지기 전부터 같은 문제가 있으면 원경 효과와 구분한다."
+  ],
+  "protocol": "모든 곳에서 맑은 정오, 항공 사진 다음 사선 사진을 한 장씩 본다. 처음 다섯 곳은 이전 시안과 같은 구도다. 지표 강 자료와 청크는 새로 만든다. 외관은 플레이어가 판정한다."
+}

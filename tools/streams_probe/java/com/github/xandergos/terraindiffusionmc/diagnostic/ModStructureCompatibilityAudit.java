@@ -62,7 +62,7 @@ public final class ModStructureCompatibilityAudit {
                 Holder<Biome> target = required(biomes, entry.getValue(), "mapped biome");
                 Predicate<Holder<Biome>> original = structure.value().biomes()::contains;
                 Predicate<Holder<Biome>> effective = InstanceStructureCompatibility.validBiomes(source,
-                        entry.getKey(), original);
+                        entry.getKey(), structure.value(), original);
                 boolean retainedSet = state.possibleStructureSets().stream().anyMatch(set ->
                         set.value().structures().stream().anyMatch(candidate -> candidate.structure().equals(structure)));
                 boolean placement = !state.getPlacementsForStructure(structure).isEmpty();

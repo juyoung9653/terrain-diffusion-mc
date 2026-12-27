@@ -1,0 +1,9 @@
+{
+  "required": false,
+  "minVersion": "0.8",
+  "package": "com.github.xandergos.terraindiffusionmc.mixin.horizon",
+  "compatibilityLevel": "JAVA_21",
+  "plugin": "com.github.xandergos.terraindiffusionmc.client.horizon.HorizonMixinPlugin",
+  "client": ["VoxyHorizonMixin"],
+  "injectors": {"defaultRequire": 0}
+}

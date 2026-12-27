@@ -3,6 +3,7 @@ package com.github.xandergos.terraindiffusionmc;
 import com.github.xandergos.terraindiffusionmc.compat.greeneries.GreeneriesNativeVegetationModifier;
 import com.github.xandergos.terraindiffusionmc.compat.lush.LushEcologyVegetationModifier;
 import com.github.xandergos.terraindiffusionmc.compat.hybridaquatic.HybridAquaticContinentalnessDensityFunction;
+import com.github.xandergos.terraindiffusionmc.world.geology.CaveMinerals;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
@@ -56,12 +57,13 @@ public class TerrainDiffusionMc {
                                 : com.github.xandergos.terraindiffusionmc.world.river.NaturalRiverProfile.LEGACY_ADAPTER_VERSION);
         modEventBus.addListener(this::onRegister);
         modEventBus.addListener(this::onAddPacks);
+        SurfaceRiverCurrentSync.register(modEventBus);
+        AtmosphereSync.register(modEventBus);
         TerrainDiffusionLifecycle.bootstrap(FMLPaths.CONFIGDIR.get(), FMLPaths.GAMEDIR.get());
 
         NeoForge.EVENT_BUS.addListener(this::onServerStarting);
-        if (Boolean.getBoolean("td.inference.directionalPrefetch"))
-            NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.event.tick.ServerTickEvent.Post event) ->
-                    TerrainDiffusionLifecycle.onPlayerMovementSample(event.getServer()));
+        NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.event.tick.ServerTickEvent.Post event) ->
+                TerrainDiffusionLifecycle.onPlayerMovementSample(event.getServer()));
         NeoForge.EVENT_BUS.addListener(this::onLevelLoad);
         NeoForge.EVENT_BUS.addListener(this::onServerStopping);
         NeoForge.EVENT_BUS.addListener(this::onServerStopped);
@@ -70,6 +72,19 @@ public class TerrainDiffusionMc {
 
 
     private void onAddPacks(net.neoforged.neoforge.event.AddPackFindersEvent event) {
+        // Opt-in for new worlds. The biome source persists its choices in level.dat.
+        event.addPackFinders(ResourceLocation.fromNamespaceAndPath(FML_MOD_ID, "compat/td_independent"),
+                net.minecraft.server.packs.PackType.SERVER_DATA,
+                net.minecraft.network.chat.Component.translatable("pack.terrain-diffusion-mc.independent"),
+                net.minecraft.server.packs.repository.PackSource.BUILT_IN, false,
+                net.minecraft.server.packs.repository.Pack.Position.TOP);
+        if (net.neoforged.fml.ModList.get().isLoaded("terralith")) {
+            event.addPackFinders(ResourceLocation.fromNamespaceAndPath(FML_MOD_ID, "compat/td_realism"),
+                    net.minecraft.server.packs.PackType.SERVER_DATA,
+                    net.minecraft.network.chat.Component.translatable("pack.terrain-diffusion-mc.realism_legacy"),
+                    net.minecraft.server.packs.repository.PackSource.BUILT_IN, false,
+                    net.minecraft.server.packs.repository.Pack.Position.TOP);
+        }
         // T&T replaces these vanilla tags after TD's ordinary mod resources load.
         // Append through a separately ordered pack, so all tag consumers agree.
         // Keep the pack discoverable after T&T is removed from an existing world.
@@ -100,6 +115,8 @@ public class TerrainDiffusionMc {
     }
 
     private void onRegister(RegisterEvent event) {
+        event.register(Registries.BLOCK, helper -> CaveMinerals.registerBlocks(helper::register));
+        event.register(Registries.ITEM, helper -> CaveMinerals.registerItems(helper::register));
         event.register(Registries.BIOME_SOURCE, helper ->
                 TerrainDiffusionLifecycle.registerBiomeSourceCodecs(helper::register));
         event.register(Registries.DENSITY_FUNCTION_TYPE, helper -> {

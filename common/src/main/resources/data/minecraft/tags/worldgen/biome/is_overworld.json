@@ -27,6 +27,7 @@
     "terrain-diffusion-mc:ecology/reed_marsh",
     "terrain-diffusion-mc:ecology/freshwater_swamp",
     "terrain-diffusion-mc:ecology/mangrove_swamp",
-    "terrain-diffusion-mc:ecology/riparian_forest"
+    "terrain-diffusion-mc:ecology/riparian_forest",
+    "#terrain-diffusion-mc:subterranean"
   ]
 }

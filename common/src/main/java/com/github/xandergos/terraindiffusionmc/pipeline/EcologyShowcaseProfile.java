@@ -37,8 +37,7 @@ public final class EcologyShowcaseProfile {
 
     /** Only land ecology is fixed: native hydrology must still see oceans and shores. */
     public static boolean retainsTerrainBiome(short terrainBiomeId) {
-        return TerralithBiomeClassifier.isOcean(terrainBiomeId)
-                || terrainBiomeId == -1 || terrainBiomeId == -2 || terrainBiomeId == -3;
+        return terrainBiomeId < 0 || terrainBiomeId > 0 && TerralithBiomeClassifier.isOcean(terrainBiomeId);
     }
 
     public static boolean isVanillaOcean(short biomeId) {

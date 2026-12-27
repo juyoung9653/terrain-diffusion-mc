@@ -28,6 +28,8 @@ public final class LocalTerrainProviderCacheTest {
                 });
             }
             cacheOnlyWeatherRead(provider);
+            independentBiomes(provider);
+            prefetchReference(provider);
             rechecksCompletedAfterOptimisticMiss(provider);
             concurrentMissesJoin(provider);
             invalidationDoesNotPublishOrRemoveReplacement(provider);
@@ -49,6 +51,151 @@ public final class LocalTerrainProviderCacheTest {
             System.out.println("PASS recent tile: bounds/scale, clear, eviction, amortized recency, exact hit metrics, full-tile coalescing/invalidation, preview isolation, seed changes, closed provider, same-seed reopen");
             System.out.println("PASS LocalTerrainProviderCacheTest: completed race, pending coalescing, generation invalidation, 512-entry bound, native-reference reuse/upgrade/byte bounds/invalidation, request-shape-dependent scales1..6 exact height/biome/ecology parity, fast ground profile/cursor lifecycle, queued ground promotion");
         } finally { LocalTerrainProvider.shutdownAll(); }
+    }
+
+    private static void independentBiomes(LocalTerrainProvider provider) {
+        WorldScaleManager.profile = 3;
+        try {
+            for (int scale : new int[]{1, 3, 6}) {
+                WorldScaleManager.scale = scale;
+                LocalTerrainProvider.init(0);
+                var prior = provider.fetchHeightmap(-256, 0, 0, 256);
+                check(prior.terralithBiomeIds != null, "legacy profile 3 still classifies Terralith");
+                LocalTerrainProvider.init(0, true);
+                var partial = provider.fetchBiomeHeightmap(-256, 240, -240, 256);
+                var tile = provider.fetchHeightmap(-256, 0, 0, 256);
+                check(partial.terralithBiomeIds == null && tile.terralithBiomeIds == null,
+                        "independent mode allocated external palette");
+                check(Arrays.deepEquals(prior.heightmap, tile.heightmap)
+                        && Arrays.deepEquals(prior.wetlandWaterLevels, tile.wetlandWaterLevels)
+                        && Arrays.deepEquals(prior.biomeIds, tile.biomeIds), "independence changed terrain or water");
+                int waters = 0, land = 0, cooled = 0;
+                for (int z = 0; z < 256; z++) for (int x = 0; x < 256; x++) {
+                    short id = tile.ecology.terrainBiomeId(x, z);
+                    check(id <= 0, "non-TD class label");
+                    if (id == 0) land++;
+                    if (ShoreClassifier.isIndependentOcean(id)) waters++;
+                    check((id == 0) == (tile.ecology.biomeId(x, z) != 0), "lost land/water assignment");
+                    var old = prior.ecology.sample(x, z);
+                    var climate = tile.ecology.sample(x, z);
+                    check(old.slope() == climate.slope() && old.moisture() == climate.moisture(),
+                            "lapse changed rainfall or terrain");
+                    if (ShoreClassifier.isIndependentOcean(id))
+                        check(Math.abs(climate.temperature() - EcologyClassifier.independentTemperature(0, 16, 650, 144))
+                                < .001f, "ocean applied lapse below sea level");
+                    if (climate.temperature() < 14 && old.temperature() >= 14) cooled++;
+                    if (z < 16 && x >= 240) check(id == partial.ecology.terrainBiomeId(x - 240, z)
+                            && climate.equals(partial.ecology.sample(x - 240, z))
+                            && tile.heightmap[z][x] == partial.heightmap[z][x - 240], "partial mismatch");
+                }
+                check(waters > 0 && land > 0, "fixture must contain both land and sea");
+                // At scale 6 the smaller native area contains only low coastal hills.
+                if (scale == 1) check(cooled > 0, "independent climate never escaped the legacy two-degree cap");
+                check(tile.column(0, 0).terralithBiomeIds == null, "locate witness resolves external cache");
+                try (var preview = LocalTerrainProvider.createPreviewSession(0, scale, 3, false)) {
+                    preview.run(() -> check(LocalTerrainProvider.getInstance().fetchHeightmap(0, 0, 16, 16)
+                            .terralithBiomeIds != null, "legacy creation preview inherited gameplay biome mode"));
+                }
+                check(provider.fetchHeightmap(-256, 0, 0, 256) == tile, "preview changed gameplay mode");
+                LocalTerrainProvider.init(0);
+                check(Arrays.deepEquals(prior.terralithBiomeIds, provider.fetchHeightmap(-256, 0, 0, 256)
+                        .terralithBiomeIds), "same-seed reload retained independent cache");
+                try (var preview = LocalTerrainProvider.createPreviewSession(0, scale, 3, true)) {
+                    preview.run(() -> check(LocalTerrainProvider.getInstance().fetchHeightmap(0, 0, 16, 16)
+                            .terralithBiomeIds == null, "independent creation preview inherited legacy mode"));
+                }
+            }
+            WorldScaleManager.scale = 1;
+            WorldPipeline.wetlandFixture = true;
+            LocalTerrainProvider.init(321);
+            var basin = provider.fetchHeightmap(-256, 0, 0, 256);
+            LocalTerrainProvider.init(321, true);
+            var independent = provider.fetchHeightmap(-256, 0, 0, 256);
+            check(waterColumns(basin) > 0 && Arrays.deepEquals(basin.heightmap, independent.heightmap)
+                    && Arrays.deepEquals(basin.wetlandWaterLevels, independent.wetlandWaterLevels),
+                    "independent climate changed wetland cuts or water");
+            // Same valley below a cold high plateau. Ecological suitability now
+            // crosses the flood threshold but must not redraw the water table.
+            WorldPipeline.coldPlateau = true;
+            LocalTerrainProvider.init(321);
+            var frozen = provider.fetchHeightmap(-256, 0, 0, 256);
+            LocalTerrainProvider.init(321, true);
+            var thawed = provider.fetchHeightmap(-256, 0, 0, 256);
+            check(waterColumns(frozen) == 0 && frozen.ecology.sample(248, 8).wetness() == 0
+                    && thawed.ecology.sample(248, 8).wetness() > .9f,
+                    "valley fixture must cross the wetland threshold");
+            check(Arrays.deepEquals(frozen.heightmap, thawed.heightmap)
+                    && Arrays.deepEquals(frozen.wetlandWaterLevels, thawed.wetlandWaterLevels),
+                    "warming a valley cannot add new cuts or water planes");
+            System.out.println("PASS independent profile 3: scales 1/3/6, level and preview isolation, regional climate, unchanged terrain and wetland water");
+        } finally {
+            WorldPipeline.coldPlateau = false;
+            WorldPipeline.wetlandFixture = false;
+            WorldScaleManager.profile = 2;
+            WorldScaleManager.scale = 1;
+            LocalTerrainProvider.init(0);
+        }
+    }
+
+    private static void prefetchReference(LocalTerrainProvider provider) throws Exception {
+        System.clearProperty("td.inference.legacySampling");
+        check(!provider.directionalPrefetchEnabled(), "legacy world retains default");
+        check(!provider.tryIdleOverview(-128,-128,128,128,1,1,true,unused -> {}),
+                "legacy worlds never schedule an overview");
+        WorldScaleManager.profile = 3;
+        WorldScaleManager.fastGroundSampling = true;
+        var player = java.util.UUID.randomUUID();
+        try {
+            for (int scale : new int[]{1, 3}) {
+                WorldScaleManager.scale = scale;
+                LocalTerrainProvider.init(0);
+                check(provider.directionalPrefetchEnabled(), "profile 3 enables prefetch");
+                var expected = provider.fetchHeightmap(0,256,256,512);
+                LocalTerrainProvider.clearCache();
+                WorldPipeline.release = new CountDownLatch(1);
+                WorldPipeline.entered = new CountDownLatch(1);
+                int before = WorldPipeline.calls.get();
+                for (int x : new int[]{44,54,64}) provider.samplePlayerFocus(player,x,8,160,1,0);
+                try {
+                    check(WorldPipeline.entered.await(5,TimeUnit.SECONDS), "idle admission");
+                    check(!provider.tryIdleOverview(-128,-128,128,128,scale,1,true,unused -> {}),
+                            "horizon cannot queue behind inference");
+                    check(provider.horizonView(scale).sample(320,8) == null,
+                            "horizon must not wait for a pending prefetched tile");
+                } finally { WorldPipeline.release.countDown(); }
+                WorldPipeline.entered = null;
+                var overview = new CompletableFuture<WorldPipeline.CoarseOverview>();
+                long deadline = System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
+                while (!provider.tryIdleOverview(-256,-128,768,512,scale,1,true,overview::complete)) {
+                    check(System.nanoTime() < deadline,"idle overview not admitted");
+                    Thread.sleep(1);
+                }
+                var coarse = overview.get(5,TimeUnit.SECONDS);
+                check(coarse.climate().sample(767,511).temperature() > 0,"overview contains the requested edge");
+                var horizon = provider.horizonView(scale);
+                check(horizon.sample(320,8) != null && horizon.sample(-320,8) == null,
+                        "horizon reuses completed directional ground without creating a missing tile");
+                var ground = provider.fetchGroundHeightmap(0,256,256,512);
+                var full = provider.fetchHeightmap(0,256,256,512);
+                check(provider.horizonView(scale).sample(320,8).meters() == full.heightmap[8][64],
+                        "classified terrain wins over prediction");
+                check(WorldPipeline.calls.get() == before + 1, "one speculative read serves fast ground and complete tiles");
+                check(Arrays.deepEquals(expected.heightmap, ground.heightmap)
+                        && Arrays.deepEquals(expected.biomeIds, full.biomeIds)
+                        && Arrays.deepEquals(expected.heightmap, full.heightmap), "prefetch terrain parity");
+            }
+            System.setProperty("td.inference.directionalPrefetch", "false");
+            check(!provider.directionalPrefetchEnabled(), "profile 3 explicit opt-out");
+        } finally {
+            WorldPipeline.entered = null;
+            WorldPipeline.release = null;
+            System.clearProperty("td.inference.directionalPrefetch");
+            WorldScaleManager.scale = 1;
+            WorldScaleManager.profile = 2;
+            WorldScaleManager.fastGroundSampling = false;
+            System.setProperty("td.inference.legacySampling", "false");
+            LocalTerrainProvider.init(0);
+        }
     }
 
     private static void completeTileDefaultReusesInterleavedRegions(LocalTerrainProvider provider) {

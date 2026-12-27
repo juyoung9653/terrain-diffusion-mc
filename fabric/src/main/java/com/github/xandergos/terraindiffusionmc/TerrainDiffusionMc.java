@@ -1,5 +1,6 @@
 package com.github.xandergos.terraindiffusionmc;
 
+import com.github.xandergos.terraindiffusionmc.world.geology.CaveMinerals;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
@@ -17,6 +18,8 @@ public class TerrainDiffusionMc implements ModInitializer {
     @Override
     public void onInitialize() {
         LOG.info("Initializing terrain-diffusion-mc");
+        CaveMinerals.registerBlocks((id, block) -> Registry.register(BuiltInRegistries.BLOCK, id, block));
+        CaveMinerals.registerItems((id, item) -> Registry.register(BuiltInRegistries.ITEM, id, item));
         com.github.xandergos.terraindiffusionmc.world.river.WorldSurfaceRiverState.setStreamsPresent(
                 FabricLoader.getInstance().isModLoaded("streamsreflowing"));
         TerrainDiffusionLifecycle.registerBiomeSourceCodecs((id, codec) -> Registry.register(BuiltInRegistries.BIOME_SOURCE, id, codec));
@@ -28,8 +31,7 @@ public class TerrainDiffusionMc implements ModInitializer {
             if (!TerrainDiffusionLifecycle.isPreviewServer(server)) TerrainDiffusionLifecycle.onServerStarting();
         });
         ServerWorldEvents.LOAD.register((server, world) -> TerrainDiffusionLifecycle.onWorldLoad(world));
-        if (Boolean.getBoolean("td.inference.directionalPrefetch"))
-            net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents.END_SERVER_TICK.register(TerrainDiffusionLifecycle::onPlayerMovementSample);
+        net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents.END_SERVER_TICK.register(TerrainDiffusionLifecycle::onPlayerMovementSample);
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
             if (!TerrainDiffusionLifecycle.isPreviewServer(server)) TerrainDiffusionLifecycle.onServerStopping(server);
         });

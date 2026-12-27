@@ -70,7 +70,7 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
                             .forGetter(source -> source.undergroundRiverVersion),
                     Codec.intRange(1, 2).optionalFieldOf("underground_profile_version", 1)
                             .forGetter(source -> source.undergroundProfileVersion),
-                    Codec.intRange(1, 2).optionalFieldOf("biome_profile", 1)
+                    Codec.intRange(1, 3).optionalFieldOf("biome_profile", 1)
                             .forGetter(source -> source.biomeProfile)
             ).apply(instance, instance.stable(TerrainDiffusionBiomeSource::new)));
 
@@ -90,6 +90,9 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
     private volatile TerralithBiomeClassifier.CaveRegions caveRegions;
     private static final boolean SEEDED_CAVE_REGIONS = Boolean.getBoolean("td.worldgen.experimentalCaveRegions");
     private final OptionalBiomeOverlay regionalOverlay;
+    private final Map<Short, Holder<Biome>> independentCoasts;
+    private final IndependentCaves independentCaves;
+    private volatile Integer boundFloor;
     private final Set<Holder<Biome>> caveBiomes;
     private LocateMemory locateMemory;
 
@@ -106,11 +109,14 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
         return locateMemory.samples();
     }
 
-    boolean fastLocateIsCave(Holder<Biome> biome) { return caveBiomes.contains(biome); }
+    boolean fastLocateIsCave(Holder<Biome> biome) {
+        return independentCaves != null ? independentCaves.contains(biome) : caveBiomes.contains(biome);
+    }
 
     /** Locate-only producer palette. Do not narrow Minecraft's advertised possibleBiomes:
      * that set is also consumed by structure placement, features and biome injectors. */
     public Set<Holder<Biome>> locatePalette(BiomeSource active) {
+        if (independentBiomes()) return TerrainDiffusionBiomeSources.locateOutputs(active, this, possibleBiomes());
         var outputs = new java.util.HashSet<Holder<Biome>>();
         boolean showcase = !ecologyShowcase.isEmpty();
         biomeIdMap.forEach((id, holder) -> {
@@ -190,11 +196,12 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
             throw new IllegalArgumentException("Deep profile requires underground terrain");
         if (underground && undergroundRivers && (undergroundRiverVersion == 3) != (undergroundProfileVersion == 2))
             throw new IllegalArgumentException("Underground river V3 requires geology profile V2 and vice versa");
-        if (naturalBiomes && !terralith) throw new IllegalArgumentException("natural_biomes requires terralith=true and the compatibility pack");
+        if (naturalBiomes && !terralith && biomeProfile != 3)
+            throw new IllegalArgumentException("Natural profiles 1 and 2 require terralith=true and the compatibility pack");
         if (!ecologyShowcase.isEmpty() && (!naturalBiomes || !EcologyClassifier.BIOMES.contains(ecologyShowcase)))
             throw new IllegalArgumentException("ecology_showcase requires natural_biomes and a known ecology biome");
         this.biomeLookup = biomeLookup;
-        this.regionalOverlay = new OptionalBiomeOverlay(biomeLookup);
+        if (biomeProfile == 3 && !naturalBiomes) throw new IllegalArgumentException("Realism requires natural_biomes");
         this.terralith = terralith;
         this.naturalBiomes = naturalBiomes;
         this.ecologyShowcase = ecologyShowcase;
@@ -203,6 +210,8 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
         this.undergroundRiverVersion = undergroundRiverVersion;
         this.undergroundProfileVersion = undergroundProfileVersion;
         this.biomeProfile = biomeProfile;
+        // No tag queries, regional palette, or optional holder creation in an independent world.
+        this.regionalOverlay = independentBiomes() ? null : new OptionalBiomeOverlay(biomeLookup, biomeProfile == 3);
         this.undergroundScale = undergroundScale;
         Map<Integer, Holder<Biome>> ecological = new HashMap<>();
         if (naturalBiomes) {
@@ -218,6 +227,27 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
             entries.put(ShoreClassifier.SNOWY_BEACH, biomeLookup.getOrThrow(Biomes.SNOWY_BEACH));
             entries.put(ShoreClassifier.STONY_SHORE, biomeLookup.getOrThrow(Biomes.STONY_SHORE));
         }
+        if (independentBiomes()) {
+            // The beach holder controls spawns and structure tags. Shingle is a block-level material.
+            entries.put(ShoreClassifier.SHINGLE, entries.get(ShoreClassifier.BEACH));
+            entries.put(ShoreClassifier.FROZEN, biomeLookup.getOrThrow(Biomes.FROZEN_OCEAN));
+            entries.put(ShoreClassifier.COLD, biomeLookup.getOrThrow(Biomes.COLD_OCEAN));
+            entries.put(ShoreClassifier.TEMPERATE, biomeLookup.getOrThrow(Biomes.OCEAN));
+            entries.put(ShoreClassifier.LUKEWARM, biomeLookup.getOrThrow(Biomes.LUKEWARM_OCEAN));
+            entries.put(ShoreClassifier.WARM, biomeLookup.getOrThrow(Biomes.WARM_OCEAN));
+            entries.put(ShoreClassifier.DEEP_FROZEN, biomeLookup.getOrThrow(Biomes.DEEP_FROZEN_OCEAN));
+            entries.put(ShoreClassifier.DEEP_COLD, biomeLookup.getOrThrow(Biomes.DEEP_COLD_OCEAN));
+            entries.put(ShoreClassifier.DEEP_TEMPERATE, biomeLookup.getOrThrow(Biomes.DEEP_OCEAN));
+            entries.put(ShoreClassifier.DEEP_LUKEWARM, biomeLookup.getOrThrow(Biomes.DEEP_LUKEWARM_OCEAN));
+            this.independentCoasts = Map.copyOf(entries);
+            this.independentCaves = ecologyShowcase.isEmpty() ? new IndependentCaves(biomeLookup) : null;
+            this.terralithBiomes = Map.of();
+            this.caveBiomes = Set.of();
+            this.biomeIdMap = Map.of();
+            return;
+        }
+        this.independentCoasts = Map.of();
+        this.independentCaves = null;
         if (terralith) {
             // Fail during world loading if the required pack is missing, rather
             // than silently generating a different world in unexplored chunks.
@@ -235,20 +265,40 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
     }
 
     public boolean naturalBiomes() { return naturalBiomes; }
+    public final boolean independentBiomes() { return naturalBiomes && biomeProfile == 3 && !terralith; }
     public boolean hasRegionalModBiomes() {
-        return ecologyShowcase.isEmpty() && regionalOverlay.possible().findAny().isPresent();
+        return regionalOverlay != null && ecologyShowcase.isEmpty() && regionalOverlay.possible().findAny().isPresent();
     }
     public void bindRegionalSurfaces(net.minecraft.core.RegistryAccess registries) {
-        regionalMapleFloor = RegionalSurfaceRules.mapleFloor(registries);
+        if (regionalOverlay != null) regionalMapleFloor = RegionalSurfaceRules.mapleFloor(registries);
     }
     public net.minecraft.world.level.levelgen.SurfaceRules.RuleSource regionalMapleFloor() { return regionalMapleFloor; }
     public boolean usesDryGrove() { return !naturalBiomes && !terralith && biomeProfile >= 2; }
     public int naturalTerrainProfile() { return naturalBiomes ? biomeProfile : 0; }
+    /** The resolved, synced tag members for diagnostics. Query only after registry binding. */
+    public List<String> regionalBiomeIds() {
+        if (regionalOverlay == null) return List.of();
+        return regionalOverlay.possible().map(h -> h.unwrapKey().orElseThrow().location().toString()).sorted().toList();
+    }
     public boolean underground() { return underground; }
     public boolean undergroundRivers() { return undergroundRivers; }
     public int undergroundRiverVersion() { return undergroundRiverVersion; }
     public int undergroundProfileVersion() { return undergroundProfileVersion; }
     public String ecologyShowcase() { return ecologyShowcase; }
+
+    public void bindTerrainFloor(int minY) {
+        if (independentBiomes()) boundFloor = minY;
+    }
+
+    private Holder<Biome> independentCave(int x, int y, int z, int groundY,
+                                           EcologyClassifier.Sample climate, short metres) {
+        int scale = underground ? undergroundScale() : WorldScaleManager.getCurrentScale();
+        // Creation previews have no server level yet. Use the shipped dimension heights there.
+        Integer bound = boundFloor;
+        int floor = bound != null ? bound : underground ? Math.max(-1968, -64 - 336 * scale) : -64;
+        return independentCaves.select(LocalTerrainProvider.getSeed(), x, y, z, scale, floor, groundY,
+                climate.temperature(), climate.moisture(), climate.slope(), metres);
+    }
 
     /** Called on world load, before async generation; the codec preserves this identity. */
     public synchronized void bindUndergroundScale(int scale) {
@@ -293,12 +343,22 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
             com.github.xandergos.terraindiffusionmc.pipeline.BroadEcologyClimate climate,
             CoarseBiomeHints hints) {
         if (naturalBiomes) {
-            if (!ecologyShowcase.isEmpty()) return showcaseBiome();
+            if (!independentBiomes() && !ecologyShowcase.isEmpty()) return showcaseBiome();
             var v = climate.sample(x, z);
+            if (independentBiomes()) {
+                float estimate = climate.estimatedElevation(x, z);
+                if (estimate < 0) return independentCoasts.get(ShoreClassifier.ocean(estimate,
+                        EcologyClassifier.independentTemperature(estimate, v.temperature(), v.precipitation(), v.elevation())));
+                var land = EcologyClassifier.select(x, z, estimate, 0, false,
+                        v.temperature(), v.precipitation(), v.elevation(), true);
+                return locateLandHint(land.sample().biomeId(), x, z);
+            }
             var selection = EcologyClassifier.select(x, z, v.elevation(), 0, false,
                     v.temperature(), v.precipitation(), v.elevation());
-            return regionalOverlay.select(selection.terrainBiomeId() != 0 ? terralithBiomes.get(selection.terrainBiomeId())
-                    : ecologicalBiomes.get(selection.sample().biomeId()), x, z);
+            if (selection.terrainBiomeId() != 0)
+                return regionalOverlay.select(terralithBiomes.get(selection.terrainBiomeId()), x, z);
+            int id = selection.sample().biomeId();
+            return regionalOverlay.selectLand(ecologicalBiomes.get(id), x, z, id, selection.sample(), v.elevation());
         }
         Holder<Biome> hint = terralith ? terralithBiomes.get(hints.terralithAt(x, z)) : null;
         return regionalOverlay.select(hint != null ? hint : biomeIdMap.get(hints.vanillaAt(x, z)), x, z);
@@ -309,10 +369,13 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
     }
 
     Holder<Biome> locateLandHint(int id, int x, int z) {
-        return regionalOverlay.select(ecologyShowcase.isEmpty() ? ecologicalBiomes.get(id) : showcaseBiome(), x, z);
+        if (independentBiomes()) return ecologyShowcase.isEmpty() ? ecologicalBiomes.get(id) : showcaseBiome();
+        return regionalOverlay.selectLand(ecologyShowcase.isEmpty() ? ecologicalBiomes.get(id) : showcaseBiome(),
+                x, z, id, null, 0);
     }
 
     Holder<Biome> locateMarineHint(short id, float temperature) {
+        if (independentBiomes()) return independentCoasts.get(id);
         if (id != 0) return terralithBiomes.get(id);
         // Broad temperature approximates the vanilla classifier's perturbed local climate.
         return biomeIdMap.get((short)(temperature < -5 ? 48 : temperature < 5 ? 46 : temperature < 20 ? 44 : 41));
@@ -320,7 +383,9 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
 
     Holder<Biome> locateFrozenOcean() { return biomeLookup.getOrThrow(Biomes.FROZEN_OCEAN); }
 
-    Holder<Biome> locateCaveHint(int x, int y, int z, int surfaceY) {
+    Holder<Biome> locateCaveHint(int x, int y, int z, int surfaceY, EcologyClassifier.Sample climate, short metres) {
+        if (independentBiomes()) return independentCaves == null ? null
+                : independentCave(x, y, z, surfaceY - 1, climate, metres);
         return terralithBiomes.get(SEEDED_CAVE_REGIONS
                 ? TerralithBiomeClassifier.selectCave(x, y, z, surfaceY, (short)0, underground, undergroundScale(), caveRegions())
                 : TerralithBiomeClassifier.selectCave(x, y, z, surfaceY, (short)0, underground, undergroundScale()));
@@ -363,6 +428,13 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
 
     @Override
     protected Stream<Holder<Biome>> collectPossibleBiomes() {
+        if (independentBiomes()) {
+            Stream<Holder<Biome>> land = ecologyShowcase.isEmpty() ? ecologicalBiomes.values().stream()
+                    : Stream.of(showcaseBiome());
+            Stream<Holder<Biome>> caves = independentCaves == null ? Stream.empty() : independentCaves.possible();
+            return Stream.concat(Stream.concat(land, independentCoasts.values().stream()), caves).distinct()
+                    .sorted(java.util.Comparator.comparing(h -> h.unwrapKey().orElseThrow().location().toString()));
+        }
         if (!ecologyShowcase.isEmpty()) return Stream.concat(
                 Stream.concat(Stream.of(showcaseBiome()), biomeIdMap.entrySet().stream()
                         .filter(entry -> EcologyShowcaseProfile.isVanillaOcean(entry.getKey())).map(Map.Entry::getValue)),
@@ -399,9 +471,24 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
 
     private Holder<Biome> biomeFromTile(int blockX, int blockY, int blockZ,
                                         int blockStartX, int blockStartZ, HeightmapData data) {
+        if (independentBiomes() && (data == null || data.ecology == null || data.biomeIds == null))
+            throw new IllegalStateException("Missing independent biome tile");
         if (data != null && data.biomeIds != null) {
             int localX = Math.max(0, Math.min(data.width  - 1, blockX - blockStartX));
             int localZ = Math.max(0, Math.min(data.height - 1, blockZ - blockStartZ));
+            if (independentBiomes()) {
+                short metres = data.heightmap[localZ][localX];
+                int groundY = terrainBoundaryY(metres) - 1;
+                if (independentCaves != null && blockY < groundY) {
+                    var cave = independentCave(blockX, blockY, blockZ, groundY, data.ecology.sample(localX, localZ), metres);
+                    if (cave != null) return cave;
+                }
+                short terrain = data.ecology.terrainBiomeId(localX, localZ);
+                var surface = terrain != 0 ? independentCoasts.get(terrain)
+                        : ecologyShowcase.isEmpty() ? ecologicalBiomes.get(data.ecology.biomeId(localX, localZ)) : showcaseBiome();
+                if (surface == null) throw new IllegalStateException("Invalid independent terrain label " + terrain);
+                return surface;
+            }
             if (terralith && data.terralithBiomeIds != null) {
                 if (naturalBiomes && data.ecology == null) throw new IllegalStateException("Natural ecology data missing");
                 short surfaceId = naturalBiomes ? data.ecology.terrainBiomeId(localX, localZ)
@@ -423,8 +510,11 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
                         : TerralithBiomeClassifier.selectCave(blockX, blockY, blockZ,
                                 surfaceY, surfaceId, underground, undergroundScale());
                 if (naturalBiomes && caveId == 0) {
-                    Holder<Biome> ecological = ecologicalBiomes.get(data.ecology.biomeId(localX, localZ));
-                    if (ecological != null) return regionalOverlay.select(ecological, blockX, blockZ);
+                    int id = data.ecology.biomeId(localX, localZ);
+                    Holder<Biome> ecological = ecologicalBiomes.get(id);
+                    if (ecological != null) return regionalOverlay.selectLand(ecological, blockX, blockZ, id,
+                            biomeProfile == 3 ? data.ecology.sample(localX, localZ) : null,
+                            data.heightmap[localZ][localX]);
                 }
                 Holder<Biome> selected = terralithBiomes.get(caveId == 0 ? surfaceId : caveId);
                 if (selected != null) return caveId == 0 ? regionalOverlay.select(selected, blockX, blockZ) : selected;
@@ -460,7 +550,7 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
         int[] heights = Mth.outFromOrigin(pos.getY(), level.getMinBuildHeight() + 1,
                 level.getMaxBuildHeight(), verticalStep).toArray();
         // Only these two modes return before all Y-dependent cave selection in biomeFromTile.
-        boolean verticallyInvariant = !terralith || !ecologyShowcase.isEmpty();
+        boolean verticallyInvariant = !terralith && independentCaves == null || !ecologyShowcase.isEmpty();
         ExactBiomeSearch<HeightmapData, Holder<Biome>> search = new ExactBiomeSearch<>(
                 LocalTerrainProvider.sampleTileSize(),
                 (x, z, size) -> LocalTerrainProvider.getInstance()
@@ -492,8 +582,10 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
         int minX = (Math.floorDiv(x, 4) - qr) * 4, maxX = (Math.floorDiv(x, 4) + qr) * 4;
         int minZ = (Math.floorDiv(z, 4) - qr) * 4, maxZ = (Math.floorDiv(z, 4) + qr) * 4;
         CoarseBiomeHints hints;
+        com.github.xandergos.terraindiffusionmc.pipeline.BroadEcologyClimate broad;
         try {
-            hints = LocalTerrainProvider.getCoarseBiomeHints(minX, minZ, maxX, maxZ, scale);
+            broad = independentBiomes() ? LocalTerrainProvider.getBroadEcologyClimate(minX, minZ, maxX + 1, maxZ + 1, scale) : null;
+            hints = independentBiomes() ? null : LocalTerrainProvider.getCoarseBiomeHints(minX, minZ, maxX, maxZ, scale);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Interrupted during structure biome search", e);
@@ -507,7 +599,8 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
             int score = 0;
             for (int qz : new int[]{tile.minQuartZ(), (tile.minQuartZ() + tile.maxQuartZ()) >> 1, tile.maxQuartZ()}) {
                 for (int qx : new int[]{tile.minQuartX(), (tile.minQuartX() + tile.maxQuartX()) >> 1, tile.maxQuartX()}) {
-                    Holder<Biome> predicted = terralith ? terralithBiomes.get(hints.terralithAt(qx * 4, qz * 4)) : null;
+                    Holder<Biome> predicted = independentBiomes() ? fastLocateHint(qx * 4, qz * 4, broad, null)
+                            : terralith ? terralithBiomes.get(hints.terralithAt(qx * 4, qz * 4)) : null;
                     if (predicted == null) predicted = biomeIdMap.get(hints.vanillaAt(qx * 4, qz * 4));
                     if (predicted != null && preferred.test(predicted)) score++;
                 }

@@ -36,7 +36,11 @@ public final class Harness {
     TerrainDiffusionConfig.device="cpu"; TerrainDiffusionConfig.offload=false;
     OnnxModel cpu=new OnnxModel(source,"cpu"); Object cpuSession=get(cpu,"cpuSession");
     TerrainDiffusionConfig.device="gpu"; TerrainDiffusionConfig.offload=false;
+    System.setProperty("td.inference.cudaArenaMiB", "3072");
     OnnxModel resident=new OnnxModel(source,"resident");
+    System.clearProperty("td.inference.cudaArenaMiB");
+    if (ai.onnxruntime.providers.OrtCUDAProviderOptions.lastLimit != 3072L << 20)
+        throw new AssertionError("missing GPU arena limit");
     if(get(resident,"gpuSession")==null) throw new AssertionError("persistent GPU not loaded");
     TerrainDiffusionConfig.offload=true;
     OnnxModel slot=new OnnxModel(source,"slot"); assertRun(slot,3f);
@@ -53,10 +57,18 @@ public final class Harness {
     if(field("activeGpuSession").get(null)!=null) throw new AssertionError("idle shared GPU slot retained");
     TerrainDiffusionConfig.offload=false; assertRun(resident,5f);
     if(get(resident,"gpuSession")==null) throw new AssertionError("persistent GPU did not reload lazily");
-    // A failed reload must leave the model retryable on the next chunk request.
+    // An unreadable cached graph is rebuilt automatically, even after idling.
     ageGpu(); evict(); OrtEnvironment.failNext=1;
+    ai.onnxruntime.providers.OrtCUDAProviderOptions.lastLimit=0;
+    assertRun(resident,5.5f);
+    if (ai.onnxruntime.providers.OrtCUDAProviderOptions.lastLimit != 3072L << 20)
+        throw new AssertionError("GPU limit lost after rebuilding");
+    // A provider failure must leave the model retryable on the next chunk request.
+    ageGpu(); evict(); OrtEnvironment.failNext=1;
+    OrtException.planned=OrtException.OrtErrorCode.ORT_FAIL;
     try { resident.run(args(6f)); throw new AssertionError("expected persistent reload failure"); }
     catch(RuntimeException expected) {}
+    OrtException.planned=OrtException.OrtErrorCode.ORT_INVALID_GRAPH;
     if(get(resident,"gpuSession")!=null) throw new AssertionError("failed reload retained a session");
     assertRun(resident,6f);
     TerrainDiffusionConfig.offload=true; assertRun(slot,7f);
@@ -93,6 +105,7 @@ def main() -> None:
     scratch = ROOT / ".tmp"; scratch.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="td-gpu-idle-", dir=scratch) as temp:
         work=Path(temp)
+        (work / "jvm-tmp").mkdir()
         for relative, content in SOURCES.items():
             path=work / relative; path.parent.mkdir(parents=True,exist_ok=True); path.write_text(content,encoding="utf-8")
         result=subprocess.run([javac,"-d",str(work/"classes"),str(ONNX_MODEL),*map(str,work.rglob("*.java"))],text=True,capture_output=True)

@@ -37,6 +37,14 @@ public class RiverPreviewBootstrapMixin {
         RiverPreviewService.prepare(((MinecraftServer) (Object) this).overworld());
     }
 
+    @Inject(method = "prepareLevels", at = @At("RETURN"))
+    private void terrainDiffusion$checkSpawn(ChunkProgressListener progressListener, CallbackInfo ci) {
+        var level = ((MinecraftServer)(Object)this).overworld();
+        if (terrainDiffusion$riverPreviewNewWorld && level != null
+                && com.github.xandergos.terraindiffusionmc.world.Realism.enabled(level))
+            com.github.xandergos.terraindiffusionmc.world.Realism.refineSpawn(level);
+    }
+
     @Inject(method = "stopServer", at = @At("TAIL"))
     private void terrainDiffusion$clearRiverPreview(CallbackInfo ci) {
         WorldRiverPreviewState.clear();

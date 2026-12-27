@@ -2,6 +2,9 @@ package com.github.xandergos.terraindiffusionmc.world.ecology;
 
 import com.github.xandergos.terraindiffusionmc.pipeline.EcologyClassifier;
 import com.github.xandergos.terraindiffusionmc.pipeline.WetlandEcology;
+import com.github.xandergos.terraindiffusionmc.world.Realism;
+import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSources;
+import com.github.xandergos.terraindiffusionmc.world.WorldScaleManager;
 import net.minecraft.core.BlockPos;
 import net.minecraft.tags.BiomeTags;
 import net.minecraft.util.RandomSource;
@@ -30,6 +33,9 @@ public final class EcoWetlandGroundcoverFeature extends Feature<NoneFeatureConfi
     @Override
     public boolean place(FeaturePlaceContext<NoneFeatureConfiguration> context) {
         WorldGenLevel level = context.level();
+        int scale = Realism.enabled(context.chunkGenerator()) ? WorldScaleManager.getCurrentScale() : 0;
+        var source = scale > 0 ? TerrainDiffusionBiomeSources.find(context.chunkGenerator().getBiomeSource()) : null;
+        int standScale = source != null && source.independentBiomes() ? scale : 0;
         int startX = Math.floorDiv(context.origin().getX(), 16) * 16;
         int startZ = Math.floorDiv(context.origin().getZ(), 16) * 16;
         CoastalContext coastalSamples = new CoastalContext(context.chunkGenerator());
@@ -59,18 +65,32 @@ public final class EcoWetlandGroundcoverFeature extends Feature<NoneFeatureConfi
                     changed |= placeLilyPad(level, x, z, sample, wetland, coastalSamples, patch);
                     changed |= placeReed(level, bank, sample, wetland, patch);
                 }
+                if (scale > 0 && biome != null && PlantHabitat.allows(biome, FeatureEcologyMath.GroundcoverKind.MOSS)
+                        && wetland.total() < .25f && level.getFluidState(bank).isEmpty())
+                    changed |= ForestLayers.decorate(level, bank, sample, scale, structures);
                 if (biome != null && freeDryAir(level, bank))
-                    changed |= placeColony(level, bank, biome, surface, wetland, water);
+                    changed |= placeColony(level, bank, biome, surface, wetland, water, standScale);
             }
         }
         return changed;
     }
 
     private static boolean placeColony(WorldGenLevel level, BlockPos pos, String biome, NaturalEcology.SurfaceSample surface,
-                                       WetlandEcology.Weights wetland, NaturalEcology.PlannedWaterLevels water) {
+                                       WetlandEcology.Weights wetland, NaturalEcology.PlannedWaterLevels water,
+                                       int standScale) {
         int x = pos.getX(), z = pos.getZ();
-        var kind = Understory.colony(surface.climate(), wetland, surface.elevation(), level.getSeed(), x, z);
+        var kind = Understory.colony(surface.climate(), wetland, surface.elevation(), level.getSeed(), x, z,
+                standScale > 0);
         if (!PlantHabitat.allows(biome, kind)) return false;
+        if (standScale > 0 && wetland.total() < .05f && !PlantHabitat.isExtreme(biome)) {
+            var stand = StandClimate.at(surface.climate(), surface.elevation(), surface.hillslope(),
+                    level.getSeed(), x, z, standScale);
+            if (stand != null) {
+                float draw = (FeatureEcologyMath.decorationSeed(level.getSeed(), x, z, 0x464C4F4F52L) >>> 40) * 0x1.0p-24f;
+                var replacement = stand.understory(kind, draw);
+                if (PlantHabitat.allows(biome, replacement)) kind = replacement;
+            }
+        }
         if (water != null && FeatureEcologyMath.plannedWetlandGroundcoverFactor(
                 pos.getY() - 1, water.nearestLevel(x, z, 8)) == 0) return false;
         boolean grassOrFern = switch (kind) {

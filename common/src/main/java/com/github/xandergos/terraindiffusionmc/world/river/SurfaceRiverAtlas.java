@@ -40,14 +40,68 @@ final class SurfaceRiverAtlas implements AutoCloseable {
     }
 
     record Core(int x, int z, Settings settings, SurfaceRiverTerrain.Height height,
-                short[] meters, SurfaceRiverPlan plan) {
+                short[] meters, SurfaceRiverPlan plan, SurfaceLakes lakes) {
         int ground(int blockX, int blockZ) {
             short m = SurfaceRiverTerrain.interpolate(meters, x - 1, z - 1, STORED_SIDE, blockX, blockZ, settings.scale());
             return height.boundary(m, settings.scale(), settings.profile()) - 1;
         }
+        boolean touchesChunk(int cx, int cz) { return plan.touchesChunk(cx, cz) || lakes.touchesChunk(cx, cz); }
+
         RiverGeometry.Column column(int blockX, int blockZ) {
-            return plan.column(blockX, blockZ, ground(blockX, blockZ));
+            int ground = ground(blockX, blockZ);
+            return combine(blockX, blockZ, plan.column(blockX, blockZ, ground));
         }
+
+        RiverGeometry.Column combine(int bx, int bz, RiverGeometry.Column river) {
+            int original = river.originalGroundY();
+            int level = lakes.surface(bx, bz, original);
+            boolean flowing = river.active() && river.waterY() > river.groundY();
+            if (level <= 0) {
+                int head = river.active() ? lakes.backwater(bx, bz) : 0;
+                if (flowing) {
+                    // Only submerged reaches lose their current. Keep the riverbed
+                    // and all upstream water above the head of the lake.
+                    if (head == 0 || river.waterY() >= head) return river;
+                    return new RiverGeometry.Column(true, river.groundY(), head, original, 0, river.sealY());
+                }
+                int rim = Math.max(-level, head);
+                if (rim == 0 || level == 0 && river.groundY() >= rim) return river;
+                int bank = Math.max(rim, river.active() ? river.groundY() : original);
+                return new RiverGeometry.Column(true, bank, Integer.MIN_VALUE, original, 0, rim - 2);
+            }
+            int bed = Math.min(level - 1, flowing ? river.groundY() : original);
+            return new RiverGeometry.Column(true, bed, level, original, 0, bed - 2);
+        }
+
+        // Include the lowest adjoining bed in the seal. A cave that intersects
+        // a steep shore can open into the side of the lake well below its rim.
+        int liner(int bx, int bz, int seal) {
+            int i = Math.floorDiv(bx, settings.scale()) - x + 1;
+            int j = Math.floorDiv(bz, settings.scale()) - z + 1;
+            short min = Short.MAX_VALUE;
+            for (int v = j - 1; v <= j + 1; v++) for (int u = i - 1; u <= i + 1; u++)
+                min = (short) Math.min(min, meters[v * STORED_SIDE + u]);
+            return Math.min(seal, height.boundary(min, settings.scale(), settings.profile()) - 2);
+        }
+    }
+
+    /** Copy references to completed immutable cores without promoting, loading or planning anything. */
+    synchronized java.util.function.IntBinaryOperator horizonGround() {
+        var tiles = Map.copyOf(ready);
+        return (x, z) -> {
+            Core core = tiles.get(key(x, z));
+            if (core == null) return Integer.MIN_VALUE;
+            return horizonGround(core.column(x, z));
+        };
+    }
+
+    static int horizonGround(RiverGeometry.Column column) {
+        if (column.waterY() > column.groundY()) return 0x40000000 | (column.waterY() + 1);
+        return column.groundY() < 62 ? (0x40000000 | 63) : column.groundY() + 1;
+    }
+
+    synchronized java.util.List<SurfaceLakes.Lake> knownLakes() {
+        return ready.values().stream().flatMap(c -> c.lakes.lakes().stream()).toList();
     }
 
     synchronized Core cached(long key) {
@@ -87,7 +141,9 @@ final class SurfaceRiverAtlas implements AutoCloseable {
             for (int j = 0; j < STORED_SIDE; j++) for (int i = 0; i < STORED_SIDE; i++) {
                 meters[j * STORED_SIDE + i] = (short) input.meters(x + i - 1, z + j - 1);
             }
-            Core core = new Core(x, z, store.settings, height, meters, plan);
+            var lakes = version() == SurfaceRiverTiles.LAKES
+                    ? SurfaceLakes.plan(x, z, CORE, store.settings.scale(), input) : SurfaceLakes.EMPTY;
+            Core core = new Core(x, z, store.settings, height, meters, plan, lakes);
             sourceNanos += input.sourceTime;
             planningNanos += System.nanoTime() - start - input.sourceTime;
             synchronized (this) {
@@ -148,7 +204,8 @@ final class SurfaceRiverAtlas implements AutoCloseable {
         long tiles = store.resident;
         return Map.of("tilesLoaded", store.loaded, "tilesGenerated", store.generated, "plansBuilt", builds,
                 "plansReused", reuses, "residentPlans", (long) ready.size(), "residentTiles", tiles,
-                "retainedTerrainBytes", tiles * TILE_BYTES + 2L * STORED_SIDE * STORED_SIDE * ready.size(),
+                "retainedTerrainBytes", tiles * TILE_BYTES + 2L * STORED_SIDE * STORED_SIDE * ready.size()
+                        + ready.values().stream().mapToLong(c -> c.lakes.bytes()).sum(),
                 "pendingPlans", (long) pending.size(), "sourceMillis", sourceNanos / 1_000_000L,
                 "planningMillis", planningNanos / 1_000_000L);
     }

@@ -29,7 +29,7 @@ final class SurfaceRiverBanks {
         // sentinel while a plan is unavailable.
         var core = lookup.at(cx << 4, cz << 4);
         long[] bits = new long[4];
-        if (core.plan().touchesChunk(cx, cz)) {
+        if (core.touchesChunk(cx, cz)) {
             for (int i = 0; i < 256; i++) {
                 var column = core.column((cx << 4) + (i & 15), (cz << 4) + (i >> 4));
                 if (column.active() && column.waterY() > column.groundY()) bits[i >> 6] |= 1L << (i & 63);

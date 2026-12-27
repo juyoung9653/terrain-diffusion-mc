@@ -16,6 +16,7 @@ public final class BroadEcologyClimate {
     private final int blockI0, blockJ0, blockI1, blockJ1, scale, coarseStride;
     private final int latticeI0, latticeJ0, latticeH, latticeW;
     private final float[] temperature, precipitation, precipitationCv, elevation;
+    private final float[] signedMeters;
 
     /**
      * Pure source constructor.  The supplied source must include the full
@@ -41,6 +42,13 @@ public final class BroadEcologyClimate {
         requireHalo(rawI0, rawJ0, rawH, rawW, latticeI0 - radius, latticeJ0 - radius,
                 latticeI1 - 1 + radius, latticeJ1 - 1 + radius);
         float[] weights = gaussianWeights(radius);
+        // The lapse plane intentionally clips and smooths water. Keep a small signed
+        // coarse lattice for ocean search hints without retaining the tensor or its halo.
+        signedMeters = new float[latticeH * latticeW];
+        for (int r = 0; r < latticeH; r++) for (int c = 0; c < latticeW; c++) {
+            float root = rawElevation[(latticeI0 + r - rawI0) * rawW + latticeJ0 + c - rawJ0];
+            signedMeters[r * latticeW + c] = root * Math.abs(root);
+        }
         elevation = filterElevation(rawElevation, rawI0, rawJ0, rawW, latticeI0, latticeJ0, latticeH, latticeW, weights);
         temperature = filter(rawTemperature, rawI0, rawJ0, rawW, latticeI0, latticeJ0, latticeH, latticeW, weights);
         precipitation = filter(rawPrecipitation, rawI0, rawJ0, rawW, latticeI0, latticeJ0, latticeH, latticeW, weights);
@@ -59,6 +67,14 @@ public final class BroadEcologyClimate {
         double gy = coarseCoordinate(blockZ, scale, coarseStride) - latticeI0;
         double gx = coarseCoordinate(blockX, scale, coarseStride) - latticeJ0;
         return new Values(bilinear(temperature, gy, gx), bilinear(precipitation, gy, gx), bilinear(precipitationCv, gy, gx), bilinear(elevation, gy, gx));
+    }
+
+    /** Signed model metres, a ranking hint only. The final classification reads the native tile. */
+    public float estimatedElevation(int blockX, int blockZ) {
+        if (blockZ < blockI0 || blockZ >= blockI1 || blockX < blockJ0 || blockX >= blockJ1)
+            throw new IllegalArgumentException("position outside broad ecology region");
+        return bilinear(signedMeters, coarseCoordinate(blockZ, scale, coarseStride) - latticeI0,
+                coarseCoordinate(blockX, scale, coarseStride) - latticeJ0);
     }
 
     static int smoothingRadius(int scale, int stride) {

@@ -356,6 +356,28 @@ class ProbeSuiteTest(unittest.TestCase):
         path.write_text('{"success":false}')
         self.assertEqual(requested_receipt(path, support=True, well=True, shore=True), "not_success")
 
+    def test_targeted_support_and_locate_must_match_one_adapted_start(self) -> None:
+        from tools.structure_placement.run_suite import requested_receipt
+        path = self.make_run("targeted") / "world/density-audit.json"
+        target = "desert_ruins:desert_ruin_1"
+        start = {"id": target, "x": -2, "z": 7, "adapted": True}
+        locate = {"id": target, "owner": [-2, 7], "found": "-24, 64, 120"}
+        support = {"id": target, "owner": [-2, 7], "featureChunk": [-3, 7], "pieces": 1, "featureSupport": 9}
+        row = {"success": True, "starts": [start], "nativeLocateChecks": [locate], "support": support,
+               "foundationSupportChecks": {"status": "passed", "restored": 5, "rejected": 6}}
+
+        def result():
+            path.write_text(json.dumps(row), encoding="utf-8")
+            return requested_receipt(path, support=True, well=False, shore=False,
+                                     namespaces=frozenset({"desert_ruins", "remnantia"}))
+
+        self.assertEqual(result(), "success")
+        for obj, key, wrong in [(start, "adapted", False), (start, "x", 1), (locate, "owner", [1, 7]),
+                                (locate, "id", "remnantia:other"), (support, "featureSupport", 0),
+                                (support, "featureChunk", []), (support, "id", "example:other")]:
+            with self.subTest(key=key, value=wrong), mock.patch.dict(obj, {key: wrong}):
+                self.assertNotEqual(result(), "success")
+
     def test_tunnel_pass_label_cannot_replace_settlement_and_physical_evidence(self) -> None:
         from tools.streams_probe.run_suite import short_tunnel_receipt
         path, rows = self.tunnel_evidence()

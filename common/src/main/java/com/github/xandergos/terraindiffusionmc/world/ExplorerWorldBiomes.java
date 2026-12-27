@@ -5,6 +5,8 @@ import com.github.xandergos.terraindiffusionmc.explorer.ExplorerServer.Compariso
 import com.github.xandergos.terraindiffusionmc.explorer.ExplorerServer.Surface;
 import com.github.xandergos.terraindiffusionmc.explorer.ExplorerServer.SurfaceReader;
 import com.github.xandergos.terraindiffusionmc.pipeline.LocalTerrainProvider;
+import com.github.xandergos.terraindiffusionmc.world.river.SurfaceLakes;
+import com.github.xandergos.terraindiffusionmc.world.river.SurfaceRiverService;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.resources.ResourceLocation;
@@ -19,6 +21,9 @@ import net.minecraft.world.level.storage.LevelResource;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
 
 /** World-scoped adapter. Predictions use the preview provider; actual samples only use generated data. */
 public final class ExplorerWorldBiomes implements ExplorerServer.WorldBiomes {
@@ -27,6 +32,7 @@ public final class ExplorerWorldBiomes implements ExplorerServer.WorldBiomes {
     private final TerrainDiffusionBiomeSource terrain;
     private final Climate.Sampler sampler;
     private final Path regionDirectory;
+    private final int markerScale;
 
     /** Called on the server thread with the active overworld. Non-TD worlds retain the normal explorer. */
     public static ExplorerWorldBiomes bind(ServerLevel overworld) {
@@ -39,11 +45,30 @@ public final class ExplorerWorldBiomes implements ExplorerServer.WorldBiomes {
         this.world = world;
         this.biomeSource = source;
         this.terrain = terrain;
+        markerScale = terrain.naturalTerrainProfile() == 3 ? WorldScaleManager.getCurrentScale() : 0;
         sampler = world.getChunkSource().randomState().sampler();
         regionDirectory = world.getServer().getWorldPath(LevelResource.ROOT).resolve("region");
     }
 
     @Override public long worldSeed() { return world.getSeed(); }
+
+    @Override public int markerScale() { return markerScale; }
+
+    /** Only thread-safe completed snapshots. This HTTP path never touches a chunk or schedules a plan. */
+    @Override public List<ExplorerServer.Marker> markers() {
+        if (markerScale == 0) return List.of();
+        var list = new ArrayList<ExplorerServer.Marker>();
+        var hit = TerrainFindCommand.forExplorer(world.getServer(), markerScale);
+        if (hit != null) list.add(new ExplorerServer.Marker(hit.kind(), hit.x(), hit.y(), hit.z(),
+                hit.evidence(), hit.distance()));
+        SurfaceRiverService.knownLakes(world).stream()
+                .sorted(Comparator.comparingInt(SurfaceLakes.Lake::area).reversed()
+                        .thenComparingInt(SurfaceLakes.Lake::x).thenComparingInt(SurfaceLakes.Lake::z))
+                .filter(l -> hit == null || !hit.kind().equals("lake") || hit.x() != l.x() || hit.z() != l.z())
+                .map(l -> new ExplorerServer.Marker("lake", l.x(), l.waterY(), l.z(), "model", null))
+                .distinct().limit(64).forEach(list::add);
+        return list;
+    }
 
     @Override public SurfaceReader openReader() {
         // Cache terrain height reads within the request. Don't bypass an injecting biome source.

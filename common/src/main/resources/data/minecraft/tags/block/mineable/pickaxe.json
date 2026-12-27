@@ -1,0 +1,8 @@
+{
+  "replace": false,
+  "values": [
+    "terrain-diffusion-mc:rock_salt",
+    "terrain-diffusion-mc:native_sulfur",
+    "terrain-diffusion-mc:gypsum"
+  ]
+}

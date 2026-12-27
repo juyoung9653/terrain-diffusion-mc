@@ -33,7 +33,8 @@ import java.util.concurrent.TimeUnit;
 
 /** A cold/warm seam and village probe. All waits run on the diagnostic worker. */
 final class InfiniteRiverAudit {
-    record Survey(List<ChunkPos> sites, List<List<PathPoint>> curves, Map<BlockPos, Integer> expected) {}
+    record Survey(List<ChunkPos> sites, List<List<PathPoint>> curves, Map<BlockPos, Integer> expected,
+                  java.util.Set<BlockPos> stillWater, RealismAudit realism) {}
     private record Tile(int x, int z) {}
     private record Crossing(int x, int z, int nextX, int nextZ, int water, int nextWater, double width) {}
     private static final Comparator<Segment> ORDER = Comparator.comparingInt(Segment::x1)
@@ -43,6 +44,7 @@ final class InfiniteRiverAudit {
         if (!level.getServer().getWorldData().worldGenOptions().generateStructures())
             throw new AssertionError("structures disabled");
         int size = SurfaceRiverService.tileSize(level);
+        boolean modern = Integer.valueOf(10).equals(report.get("version"));
         int[] w = Arrays.stream(window.split(",")).mapToInt(Integer::parseInt).toArray();
         var order = new ArrayList<Tile>();
         for (int z = 0; z < w[3]; z++) for (int x = 0; x < w[2]; x++) order.add(new Tile(w[0]+x, w[1]+z));
@@ -90,6 +92,12 @@ final class InfiniteRiverAudit {
                             throw new AssertionError("unmatched seam " + s);
                         var left = SurfaceRiverService.column(level, x, z);
                         var right = SurfaceRiverService.column(level, xx, zz);
+                        // Lake fill deliberately has no current marker. Keep river seam evidence separate.
+                        if (modern && (RealismAudit.lake(left) || RealismAudit.lake(right))) {
+                            x = xx;
+                            z = zz;
+                            continue;
+                        }
                         if (!left.active() || !right.active() || left.waterY() <= left.groundY()
                                 || right.waterY() <= right.groundY() || left.waterY() < right.waterY()
                                 || left.waterY() > right.waterY() + 1)
@@ -128,17 +136,21 @@ final class InfiniteRiverAudit {
         }
         report.put("samplePoints", points);
         var expected = new HashMap<BlockPos,Integer>();
+        var stillWater = new LinkedHashSet<BlockPos>();
         for (var site : sites) {
             for (int x = site.getMinBlockX(); x <= site.getMaxBlockX(); x++)
                 for (int z = site.getMinBlockZ(); z <= site.getMaxBlockZ(); z++) {
                     var c = SurfaceRiverService.column(level,x,z);
-                    if (c.active() && c.waterY() > c.groundY())
+                    if (modern && RealismAudit.lake(c)) stillWater.add(new BlockPos(x,0,z));
+                    else if (c.active() && c.waterY() > c.groundY())
                         expected.put(new BlockPos(x,c.waterY(),z),c.groundY());
                 }
         }
         report.put("plannedWetColumns", expected.size());
         report.put("village", village(level, sites.getFirst(), size));
-        return new Survey(List.copyOf(sites), List.copyOf(paths.values()), expected);
+        var realism = modern ? RealismAudit.prepare(level, w, size, sites) : null;
+        if (modern) report.put("stillWaterInRiverChunks", stillWater.size());
+        return new Survey(List.copyOf(sites), List.copyOf(paths.values()), expected, stillWater, realism);
     }
 
     private static Map<String, Object> village(ServerLevel level, ChunkPos center, int size) throws Exception {

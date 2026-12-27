@@ -25,6 +25,11 @@ public final class SurfaceRiverCurrents {
 
     public record Entry(int bedY, int waterY, double flowX, double flowZ) { }
 
+    @FunctionalInterface
+    public interface ColumnFilter {
+        boolean accept(int localX, int localZ, Entry column);
+    }
+
     public interface Holder {
         Storage terrainDiffusion$surfaceCurrents();
         void terrainDiffusion$setSurfaceCurrents(Storage storage);
@@ -50,7 +55,7 @@ public final class SurfaceRiverCurrents {
             return new Storage(columns.clone());
         }
 
-        private synchronized long[] save() {
+        synchronized long[] save() {
             long[] entries = new long[COLUMNS];
             int count = 0;
             for (int i = 0; i < COLUMNS; i++) {
@@ -73,7 +78,7 @@ public final class SurfaceRiverCurrents {
         if (!column.active() || !validLocal(localX, localZ) || !(speed > 0 && speed <= 1)) return;
         chunk = unwrap(chunk);
         int bedY = column.groundY(), waterY = column.waterY();
-        if (!validHeights(chunk, bedY, waterY)) return;
+        if (!validHeights(chunk.getMinBuildHeight(), chunk.getHeight(), bedY, waterY)) return;
         double length = Math.hypot(sample.downstreamX(), sample.downstreamZ());
         if (!Double.isFinite(length) || length <= 0) return;
         int flowX = (int) Math.round(sample.downstreamX() / length * speed * VELOCITY_SCALE);
@@ -113,22 +118,34 @@ public final class SurfaceRiverCurrents {
         ((Holder) target).terrainDiffusion$setSurfaceCurrents(storage == null ? null : storage.copy());
     }
 
-    public static void write(ChunkAccess chunk, CompoundTag tag) {
+    /** Sparse copy for a single chunk send. Never hand server-owned storage to a client. */
+    public static long[] snapshot(ChunkAccess chunk) {
         Storage storage = ((Holder) unwrap(chunk)).terrainDiffusion$surfaceCurrents();
-        if (storage == null) {
+        return storage == null ? null : storage.save();
+    }
+
+    public static void write(ChunkAccess chunk, CompoundTag tag) {
+        long[] entries = snapshot(chunk);
+        if (entries == null) {
             tag.remove(NBT_KEY);
         } else {
-            tag.putLongArray(NBT_KEY, storage.save());
+            tag.putLongArray(NBT_KEY, entries);
         }
     }
 
     public static void read(ChunkAccess chunk, CompoundTag tag) {
+        restore(chunk, tag.contains(NBT_KEY, Tag.TAG_LONG_ARRAY) ? tag.getLongArray(NBT_KEY) : null, null);
+    }
+
+    /** Publish once, after validating the same columns and heights as a saved chunk. */
+    public static void restore(ChunkAccess chunk, long[] entries, ColumnFilter filter) {
         chunk = unwrap(chunk);
-        Holder holder = (Holder) chunk;
-        holder.terrainDiffusion$setSurfaceCurrents(null);
-        if (!tag.contains(NBT_KEY, Tag.TAG_LONG_ARRAY)) return;
-        long[] entries = tag.getLongArray(NBT_KEY);
-        if (entries.length == 0 || entries.length > COLUMNS) return;
+        ((Holder) chunk).terrainDiffusion$setSurfaceCurrents(entries == null ? null
+                : unpack(entries, chunk.getMinBuildHeight(), chunk.getHeight(), filter));
+    }
+
+    static Storage unpack(long[] entries, int minY, int height, ColumnFilter filter) {
+        if (entries == null || entries.length == 0 || entries.length > COLUMNS) return null;
         long[] columns = new long[COLUMNS];
         boolean found = false;
         for (long raw : entries) {
@@ -137,13 +154,14 @@ public final class SurfaceRiverCurrents {
             long packed = raw & COLUMN_MASK;
             Entry decoded = decode(packed);
             double magnitude = Math.hypot(decoded.flowX(), decoded.flowZ());
-            if (columns[index] == 0 && validHeights(chunk, decoded.bedY(), decoded.waterY())
-                    && magnitude > 0 && magnitude <= 1) {
+            if (columns[index] == 0 && validHeights(minY, height, decoded.bedY(), decoded.waterY())
+                    && magnitude > 0 && magnitude <= 1
+                    && (filter == null || filter.accept(index & 15, index >> 4, decoded))) {
                 columns[index] = packed;
                 found = true;
             }
         }
-        if (found) holder.terrainDiffusion$setSurfaceCurrents(new Storage(columns));
+        return found ? new Storage(columns) : null;
     }
 
     /** Uses physical water in completed, already-loaded chunks and never plans terrain on a fluid tick. */
@@ -173,8 +191,8 @@ public final class SurfaceRiverCurrents {
         return x >= 0 && x < 16 && z >= 0 && z < 16;
     }
 
-    private static boolean validHeights(ChunkAccess chunk, int bed, int water) {
-        return bed >= Math.max(chunk.getMinBuildHeight(), Short.MIN_VALUE)
-                && bed < water && water <= Short.MAX_VALUE && water < chunk.getMinBuildHeight() + chunk.getHeight();
+    private static boolean validHeights(int minY, int height, int bed, int water) {
+        return bed >= Math.max(minY, Short.MIN_VALUE)
+                && bed < water && water <= Short.MAX_VALUE && water < minY + height;
     }
 }

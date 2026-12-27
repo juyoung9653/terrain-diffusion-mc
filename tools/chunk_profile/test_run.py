@@ -440,6 +440,28 @@ class TdSurfaceRiverFixtureTest(unittest.TestCase):
         self.assertEqual((self.source_world / 'level.dat').read_bytes(), initial_level)
 
     def test_prepare_stages_only_the_replacement_and_retained_mods(self):
+        self._prepare_copy(False)
+
+    def test_realism_preview_stages_only_active_mods_and_adds_missing_profile(self):
+        # The installed save persists a marker but omits the disabled flag.
+        self.write_nbt(self.source_world / 'data/terrain_diffusion_river_preview.dat',
+                       self.compound('data', self.tag(3, 'version', struct.pack('>i', 2))))
+        with patch.object(RUN.launch, 'NEO', RUN.PREVIEW_NEO):
+            self._prepare_copy(True)
+
+    def test_preview_can_stage_an_explicit_original_profile(self):
+        with patch.object(RUN.launch, 'NEO', RUN.PREVIEW_NEO):
+            self._prepare_copy(True, 1)
+
+    def test_river_preview_marker_does_not_enable_realism(self):
+        marker = self.source_world / 'data/terrain_diffusion_river_preview.dat'
+        self.write_nbt(marker, self.compound('data', self.tag(1, 'enabled', b'\x00')))
+        self.assertNotIn('biome_profile', RUN._td_surface_setup(self.args, self.source, self.source_world))
+        self.write_nbt(marker, self.compound('data', self.tag(1, 'enabled', b'\x01')))
+        with self.assertRaisesRegex(RuntimeError, 'without enabled river preview'):
+            RUN._td_surface_setup(self.args, self.source, self.source_world)
+
+    def _prepare_copy(self, preview, profile=None):
         mods = self.source / 'mods'
         mods.mkdir()
         td = mods / 'terrain-diffusion-mc-installed.jar'
@@ -465,14 +487,52 @@ class TdSurfaceRiverFixtureTest(unittest.TestCase):
         for name in ('region', 'streamsreflowing', RUN.TD_SURFACE_CACHE):
             (self.source_world / name).mkdir()
         (self.source_world / RUN.RIVER_MARKERS[1]).write_text('old marker', encoding='utf-8')
+        if preview:
+            removed = removed.rename(removed.with_suffix('.jar.disabled'))
+            with zipfile.ZipFile(self.candidate, 'a') as archive:
+                archive.writestr('com/github/xandergos/terraindiffusionmc/world/Realism.class', b'profile3')
+                archive.writestr('com/github/xandergos/terraindiffusionmc/world/river/SurfaceRiverMouth$Shelf.class', b'v9')
+                archive.writestr('com/github/xandergos/terraindiffusionmc/world/river/SurfaceLakes.class', b'v10')
+            source_id = b'terrain-diffusion-mc:terrain_diffusion'
+            nbt = self.compound('biome_source', self.tag(8, 'type', struct.pack('>H', len(source_id)) + source_id),
+                                self.tag(1, 'natural_biomes', b'\x01'))
+            dims = self.compound('dimensions', self.compound('minecraft:overworld', self.compound('generator', nbt)))
+            self.write_nbt(self.source_world / 'level.dat',
+                           self.compound('Data', self.tag(1, 'initialized', b'\x01'),
+                                         self.compound('WorldGenSettings', dims,
+                                                       self.tag(1, 'generate_features', b'\x01'),
+                                                       self.tag(4, 'seed', struct.pack('>q', 17)))))
+            with self.assertRaisesRegex(RuntimeError, 'verified disabled'):
+                RUN._disabled_streams(self.source)
         original = {path: path.read_bytes() for path in self.source.rglob('*') if path.is_file()}
         args = argparse.Namespace(**vars(self.args), name='prepared', world=self.source_world.name,
+                                  realism_preview=preview, preview_profile=profile,
                                   td_surface_rivers=True, decoder_fp16=None, decoder_precision=None, no_shaders=False)
         with (patch.object(RUN, 'WORK', self.root), patch.object(RUN, 'manifest_root', None),
               patch.object(RUN.launch, 'DEFAULT_INSTANCE', self.source),
               patch.object(RUN.launch, 'production_libraries'),
+              patch.object(RUN, 'STREAMS3_SHA', RUN.launch.sha256(removed)),
               patch.object(RUN, 'require_live_inputs'), patch.object(RUN, 'active_java_workload', return_value=False)):
             target = RUN._prepare(args)
+            if preview:
+                manifest = RUN.reuse.read(target / 'input-manifest.json')
+                RUN.reuse.identity(manifest)
+                RUN.reuse.validate_fixture(RUN, target, manifest)
+                self.assertEqual(manifest['td_surface_rivers']['source_biome_profile'], 1)
+                self.assertIsNone(manifest['streams_ablation']['removed_artifact'])
+                self.assertEqual(manifest['streams_ablation']['disabled_artifact']['source_filename'], removed.name)
+                staged = target / 'saves/chunk-profile/level.dat'
+                parser = RUN.helper()
+                expected = 3 if profile is None else profile
+                self.assertEqual(manifest['td_surface_rivers']['biome_profile'], expected)
+                self.assertEqual(manifest['td_surface_rivers']['version'], 10 if expected == 3 else 9)
+                self.assertIn(f'overworld biome_profile={expected}', manifest['world_edits'])
+                self.assertEqual(parser.nbt_fields(gzip.decompress(staged.read_bytes()))[RUN.BIOME_PROFILE][3], expected)
+                parser.patch_nbt(staged, {RUN.BIOME_PROFILE: 2})
+                with self.assertRaisesRegex(RuntimeError, f'biome_profile {expected}'):
+                    RUN._verify_td_surface_inputs(target, manifest)
+                self.assertEqual({path: path.read_bytes() for path in self.source.rglob('*') if path.is_file()}, original)
+                return
         manifest = json.loads((target / 'input-manifest.json').read_text(encoding='utf-8'))
         RUN._verify_staged_streams_cache(target, manifest)
         self.assertTrue(manifest['td_surface_rivers']['source_td_surface_cache'])
@@ -525,6 +585,9 @@ class TdSurfaceRiverFixtureTest(unittest.TestCase):
             header = RUN.TD_SURFACE_HEADER.pack(0x54445349, version, 17, 1, 1, 30, 2, 256, 32, 512, 1024, 0, 0)
             (directory / 'infinite.bin.gz').write_bytes(gzip.compress(header, mtime=0))
             self.assertEqual(RUN._td_surface_receipt(self.target, manifests[version])['version'], version)
+            preview = dict(manifests[version], td_surface_rivers={'version': version, 'biome_profile': 3})
+            with self.assertRaisesRegex(RuntimeError, 'does not match'):
+                RUN._td_surface_receipt(self.target, preview)
             for other, manifest in manifests.items():
                 if version != other:
                     with self.subTest(marker=version, expected=other), self.assertRaisesRegex(RuntimeError, 'does not match'):

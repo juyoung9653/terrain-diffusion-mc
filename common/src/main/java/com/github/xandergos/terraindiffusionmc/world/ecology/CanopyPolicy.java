@@ -18,6 +18,33 @@ final class CanopyPolicy {
 
     private CanopyPolicy() { }
 
+    static float baseChance(Sample s, Weights wet, float elevation, long seed, int x, int z, int scale) {
+        float chance = FeatureEcologyMath.treePlacementChance(s.treeCover(), seed, x, z, scale);
+        float patch = FeatureEcologyMath.broadPatch(seed ^ 0x43414E4F5059L, x, z, Math.max(24, 12 * scale));
+        return chance * establishment(s, wet, elevation, patch);
+    }
+
+    /** Cover and establishment already account for cold. Keep the extra loss on windy ridges
+     * and in gaps, but let sheltered winter stands approach their original climate limit. */
+    static float shelteredChance(float original, float limited, float survival, float winter,
+                                 float wind, float clearing) {
+        float shelter = winter * (1 - smooth(.18f, .85f, wind)) * (1 - clearing);
+        return limited + original * (1 - survival) * shelter;
+    }
+
+    static int shortSpruceHeight(float variant) {
+        return 3 + (int) (3 * variant);
+    }
+
+    /** Zero skips the cell. Positive distances connect every leaf to the west-pruned trunk. */
+    static int shortSpruceLeaf(int dx, int dz, int fromTop) {
+        int radial = Math.abs(dx) + Math.abs(dz);
+        if (radial == 0 && fromTop > 0 || fromTop < 0 && radial > 0 || fromTop == 0 && radial > 1
+                || fromTop == 1 && (dx < 0 || radial > 1)
+                || fromTop >= 2 && (radial > 2 || dx < 0 && dz != 0)) return 0;
+        return radial + Math.max(0, 1 - fromTop);
+    }
+
     static float establishment(Sample s, Weights wet, float elevation, float patch) {
         // Within the larger regional groves, break open woodland into small copses and clearings.
         // Keep the dry acacia belt despite its naturally low cover.
@@ -39,12 +66,29 @@ final class CanopyPolicy {
         return .92f * smooth(.08f, .62f, wet.freshwaterSwamp()) + .08f * wet.riparian();
     }
 
+    /** Independent stands already include local temperature, water stress and exposure.
+     * Keep the old sparse-canopy altitude penalty only for sites outside that model. */
+    static float alpineFactor(Sample s, float elevation, boolean hasStand) {
+        return hasStand ? 1 : FeatureEcologyMath.alpineTreeEstablishment(elevation, s.temperature(), s.treeCover());
+    }
+
+    /** Warm, moist slopes keep a larger share of lowland species. Temperature is local,
+     * so this blend must not apply another lapse rate. */
+    static float mountainShare(Sample s, float heightBlend) {
+        return heightBlend * (1 - smooth(8, 21, s.temperature()) * smooth(.48f, .94f, s.moisture()));
+    }
+
     /** Subdivide a single uniform draw so changing form never requires a second random stream. */
     static Form dryForm(Sample s, Weights wet, float elevation, boolean coastal, float draw) {
+        return dryForm(s, wet, elevation, coastal, draw, false);
+    }
+
+    static Form dryForm(Sample s, Weights wet, float elevation, boolean coastal, float draw, boolean hasStand) {
         float t = s.temperature(), m = s.moisture();
-        float lowland = 1 - smooth(450, 900, elevation);
+        float mountain = smooth(450, 900, elevation);
+        float lowland = 1 - (hasStand ? mountainShare(s, mountain) : mountain);
         float mild = smooth(3, 8, t);
-        float rainy = lowland * mild * (1 - smooth(16, 22, t)) * smooth(1.26f, 1.57f, m);
+        float rainy = (1 - mountain) * mild * (1 - smooth(16, 22, t)) * smooth(1.26f, 1.57f, m);
         float tropical = smooth(20, 25, t) * smooth(.58f, .80f, m);
         float riparian = mild * smooth(.08f, .26f, wet.riparian());
         float sheltered = (1 - smooth(.10f, .36f, s.slope())) * (1 - smooth(.05f, .42f, wet.total()))

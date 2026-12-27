@@ -31,6 +31,7 @@ final class NaturalLocateSurvey {
     private final java.util.Map<Integer, Short> shores = new java.util.HashMap<>();
     private final Integer frozenSlot;
     private final BroadEcologyClimate climate;
+    private final boolean independent;
     private final int excludeInner;
     private float minSeaEstimate = Float.POSITIVE_INFINITY, minNativeWater = Float.POSITIVE_INFINITY;
 
@@ -54,13 +55,14 @@ final class NaturalLocateSurvey {
                         BroadEcologyClimate climate, FloatTensor raw, int cx0, int cz0, int w, int h,
                         int cell, Point center, int radius, int tileSize, long round, int excludeInner, BooleanSupplier live) {
         this.climate = climate;
+        this.independent = source.independentBiomes();
         this.excludeInner = excludeInner;
         palette.stream().sorted(java.util.Comparator.comparing(holder -> holder.unwrapKey().orElseThrow().location()))
                 .forEach(holder -> slots.put(holder, slots.size()));
         representatives = new Site[slots.size()][BANDS * BANDS]; attempts = new int[slots.size()];
         var frozen = source.locateFrozenOcean();
         frozenSlot = slots.get(frozen);
-        float[][] seaBase = frozenSlot == null ? null : seaLevelField(raw.data, w, h);
+        float[][] seaBase = frozenSlot == null || independent ? null : seaLevelField(raw.data, w, h);
         if (seaBase != null) {
             // Include every interpolation vertex over the requested square, not just
             // the water-looking lattice points. This is a floor for sea-level climate,
@@ -92,10 +94,12 @@ final class NaturalLocateSurvey {
             if (frozenSlot != null && (mean < 0 || p5 < 12)) {
                 // At sea tempReal = tBase. Raw mountain temperature can be much
                 // colder and is not a forecast for water below that mountain.
-                float temp = sampleSeaLevel(seaBase, gx-LAPSE_HALO, gz-LAPSE_HALO);
+                float temp = independent ? waterTemperature(x, z)
+                        : sampleSeaLevel(seaBase, gx-LAPSE_HALO, gz-LAPSE_HALO);
                 site.coastalPocket = mean >= 0;
                 double water = mean < 0 ? .65 + .35 * (1-landChance) : (p5 < 0 ? .35 : .12) / (1+mean/200);
-                site.suggest(frozen, water * Math.exp(-.25 * Math.clamp(temp+5, -6, 40)));
+                if (independent && mean < -200) water *= .06;
+                site.suggest(frozen, water * Math.exp(-.25 * Math.clamp(temp+(independent ? 2 : 5), -6, 40)));
                 if (mean >= 0 && (coldCoasts[sector] == null || site.quality[frozenSlot] > coldCoasts[sector].quality[frozenSlot]))
                     coldCoasts[sector] = site;
             }
@@ -106,12 +110,12 @@ final class NaturalLocateSurvey {
             var v = climate.sample(x, z);
             float land = Math.max(0, mean);
             var base = EcologyClassifier.select(x, z, land, 0, false,
-                    v.temperature(), v.precipitation(), v.elevation()).sample();
+                    v.temperature(), v.precipitation(), v.elevation(), independent).sample();
             site.suggest(source.locateLandHint(base.biomeId(), x, z), landChance);
             // Local relief and valley geometry are unknown. Ask the same classifier for
             // plausible alternatives, never promote hypothetical habitat to an exact hit.
             var steep = EcologyClassifier.select(x, z, land + relief, .9f, false,
-                    v.temperature(), v.precipitation(), v.elevation()).sample();
+                    v.temperature(), v.precipitation(), v.elevation(), independent).sample();
             if (steep.biomeId() != base.biomeId()) site.suggest(source.locateLandHint(steep.biomeId(), x, z),
                     landChance * (.04 + .65 * relief / (400 + relief)));
             for (float valley : new float[]{.45f, 1f}) {
@@ -120,27 +124,33 @@ final class NaturalLocateSurvey {
                         base.treeCover(), base.temperature(), base.moisture(), 0, wet, 0));
                 if (id != base.biomeId()) site.suggest(source.locateLandHint(id,x,z), landChance * (.12 + .20 / (1 + relief / 120)));
             }
-            float marine = WetlandEcology.marineInfluence(0, 0, base.temperature(), base.moisture(), 24, .25f, 0);
+            float coastTemperature = independent ? waterTemperature(x, z) : base.temperature();
+            float marine = WetlandEcology.marineInfluence(0, 0, coastTemperature, base.moisture(), 24, .25f, 0);
             int shore = WetlandEcology.biomeId(base.biomeId(), new EcologyClassifier.Sample(base.biomeId(),
                     base.treeCover(), base.temperature(), base.moisture(), 0, 0, marine));
             if (shore != base.biomeId()) site.suggest(source.locateLandHint(shore,x,z),
                     .65 * marine / (1 + Math.abs(mean - 4) / 20 + Math.abs(p5 + 10) / 150));
             if (mean < 0 || p5 < 0) {
-                var sea = EcologyClassifier.select(x,z,Math.min(-1,mean),0,false,v.temperature(),v.precipitation(),v.elevation());
-                var ocean = source.locateMarineHint(sea.terrainBiomeId(),v.temperature());
+                short id = independent ? ShoreClassifier.ocean(Math.min(-1,mean), coastTemperature)
+                        : EcologyClassifier.select(x,z,Math.min(-1,mean),0,false,v.temperature(),v.precipitation(),v.elevation()).terrainBiomeId();
+                var ocean = source.locateMarineHint(id,v.temperature());
                 if (!ocean.equals(frozen)) site.suggest(ocean, Math.max(.08,1-landChance));
             }
             double coast = .75 / (1 + Math.abs(mean) / 15 + Math.abs(p5+10) / 160);
             for (float rock : new float[]{.06f,.23f,.4f}) {
-                short id = ShoreClassifier.select(x,z,1,rock,base.temperature(),base.moisture(),1,.6f,rock);
+                short id = ShoreClassifier.selectForProfile(x,z,1,rock,coastTemperature,base.moisture(),1,.6f,rock,independent);
                 if (id == 0) continue;
-                var holder = source.locateMarineHint(id,base.temperature());
+                if (id == ShoreClassifier.SHINGLE) id = ShoreClassifier.BEACH;
+                var holder = source.locateMarineHint(id,coastTemperature);
                 if (slots.containsKey(holder)) shores.put(slots.get(holder),id);
                 site.suggest(holder, coast);
             }
             if (needCaves && mean > 0) {
-                int surface = source.terrainBoundaryY((short)Math.min(Short.MAX_VALUE,mean));
-                for (int y : caveHeights) site.suggest(source.locateCaveHint(tile.x(),y,tile.z(),surface), .32 * landChance);
+                short metres = (short)Math.min(Short.MAX_VALUE,mean);
+                int surface = source.terrainBoundaryY(metres);
+                for (int y : caveHeights) site.suggest(source.locateCaveHint(tile.x(),y,tile.z(),surface,base,metres), .32 * landChance);
+                if (independent) site.suggest(source.locateCaveHint(tile.x(),(surface - 29) & ~3,tile.z(),
+                        surface,base,metres), .32 * landChance);
             }
             represent(site, sector);
         }
@@ -150,6 +160,11 @@ final class NaturalLocateSurvey {
 
     private static int seaIndex(int block, int cell, int raw0) {
         return (int) Math.floor((block + .5) / cell - .5) - raw0 - LAPSE_HALO;
+    }
+
+    private float waterTemperature(int x, int z) {
+        var v = climate.sample(x, z);
+        return EcologyClassifier.independentTemperature(0, v.temperature(), v.precipitation(), v.elevation());
     }
 
     private boolean insideExcludedSquare(int x, int z, Point center) {
@@ -231,7 +246,7 @@ final class NaturalLocateSurvey {
     Point refineMarine(Plan plan, int scale, Point center, int radius, int tileSize, Set<Point> visited) throws Exception {
         final int width = 128;
         int nx = Math.floorDiv(plan.tile.x(),scale)-width/2, nz = Math.floorDiv(plan.tile.z(),scale)-width/2;
-        var fields = LocalTerrainProvider.getPipelineData(nz,nx,nz+width,nx+width,plan.frozen());
+        var fields = LocalTerrainProvider.getPipelineData(nz,nx,nz+width,nx+width,plan.frozen() && !independent);
         float[] e = fields[0];
         Point best = plan.tile; double score = Double.NEGATIVE_INFINITY;
         for (int z=1; z<width-1; z++) for (int x=1; x<width-1; x++) {
@@ -245,15 +260,20 @@ final class NaturalLocateSurvey {
             if (plan.frozen()) {
                 // Native water and local temperature, including the seaward side of
                 // a cold coast. Interpolation and fine noise still require an exact tile.
-                double strength = -fields[1][i];
-                minNativeWater = Math.min(minNativeWater, fields[1][i]);
+                if (independent && e[i] < -200) continue;
+                float temp = independent ? waterTemperature(bx,bz) : fields[1][i];
+                double strength = -temp;
+                minNativeWater = Math.min(minNativeWater, temp);
                 if (strength > score) { score = strength; best = tile; }
                 continue;
             }
             var v=climate.sample(bx,bz);
             float slope=(float)Math.hypot(e[i+1]-e[i-1],e[i+width]-e[i-width])/(2*WorldPipelineModelConfig.nativeResolution());
             float moisture=v.precipitation()/(500+20*Math.max(0,v.temperature()));
-            short id=ShoreClassifier.select(bx,bz,e[i],slope,v.temperature(),moisture,2,.55f,slope);
+            float temperature = independent ? EcologyClassifier.independentTemperature(e[i], v.temperature(),
+                    v.precipitation(), v.elevation()) : v.temperature();
+            short id=ShoreClassifier.selectForProfile(bx,bz,e[i],slope,temperature,moisture,2,.55f,slope,independent);
+            if (id == ShoreClassifier.SHINGLE) id = ShoreClassifier.BEACH;
             double strength=(id==plan.shore ? 2 : 1) / (1+Math.min(1,e[i]/50.));
             if (strength>score) { score=strength; best=tile; }
         }
@@ -261,6 +281,7 @@ final class NaturalLocateSurvey {
     }
 
     String coldWaterMinima() {
+        if (independent) return "sampled shelf water=" + minimum(minNativeWater);
         return "full-square sea-level vertex floor=" + minimum(minSeaEstimate) + ", native water=" + minimum(minNativeWater);
     }
 

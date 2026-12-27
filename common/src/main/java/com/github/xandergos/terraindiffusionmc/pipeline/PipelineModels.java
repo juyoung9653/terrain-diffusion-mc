@@ -1,5 +1,6 @@
 package com.github.xandergos.terraindiffusionmc.pipeline;
 
+import com.github.xandergos.terraindiffusionmc.config.TerrainDiffusionConfig;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -23,6 +24,14 @@ public final class PipelineModels implements AutoCloseable {
     private static boolean loadStarted;
     private static boolean stopping;
     private static volatile Throwable loadFailure;
+
+    private final CudaMemoryPlan memory;
+
+    public CudaMemoryPlan memoryPlan() { return memory; }
+    public static CudaMemoryPlan activeMemoryPlan() {
+        PipelineModels current = INSTANCE;
+        return current == null ? null : current.memory;
+    }
 
     private final OnnxModel coarseModel;
     private final OnnxModel baseModel;
@@ -119,12 +128,17 @@ public final class PipelineModels implements AutoCloseable {
 
     PipelineModels() {
         ModelAssetManager.ensureAssetsReady();
-        coarseModel = new OnnxModel(ModelAssetManager.resolveAssetPath(COARSE_FILE_NAME), "coarse");
+        memory = CudaMemoryPlan.select("cpu".equals(TerrainDiffusionConfig.inferenceDevice()),
+                TerrainDiffusionConfig.offloadModels(), TerrainDiffusionConfig.gpuMemoryMiB());
+        LOG.info("Terrain inference CUDA allocation plan {}", memory);
+        coarseModel = new OnnxModel(ModelAssetManager.resolveAssetPath(COARSE_FILE_NAME), "coarse",
+                false, memory.offload(), memory.coarseMiB());
         OnnxModel base = null;
         try {
-            base = new OnnxModel(ModelAssetManager.resolveAssetPath(BASE_FILE_NAME), "base");
+            base = new OnnxModel(ModelAssetManager.resolveAssetPath(BASE_FILE_NAME), "base",
+                    false, memory.offload(), memory.baseMiB());
             decoderModel = new OnnxModel(ModelAssetManager.resolveDecoderAssetPath(), "decoder",
-                    ModelAssetManager.decoderUsesPreoptimizedGpuGraph());
+                    ModelAssetManager.decoderUsesPreoptimizedGpuGraph(), memory.offload(), memory.decoderMiB());
             baseModel = base;
         } catch (RuntimeException | Error failure) {
             if (base != null) base.close();

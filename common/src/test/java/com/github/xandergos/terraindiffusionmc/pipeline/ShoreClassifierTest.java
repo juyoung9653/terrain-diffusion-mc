@@ -5,6 +5,7 @@ import java.util.Set;
 
 public final class ShoreClassifierTest {
     public static void main(String[] args) {
+        independentShore();
         require(select(20, .05f, 20, .7f, 3, .5f, .05f) == ShoreClassifier.BEACH, "flat warm sand");
         require(select(20, .05f, -5, .7f, 3, .5f, .05f) == ShoreClassifier.SNOWY_BEACH, "cold sand");
         require(select(20, .4f, 20, .7f, 3, .5f, .2f) == ShoreClassifier.STONY_SHORE, "rocky coast");
@@ -50,6 +51,47 @@ public final class ShoreClassifierTest {
         require(widths.size() >= 3, "variable shore width: " + widths);
         System.out.println("ShoreClassifierTest: PASS (16385-column transect, " + transitions
                 + " substrate transitions, widths=" + widths + ")");
+    }
+
+    private static void independentShore() {
+        var waters = new HashSet<Short>();
+        for (int depth : new int[]{1, 200, 201, 2500})
+            for (float temperature : new float[]{-9, 1, 10, 19, 26}) {
+                var water = EcologyClassifier.select(-173, 291, -depth, .35f, temperature, 500, 0,
+                        0, 1, .5f, 0, 0, .5f, true);
+                short id = water.terrainBiomeId();
+                require(ShoreClassifier.isIndependentOcean(id) && water.sample().biomeId() == 0,
+                        "marine cell must retain a dedicated ocean label");
+                require((id <= ShoreClassifier.DEEP_FROZEN) == (depth > 200), "shelf depth");
+                require(EcologyShowcaseProfile.retainsTerrainBiome(id), "marine showcase identity");
+                waters.add(id);
+            }
+        require(waters.size() == 9 && ShoreClassifier.ocean(-201, 28) == ShoreClassifier.DEEP_LUKEWARM,
+                "all nine vanilla oceans, no deep coral shelf");
+        var ids = new HashSet<Short>();
+        int changes = 0;
+        short previous = 0;
+        for (int x = -8192; x <= 8192; x++) {
+            short exposed = ShoreClassifier.selectForProfile(x, -257, 10, .20f, 15, .7f, 1, .5f, .20f, true);
+            ids.add(exposed);
+            if (x != -8192 && previous != exposed) changes++;
+            previous = exposed;
+            for (int distance = 1; distance < 25; distance++) {
+                float relief = (x & 7) * .05f, temperature = x % 4 == 0 ? -5 : 12;
+                float moisture = (x & 16) != 0 ? 1.3f : .7f;
+                short legacy = ShoreClassifier.select(x, -7, 10, .1f, temperature, moisture, distance, .5f, relief);
+                short modern = ShoreClassifier.selectForProfile(x, -7, 10, .1f, temperature, moisture, distance, .5f, relief, true);
+                require((legacy == 0) == (modern == 0), "do not move wetland/land boundaries");
+                require(modern <= 0 && modern >= ShoreClassifier.SHINGLE, "outside TD shore codes");
+                require(legacy == ShoreClassifier.selectForProfile(x, -7, 10, .1f, temperature, moisture,
+                        distance, .5f, relief, false), "legacy coast output");
+            }
+        }
+        require(ids.equals(Set.of(ShoreClassifier.BEACH, ShoreClassifier.SHINGLE))
+                && changes > 0 && changes < 100, "coherent shingle and sand");
+        require(ShoreClassifier.selectForProfile(0, 0, 2, .2f, 15, .7f, 1, .30f, .2f, true)
+                == ShoreClassifier.BEACH, "sheltered cove");
+        System.out.println("Independent shores: 9 oceans, " + changes + " substrate transitions");
     }
 
     private static short select(float elevation, float slope, float temperature, float moisture,

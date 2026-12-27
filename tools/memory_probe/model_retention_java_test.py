@@ -48,7 +48,8 @@ SOURCES = {
         package ai.onnxruntime; public class OrtException extends Exception {
           public enum OrtErrorCode { ORT_INVALID_PROTOBUF, ORT_INVALID_GRAPH, ORT_NO_MODEL, ORT_FAIL }
           public OrtException(String m) { super(m); }
-          public OrtErrorCode getCode() { return OrtErrorCode.ORT_INVALID_GRAPH; }
+          public static OrtErrorCode planned = OrtErrorCode.ORT_INVALID_GRAPH;
+          public OrtErrorCode getCode() { return planned; }
         }
     """,
     "ai/onnxruntime/TensorInfo.java": """
@@ -152,7 +153,8 @@ SOURCES = {
         package ai.onnxruntime.providers; public final class OrtCUDAProviderOptions implements AutoCloseable {
           public static int live;
           public OrtCUDAProviderOptions(int x) { live++; }
-          public void add(String k,String v) {}
+          public static long lastLimit;
+          public void add(String k,String v) { if ("gpu_mem_limit".equals(k)) lastLimit=Long.parseLong(v); }
           public void close() { live--; }
         }
     """,

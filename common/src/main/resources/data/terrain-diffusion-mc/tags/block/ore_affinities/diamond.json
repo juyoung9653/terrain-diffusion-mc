@@ -1,0 +1,10 @@
+{
+  "replace": false,
+  "values": [
+    "minecraft:diamond_ore",
+    {
+      "id": "#c:ores/diamond",
+      "required": false
+    }
+  ]
+}

@@ -39,7 +39,7 @@ public final class InfiniteRiverPlanner {
         if (scale < 1 || scale > 6 || spacing != 16 && spacing != 32 && spacing != 64
                 || size <= 0 || size > 8192 || size % spacing != 0
                 || originX % spacing != 0 || originZ % spacing != 0 || terrain.resolution() <= 0
-                || version < SurfaceRiverTiles.FIRST_INFINITE || version > SurfaceRiverTiles.VERSION)
+                || version < SurfaceRiverTiles.FIRST_INFINITE || version > SurfaceRiverTiles.LAKES)
             throw new IllegalArgumentException("Expected a grid-aligned native region and scale 1..6");
         return new InfiniteRiverPlanner(originX, originZ, size, spacing, scale, terrain, version, seed).build();
     }

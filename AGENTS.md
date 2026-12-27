@@ -9,8 +9,8 @@ of duplicating them here.
 
 - For biome reports, use the [iteration workflow](README.md#biome-fix-iteration):
   name a failing site, a healthy control, a suspected writer and a result that
-  would disprove it. Check the smallest affected rule and review its diff before
-  commissioning full native captures. For a reported defect, freeze the
+  would disprove it. Check the smallest affected rule and compare its output
+  in the offline viewer when supported. For a reported defect, freeze the
   acceptance criteria, sites (including controls and required detail views),
   reference observations and round limit before the first review. Use scoped
   capture for this case; reserve the full biome survey for broad changes.
@@ -24,7 +24,8 @@ of duplicating them here.
   `tools/structure_placement/run_fast_tests.py --only`
   (default four jobs). See [check selection](README.md#offline-checks).
 - For behavior that depends on live mod interactions, prefer a dedicated server
-  when it can measure the result. Use client captures for appearance. Combine applicable
+  when it can measure the result. Reserve client captures for effects the simulation
+  cannot show or an explicit photo request. Combine applicable
   census, locate, support, serialization and material checks in one lifecycle.
   Do not repeat passing checks without changed dependencies, a new failure or an
   explicit benchmark/restart requirement.
@@ -76,12 +77,15 @@ of duplicating them here.
 
 ## Review evidence and avoid repeated work
 
-- For visual acceptance, show native photos one at a time in the keyboard gallery.
-  Capture an aerial view followed by an oblique view per representative site; for comparisons
-  use the same position, angle and lighting. Add a detail only when the change
-  cannot be judged in the main view or the player requests it. Skip independent
-  AI review. Wait for the player's explicit decision on the photos and use the
-  [player review workflow](README.md#player-photo-review) for build and install.
+- For terrain and vegetation, default to the [offline simulation](README.md#offline-simulation-review).
+  Present the interactive block comparison with matched views and its limits.
+  Keep saved observations, predictions and live checks separate. A simulation
+  does not replace integration evidence. Only the supported independent forest
+  iteration can use a player-approved simulation as release visual evidence.
+- If an in-game appearance check is needed, show native photos one at a time
+  in the [keyboard gallery](README.md#player-photo-review), aerial then oblique
+  with matched cameras and light. Add detail only when needed. Skip independent
+  AI review. Both workflows require the player's explicit decision before release.
   Keep technical checks proportional to the change.
 
 - Require process success and a fresh successful diagnostic receipt. A printed

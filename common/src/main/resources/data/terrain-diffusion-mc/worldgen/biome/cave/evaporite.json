@@ -1,0 +1,46 @@
+{
+  "has_precipitation": false,
+  "temperature": 0.86,
+  "downfall": 0.1,
+  "effects": {
+    "sky_color": 7907327,
+    "fog_color": 14732720,
+    "water_color": 5614764,
+    "water_fog_color": 1461587,
+    "mood_sound": { "sound": "minecraft:ambient.cave", "tick_delay": 6000, "block_search_extent": 8, "offset": 2.0 }
+  },
+  "carvers": { "air": ["minecraft:cave", "minecraft:cave_extra_underground", "minecraft:canyon"] },
+  "features": [
+    [],
+    ["minecraft:lake_lava_underground"],
+    ["minecraft:amethyst_geode"],
+    ["minecraft:monster_room", "minecraft:monster_room_deep"],
+    [],
+    [],
+    [
+      "minecraft:ore_dirt", "minecraft:ore_gravel", "minecraft:ore_granite_upper", "minecraft:ore_granite_lower",
+      "minecraft:ore_diorite_upper", "minecraft:ore_diorite_lower", "minecraft:ore_andesite_upper", "minecraft:ore_andesite_lower",
+      "minecraft:ore_tuff", "minecraft:ore_coal_upper", "minecraft:ore_coal_lower",
+      "minecraft:ore_iron_upper", "minecraft:ore_iron_middle", "minecraft:ore_iron_small",
+      "minecraft:ore_gold", "minecraft:ore_gold_lower", "minecraft:ore_redstone", "minecraft:ore_redstone_lower",
+      "minecraft:ore_diamond", "minecraft:ore_diamond_medium", "minecraft:ore_diamond_large", "minecraft:ore_diamond_buried",
+      "minecraft:ore_lapis", "minecraft:ore_lapis_buried", "minecraft:ore_copper"
+    ],
+    [],
+    ["minecraft:spring_water", "minecraft:spring_lava"],
+    ["minecraft:glow_lichen"],
+    []
+  ],
+  "spawn_costs": {},
+  "spawners": {
+    "ambient": [{ "type": "minecraft:bat", "minCount": 2, "maxCount": 5, "weight": 10 }],
+    "monster": [
+      { "type": "minecraft:zombie", "minCount": 2, "maxCount": 4, "weight": 90 },
+      { "type": "minecraft:skeleton", "minCount": 1, "maxCount": 3, "weight": 90 },
+      { "type": "minecraft:spider", "minCount": 1, "maxCount": 3, "weight": 80 },
+      { "type": "minecraft:creeper", "minCount": 1, "maxCount": 3, "weight": 65 },
+      { "type": "minecraft:enderman", "minCount": 1, "maxCount": 2, "weight": 8 }
+    ],
+    "underground_water_creature": [{ "type": "minecraft:glow_squid", "minCount": 2, "maxCount": 4, "weight": 8 }]
+  }
+}

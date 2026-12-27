@@ -14,7 +14,19 @@ public final class MossProcessorGeometry {
             """);
     private static final JsonElement ALWAYS=JsonParser.parseString("{\"predicate_type\":\"minecraft:always_true\"}");
     private static final JsonElement PASSTHROUGH=JsonParser.parseString("{\"type\":\"minecraft:passthrough\"}");
+    private static final JsonElement IGNORE_MARKER=JsonParser.parseString("""
+            {"processor_type":"minecraft:block_ignore","blocks":[{"Name":"minecraft:structure_block"}]}
+            """);
+    // BlockIgnoreProcessor.CODEC encodes a Block via its default BlockState in 1.21.1.
+    private static final JsonElement IGNORE_DEFAULT_MARKER=JsonParser.parseString("""
+            {"processor_type":"minecraft:block_ignore","blocks":[
+                {"Name":"minecraft:structure_block","Properties":{"mode":"load"}}]}
+            """);
     private MossProcessorGeometry() {}
+
+    public static boolean ignoresStructureBlocksOnly(JsonElement encoded) {
+        return IGNORE_MARKER.equals(encoded) || IGNORE_DEFAULT_MARKER.equals(encoded);
+    }
 
     public static boolean preservesFootprint(JsonElement encoded) {
         try {

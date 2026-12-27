@@ -19,9 +19,10 @@ public final class StructureFoundationSupport {
     public static int restore(WorldGenLevel level, StructureStart start, BoundingBox placementBox,
                               ChunkPos chunk, StructureTerrain.Plan plan, Policy policy) {
         int filled=0;
+        int version = ((PolicyStructureStart)(Object)start).terrainDiffusion$policyVersion();
         for (var piece:start.getPieces()) {
             if (!(piece instanceof PoolElementStructurePiece pool)) continue;
-            for (var floor:StructurePieceOccupancy.soilFloor(pool)) {
+            for (var floor:StructurePieceOccupancy.soilFloor(pool, version)) {
                 BlockPos pos=new BlockPos(floor.x(),0,floor.z()).rotate(pool.getRotation()).offset(pool.getPosition());
                 if ((pos.getX()>>4)!=chunk.x || (pos.getZ()>>4)!=chunk.z || !placementBox.isInside(pos)) continue;
                 var column=plan.columns().get(StructureTerrain.key(pos.getX(),pos.getZ()));

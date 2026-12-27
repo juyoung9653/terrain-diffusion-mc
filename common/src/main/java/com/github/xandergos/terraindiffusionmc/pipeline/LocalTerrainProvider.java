@@ -382,6 +382,7 @@ public final class LocalTerrainProvider {
     private final WorldPipeline pipeline;
     private volatile boolean fastGroundSampling;
     private volatile int naturalTerrainProfile;
+    private volatile boolean independentBiomes;
     private PreviewSession previewOwner;
     private static final ThreadLocal<PreviewSession> PREVIEW = new ThreadLocal<>();
     private static final ThreadLocal<LocalTerrainProvider> BOUND_PROVIDER = new ThreadLocal<>();
@@ -390,7 +391,7 @@ public final class LocalTerrainProvider {
     private LocalTerrainProvider(long seed, PipelineModels models, InferenceExecutor.Scope scope, int naturalTerrainProfile) {
         this.seed = seed;
         this.scope = scope;
-        this.pipeline = new WorldPipeline(seed, models);
+        this.pipeline = new WorldPipeline(seed, models, naturalTerrainProfile);
         this.fastGroundSampling = WorldScaleManager.isFastGroundSampling();
         this.naturalTerrainProfile = naturalTerrainProfile;
     }
@@ -447,14 +448,21 @@ public final class LocalTerrainProvider {
 
     /** Mutations of a pipeline's seed and tile store share the native inference lane. */
     public static void init(long seed) {
+        init(seed, false);
+    }
+
+    public static void init(long seed, boolean independentBiomes) {
         LocalTerrainProvider provider = getInstance();
+        int profile = WorldScaleManager.naturalTerrainProfile();
+        if (independentBiomes && profile != 3) throw new IllegalArgumentException("Independent biomes require profile 3");
         try {
             provider.scope.submit(() -> {
-                provider.pipeline.setSeed(seed);
+                provider.pipeline.setSeed(seed, profile);
                 provider.pipeline.enableDecoderDiskCache();
                 provider.seed = seed;
                 provider.fastGroundSampling = WorldScaleManager.isFastGroundSampling();
-                provider.naturalTerrainProfile = WorldScaleManager.naturalTerrainProfile();
+                provider.naturalTerrainProfile = profile;
+                provider.independentBiomes = independentBiomes;
                 provider.clearLocalCache();
                 return null;
             }).get();
@@ -624,13 +632,22 @@ public final class LocalTerrainProvider {
     }
 
     public static PreviewSession createPreviewSession(long seed, int scale) {
-        return createPreviewSession(seed, scale, WorldScaleManager.naturalTerrainProfile());
+        LocalTerrainProvider live = INSTANCE;
+        return createPreviewSession(seed, scale, WorldScaleManager.naturalTerrainProfile(),
+                live != null && live.independentBiomes);
     }
 
     public static PreviewSession createPreviewSession(long seed, int scale, int naturalTerrainProfile) {
-        if (naturalTerrainProfile < 0 || naturalTerrainProfile > 2)
+        return createPreviewSession(seed, scale, naturalTerrainProfile, false);
+    }
+
+    public static PreviewSession createPreviewSession(long seed, int scale, int naturalTerrainProfile,
+                                                       boolean independentBiomes) {
+        if (naturalTerrainProfile < 0 || naturalTerrainProfile > 3)
             throw new IllegalArgumentException("Unknown natural terrain profile " + naturalTerrainProfile);
-        return new PreviewSession(seed, WorldScaleManager.clampScale(scale), naturalTerrainProfile);
+        if (independentBiomes && naturalTerrainProfile != 3)
+            throw new IllegalArgumentException("Independent biomes require profile 3");
+        return new PreviewSession(seed, WorldScaleManager.clampScale(scale), naturalTerrainProfile, independentBiomes);
     }
 
     /**
@@ -648,11 +665,15 @@ public final class LocalTerrainProvider {
 
         private final int naturalTerrainProfile;
 
-        private PreviewSession(long seed, int scale, int naturalTerrainProfile) {
+        private final boolean independentBiomes;
+
+        private PreviewSession(long seed, int scale, int naturalTerrainProfile, boolean independentBiomes) {
             this.seed = seed;
             this.scale = scale;
             this.naturalTerrainProfile = naturalTerrainProfile;
+            this.independentBiomes = independentBiomes;
         }
+        public boolean independentBiomes() { return independentBiomes; }
         public int naturalTerrainProfile() { return naturalTerrainProfile; }
         public long seed() { return seed; }
         public int scale() { return scale; }
@@ -680,6 +701,7 @@ public final class LocalTerrainProvider {
                 requireOpen();
                 if (provider == null) {
                     provider = new LocalTerrainProvider(seed, models, scope, naturalTerrainProfile);
+                    provider.independentBiomes = independentBiomes;
                     provider.previewOwner = this;
                     provider.fastGroundSampling = true;
                 }
@@ -808,6 +830,81 @@ public final class LocalTerrainProvider {
             CacheEntry cached = CACHE.get(new CacheKey(i1, j1, i2, j2, WorldScaleManager.getCurrentScale()));
             return cached != null && cached.valid ? cached.data : null;
         }
+    }
+
+    /**
+     * A speculative, coarse-only window. Never enqueues behind gameplay or waits for a model.
+     * The callback runs on the inference lane and must only publish the immutable result.
+     * Closing the world / changing settings may cancel an admitted request without a callback.
+     */
+    public boolean tryIdleOverview(int minX, int minZ, int maxX, int maxZ, int scale, int lapseHalo,
+                                   boolean ecology, java.util.function.Consumer<WorldPipeline.CoarseOverview> accept) {
+        if (this != INSTANCE || previewOwner != null || naturalTerrainProfile != 3
+                || scale != WorldScaleManager.getCurrentScale()) return false;
+        if (minX >= maxX || minZ >= maxZ || (long) maxX - minX > 6144 || (long) maxZ - minZ > 6144
+                || lapseHalo < 0 || lapseHalo > 4 || accept == null) throw new IllegalArgumentException("Invalid overview");
+        long generation = cacheGeneration;
+        return scope.submitIfIdle(() -> {
+            if (generation != cacheGeneration || this != INSTANCE || naturalTerrainProfile != 3) return null;
+            var result = pipeline.getCoarseOverview(minZ, minX, maxZ, maxX, scale, lapseHalo, ecology);
+            if (this == INSTANCE && generation == cacheGeneration && scale == WorldScaleManager.getCurrentScale())
+                accept.accept(result);
+            return null;
+        });
+    }
+
+    public record HorizonPoint(short meters, float canopy, float temperature, int water) { }
+    @FunctionalInterface public interface HorizonView {
+        HorizonPoint sample(int x, int z);
+    }
+
+    /** One background preview job. Never consult a pending task, restore a cold tile or change LRU order. */
+    public HorizonView horizonView(int scale) {
+        int full = TerrainDiffusionConfig.tileSize(), small = sampleTileSize();
+        var tiles = new java.util.HashMap<CacheKey, HeightmapData>();
+        // Also reuse already completed directional prefetch, without marking it consumed by gameplay.
+        var nativeHeights = new java.util.HashMap<CacheKey, float[]>();
+        GROUND_CACHE.forEach((key, entry) -> { if (entry.valid && key.scale == scale) tiles.put(key, entry.data); });
+        CACHE.forEach((key, entry) -> { if (entry.valid && key.scale == scale) tiles.put(key, entry.data); });
+        synchronized (cacheLock) {
+            referenceCache.forEach((key, planes) -> {
+                if (key.scale == scale) nativeHeights.put(key, planes[0]);
+            });
+            partialCache.forEach((key, data) -> {
+                if (key.bounds.scale == scale) {
+                    if (key.biomes) tiles.put(key.bounds, data);
+                    else tiles.putIfAbsent(key.bounds, data);
+                }
+            });
+        }
+        int[] sizes = full == small ? new int[]{full} : new int[]{small, full};
+        return (x, z) -> {
+            HorizonPoint ground = null;
+            for (int size : sizes) {
+                int x0 = Math.floorDiv(x, size) * size, z0 = Math.floorDiv(z, size) * size;
+                var data = tiles.get(new CacheKey(z0, x0, z0 + size, x0 + size, scale));
+                if (data == null) continue;
+                short meters = data.heightmap[z - z0][x - x0];
+                int water = data.wetlandWaterLevels == null ? 0 : data.wetlandWaterLevels[z - z0][x - x0];
+                var climate = data.ecology == null ? null : data.ecology.currentSnapshot();
+                if (climate != null) {
+                    int i = (z - z0) * data.width + x - x0;
+                    return new HorizonPoint(meters, climate.cover[i], climate.temperature[i], water);
+                }
+                if (ground == null) ground = new HorizonPoint(meters, 0, Float.NaN, water);
+            }
+            if (ground == null && !nativeHeights.isEmpty()) {
+                int x0 = Math.floorDiv(x, full) * full, z0 = Math.floorDiv(z, full) * full;
+                CacheKey b = partialReferenceBounds(z0, x0, full, scale, true);
+                float[] heights = nativeHeights.get(b);
+                int i = Math.floorDiv(z, scale), j = Math.floorDiv(x, scale);
+                if (heights != null && i >= b.i1 && i < b.i2 && j >= b.j1 && j < b.j2) {
+                    float m = heights[(i - b.i1) * (b.j2 - b.j1) + j - b.j1];
+                    return new HorizonPoint((short)Math.floor(m), 0, Float.NaN, 0);
+                }
+            }
+            return ground;
+        };
     }
 
     /** Read an aligned exact biome tile only if its classified terrain is already resident. */
@@ -1149,7 +1246,8 @@ public final class LocalTerrainProvider {
         int ni = i1n - halo, nj = j1n - halo, nh = i2n - i1n + 2 * halo, nw = j2n - j1n + 2 * halo;
         // Habitat geometry is required for exact terrain, but the fast path still avoids
         // full native climate inference and never recursively waits on a classified tile.
-        float[] nativeElevation = pipeline.getElevationCrop(ni, nj, ni + nh, nj + nw,
+        float[][] warmed = prefetchedMacro(ni, nj, ni + nh, nj + nw, scale);
+        float[] nativeElevation = warmed != null ? warmed[0] : pipeline.getElevationCrop(ni, nj, ni + nh, nj + nw,
                 ni, nj, ni + nh, nj + nw);
         float[] padded;
         if (scale == 1) {
@@ -1275,6 +1373,10 @@ public final class LocalTerrainProvider {
 
     /** Called on the single inference lane; publication also observes external cache invalidation. */
     private float[][] referenceData(CacheKey bounds, boolean climate, long generation) {
+        return referenceData(bounds, climate, generation, false);
+    }
+
+    private float[][] referenceData(CacheKey bounds, boolean climate, long generation, boolean speculative) {
         synchronized (cacheLock) {
             scope.requireOpen();
             if (generation != cacheGeneration) throw new CancellationException("Terrain cache generation changed");
@@ -1290,6 +1392,7 @@ public final class LocalTerrainProvider {
         synchronized (cacheLock) {
             scope.requireOpen();
             if (generation != cacheGeneration) throw new CancellationException("Terrain cache generation changed");
+            if (speculative && !bounds.equals(offeredFocus)) return result;
             long bytes = referenceSize(result);
             if (bytes <= MAX_REFERENCE_BYTES) {
                 float[][] previous = referenceCache.remove(bounds);
@@ -1302,33 +1405,65 @@ public final class LocalTerrainProvider {
                 }
                 referenceCache.put(bounds, result);
                 referenceBytes += bytes;
+                if (speculative) warmedReference = bounds;
             }
         }
         return result;
     }
 
-    /** Does not request chunks. The normal sparse sampling path consumes the reference planes. */
-    public void samplePlayerFocus(java.util.UUID player, int x, int z) {
+    public boolean directionalPrefetchEnabled() {
+        boolean realistic = naturalTerrainProfile == 3;
+        return previewOwner == null && (realistic || !legacySampling())
+                && Boolean.parseBoolean(System.getProperty("td.inference.directionalPrefetch", realistic ? "true" : "false"));
+    }
+
+    /** Complete tiles and fast ground use exactly the same native bounds as
+     * sparse reads. Avoid retaining additional planes on ordinary cache misses. */
+    private float[][] prefetchedMacro(int i1, int j1, int i2, int j2, int scale) {
+        if (naturalTerrainProfile != 3 || previewOwner != null) return null;
+        CacheKey bounds = new CacheKey(i1, j1, i2, j2, scale);
         synchronized (cacheLock) {
-            if (player == null || previewOwner != null || legacySampling()) {
+            float[][] planes = referenceCache.get(bounds);
+            if (planes == null || planes[1] == null) return null;
+            if (bounds.equals(warmedReference)) { prefetchUsed++; warmedReference = null; }
+            referenceHits.incrementAndGet();
+            return planes;
+        }
+    }
+
+    /** Predict one reference tile. Never requests chunks or waits on inference. */
+    public void samplePlayerFocus(java.util.UUID player, int x, int z) {
+        samplePlayerFocus(player, x, z, 0, 0, 0);
+    }
+
+    public void samplePlayerFocus(java.util.UUID player, int x, int z, int viewBlocks, double lookX, double lookZ) {
+        synchronized (cacheLock) {
+            if (player == null || !directionalPrefetchEnabled()) {
                 focus.reset(); offeredFocus = null; return;
             }
             int tile = TerrainDiffusionConfig.tileSize();
-            DirectionalTileFocus.Tile next = focus.sample(player, x, z, tile);
+            DirectionalTileFocus.Tile next = naturalTerrainProfile == 3
+                    ? focus.frontier(player, x, z, tile, viewBlocks, lookX, lookZ) : focus.sample(player, x, z, tile);
             if (next == null) { offeredFocus = null; return; }
             int scale = WorldScaleManager.getCurrentScale();
             CacheKey bounds = partialReferenceBounds(next.z(), next.x(), tile, scale, true);
+            if (!bounds.equals(offeredFocus)) offeredFocus = null;
+            if ((long) (bounds.i2 - bounds.i1) * (bounds.j2 - bounds.j1) > MAX_REFERENCE_BYTES / (6 * Float.BYTES)) return;
             float[][] cached = referenceCache.get(bounds);
+            CacheKey complete = new CacheKey(next.z(), next.x(), next.z() + tile, next.x() + tile, scale);
             if ((cached != null && cached[1] != null) || bounds.equals(offeredFocus)
-                    || CACHE.containsKey(new CacheKey(next.z(), next.x(), next.z() + tile, next.x() + tile, scale))) return;
+                    || CACHE.containsKey(complete) || PENDING.containsKey(complete) || GROUND_PENDING.containsKey(complete)) return;
             long generation = cacheGeneration;
             boolean admitted = scope.submitIfIdle(() -> {
                 synchronized (cacheLock) {
                     if (generation != cacheGeneration || !bounds.equals(offeredFocus)) return null;
                 }
-                referenceData(bounds, true, generation);
-                synchronized (cacheLock) {
-                    if (generation == cacheGeneration && referenceCache.containsKey(bounds)) warmedReference = bounds;
+                try {
+                    referenceData(bounds, true, generation, true);
+                } finally {
+                    synchronized (cacheLock) {
+                        if (generation == cacheGeneration && bounds.equals(offeredFocus)) offeredFocus = null;
+                    }
                 }
                 return null;
             });
@@ -1460,7 +1595,8 @@ public final class LocalTerrainProvider {
         int H = i2 - i1, W = j2 - j1;
         int halo = MacroBiomeContext.CONTEXT_PAD + 2;
         int hi0 = i1 - halo, hj0 = j1 - halo, hi2 = i2 + halo, hj2 = j2 + halo;
-        float[][] macro = pipeline.get(hi0, hj0, hi2, hj2, true);
+        float[][] macro = prefetchedMacro(hi0, hj0, hi2, hj2, 1);
+        if (macro == null) macro = pipeline.get(hi0, hj0, hi2, hj2, true);
         int macroH = hi2 - hi0, macroW = hj2 - hj0;
         float[] elevFlat = cropFlat(macro[0], i1 - hi0, j1 - hj0, H, W, macroH, macroW);
         float[] elevPadded = cropFlat(macro[0], i1 - hi0 - 1, j1 - hj0 - 1, H + 2, W + 2, macroH, macroW);
@@ -1496,7 +1632,8 @@ public final class LocalTerrainProvider {
         int macroI0 = i1n - haloNative, macroJ0 = j1n - haloNative;
         int macroI2 = i2n + haloNative, macroJ2 = j2n + haloNative;
         int macroH = macroI2 - macroI0, macroW = macroJ2 - macroJ0;
-        float[][] macro = pipeline.get(macroI0, macroJ0, macroI2, macroJ2, true);
+        float[][] macro = prefetchedMacro(macroI0, macroJ0, macroI2, macroJ2, scale);
+        if (macro == null) macro = pipeline.get(macroI0, macroJ0, macroI2, macroJ2, true);
         float[] elevNativeFlat = cropFlat(macro[0], i1p - macroI0, j1p - macroJ0, nH, nW, macroH, macroW);
         float[] climateNativeFlat = cropClimate(macro[1], macroH, macroW, i1p - macroI0, j1p - macroJ0, nH, nW);
 
@@ -1531,7 +1668,7 @@ public final class LocalTerrainProvider {
                                               BiomeClassifier.TerralithContext context, int i, int j,
                                               int h, int w, int scale, float meters) {
         float[] slopes = BiomeClassifier.computeSlopeRatio(padded, h, w, meters);
-        short[] terralith = new short[h * w];
+        short[] terralith = independentBiomes ? null : new short[h * w];
         short[] biomes = BiomeClassifier.classifyWithSlopes(elevation, climate, i, j, slopes, h, w, meters, terralith, context);
         return withEcology(buildHeightmapData(ground, biomes, terralith, h, w), elevation, padded, slopes,
                 context.shore(), i, j, scale, meters);
@@ -1552,7 +1689,8 @@ public final class LocalTerrainProvider {
             var selection = EcologyClassifier.select(x, z, elevation[index], slopes[index],
                     broad.temperature(), broad.precipitation(), broad.elevation(),
                     shore.waterDistanceBlocks(index), shore.openWaterFraction(index), shore.reliefSlope(index),
-                    shore.valleyPotential(index), shore.marinePotential(index), shore.alpineRelief(index));
+                    shore.valleyPotential(index), shore.marinePotential(index), shore.alpineRelief(index),
+                    independentBiomes);
             var sample = selection.sample();
             biomes[index] = (short) sample.biomeId(); terrain[index] = selection.terrainBiomeId();
             cover[index] = sample.treeCover(); temperature[index] = sample.temperature();
@@ -1563,7 +1701,18 @@ public final class LocalTerrainProvider {
             short original = data.heightmap[r][c];
             // Existing ocean profiles are untouched: the wetland policy admits only land.
             int boundary = original >= 0 ? 63 + (int) (original / metersPerBlock) : 62;
-            var shaped = WetlandTerrain.shape(original, boundary, sample, selection.terrainBiomeId(),
+            // The original wetland climate is a terrain input. Keep its cuts and water
+            // planes stable even where the new atmosphere changes habitat or shore ownership.
+            var drainage = selection;
+            if (independentBiomes && elevation[index] >= 0
+                    && (shore.valleyPotential(index) > 0 || shore.marinePotential(index) > 0)) {
+                drainage = EcologyClassifier.classify(x, z, elevation[index], slopes[index],
+                        broad.temperature(), broad.precipitation(), broad.elevation(),
+                        shore.waterDistanceBlocks(index), shore.openWaterFraction(index), shore.reliefSlope(index),
+                        shore.valleyPotential(index), shore.marinePotential(index), shore.alpineRelief(index), true,
+                        EcologyClassifier.localTemperature(elevation[index], broad.temperature(), broad.elevation()));
+            }
+            var shaped = WetlandTerrain.shape(original, boundary, drainage.sample(), drainage.terrainBiomeId(),
                     x, z, seed, metersPerBlock, shore.wetlandTerrain(), c, r);
             data.heightmap[r][c] = (short) shaped.terrainMeters();
             if (shaped.waterLevel() != 0) {
@@ -1623,13 +1772,13 @@ public final class LocalTerrainProvider {
     private static HeightmapData buildHeightmapData(float[] elevFlat, short[] biomeFlat, short[] terralithFlat, int H, int W) {
         short[][] heightmap = new short[H][W];
         short[][] biomeIds  = new short[H][W];
-        short[][] terralithBiomeIds = new short[H][W];
+        short[][] terralithBiomeIds = terralithFlat == null ? null : new short[H][W];
         for (int r = 0; r < H; r++)
             for (int c = 0; c < W; c++) {
                 float e = elevFlat[r * W + c];
                 heightmap[r][c] = (short) Math.max(-32768, Math.min(32767, (int) Math.floor(e)));
                 biomeIds[r][c]  = biomeFlat[r * W + c];
-                terralithBiomeIds[r][c] = terralithFlat[r * W + c];
+                if (terralithFlat != null) terralithBiomeIds[r][c] = terralithFlat[r * W + c];
             }
         return new HeightmapData(heightmap, biomeIds, terralithBiomeIds, W, H);
     }

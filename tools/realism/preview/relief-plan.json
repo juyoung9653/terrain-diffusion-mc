@@ -1,0 +1,10 @@
+{
+  "seed": "8984794872968810960",
+  "profiles": [3],
+  "coarse": [],
+  "terrain": [
+    {"name": "coast", "x": -6944, "z": 11696, "size": 144},
+    {"name": "basin", "x": 1552, "z": 112, "size": 144}
+  ],
+  "seams": false
+}

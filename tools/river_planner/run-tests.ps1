@@ -17,6 +17,7 @@ New-Item -ItemType Directory -Force -Path $out | Out-Null
   (Join-Path $root 'common\src\main\java\com\github\xandergos\terraindiffusionmc\world\river\SurfaceRiverTerrain.java') `
   (Join-Path $root 'common\src\main\java\com\github\xandergos\terraindiffusionmc\world\river\InfiniteRiverPlanner.java') `
   (Join-Path $root 'common\src\main\java\com\github\xandergos\terraindiffusionmc\world\river\SurfaceRiverTiles.java') `
+  (Join-Path $root 'common\src\main\java\com\github\xandergos\terraindiffusionmc\world\river\SurfaceLakes.java') `
   (Join-Path $root 'common\src\main\java\com\github\xandergos\terraindiffusionmc\world\river\SurfaceRiverAtlas.java') `
   (Join-Path $root 'common\src\main\java\com\github\xandergos\terraindiffusionmc\world\river\SurfaceRiverBanks.java') `
   (Join-Path $root 'common\src\main\java\com\github\xandergos\terraindiffusionmc\world\structure\StructureRiverView.java') `
@@ -48,6 +49,7 @@ New-Item -ItemType Directory -Force -Path $out | Out-Null
   (Join-Path $PSScriptRoot 'RiverGeometryTest.java') `
   (Join-Path $PSScriptRoot 'SurfaceRiverPlanTest.java') `
   (Join-Path $PSScriptRoot 'SurfaceRiverTerrainTest.java') `
+  (Join-Path $PSScriptRoot 'SurfaceLakesTest.java') `
   (Join-Path $PSScriptRoot 'SurfaceRiverAtlasTest.java') `
   (Join-Path $PSScriptRoot 'InfiniteRiverPlannerTest.java') `
   (Join-Path $PSScriptRoot 'RiverPreviewCacheTest.java') `
@@ -75,6 +77,8 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & (Join-Path $JavaHome 'bin\java.exe') -ea -cp $out com.github.xandergos.terraindiffusionmc.world.river.SurfaceRiverMouthTest
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & (Join-Path $JavaHome 'bin\java.exe') -ea -cp $out com.github.xandergos.terraindiffusionmc.world.river.SurfaceRiverHydraulicsTest
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+& (Join-Path $JavaHome 'bin\java.exe') -ea -cp $out com.github.xandergos.terraindiffusionmc.world.river.SurfaceLakesTest
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & (Join-Path $JavaHome 'bin\java.exe') -ea -cp $out com.github.xandergos.terraindiffusionmc.world.river.SurfaceRiverAtlasTest
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

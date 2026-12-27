@@ -499,6 +499,14 @@
   }
   .coord-tp:hover { border-color: var(--accent); }
   .coord-tp-copied { border-color: #22c55e !important; color: #22c55e; }
+  #world-places[hidden], #place-controls[hidden] { display: none; }
+  #place-controls { display: grid; gap: 7px; }
+  #place-list, #place-xyz { width: 100%; min-width: 0; padding: 6px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 5px; }
+  #place-note { font-size: 12px; color: #b5c4df; line-height: 1.5; }
+  #place-xyz { font-family: monospace; }
+  .place-pin { position: absolute; pointer-events: none; width: 15px; height: 15px; transform: translate(-50%, -50%); border-radius: 50%; background: #ffd66c; border: 3px solid #182035; box-shadow: 0 0 0 2px white; }
+  .place-pin[data-evidence="blocks"] { background: #4affe1; }
+  .place-pin[data-evidence="overview"] { background: #ffd66c; border-style: dashed; }
 </style>
 </head>
 <body>
@@ -518,6 +526,19 @@
         <button id="btn-set-seed" class="primary">Set</button>
       </div>
       <button id="btn-new-seed">Random</button>
+    </div>
+
+    <div class="section" id="world-places" hidden>
+      <div class="section-title">게임에서 찾은 지형</div>
+      <div id="place-note" role="status"></div>
+      <div id="place-controls" hidden>
+        <select id="place-list" aria-label="최근 검색과 계산된 호수 최대 64곳"></select>
+        <input type="text" readonly id="place-xyz" aria-label="블록 좌표 X Y Z">
+        <div class="seed-row">
+          <button id="place-show" class="primary">지도에서 보기</button>
+          <button id="place-copy">좌표 복사</button>
+        </div>
+      </div>
     </div>
 
     <!-- Channel -->
@@ -571,6 +592,7 @@
         <div class="map-container" id="coarse-container">
           <img id="coarse-img" class="map-img" alt="coarse map">
           <div class="tile-marker" id="tile-marker"></div>
+          <div id="coarse-place" class="place-pin" hidden></div>
           <div class="spinner" id="coarse-spinner"></div>
           <div class="map-placeholder" id="coarse-placeholder">Loading…</div>
         </div>
@@ -595,6 +617,7 @@
         <div class="map-container" id="detail-container">
           <img id="detail-img" class="map-img" alt="detail map" style="display:none">
           <canvas id="biome-overlay" hidden></canvas>
+          <div id="detail-place" class="place-pin" hidden></div>
           <div class="spinner" id="detail-spinner"></div>
           <div class="map-placeholder" id="detail-placeholder">Click coarse map to generate</div>
         </div>
@@ -822,6 +845,7 @@
 
   // ── Load helpers ──
   function loadCoarse() {
+    coarsePlace.hidden = true;
     state.coarseData = null;
     coarseImg.classList.add('loading');
     coarseSpinner.classList.add('active');
@@ -841,6 +865,7 @@
   let detailRequest = new AbortController();
   let biomeGrid = null;
   function invalidateDetail() {
+    detailPlace.hidden = true;
     detailRequest.abort();
     detailRequest = new AbortController();
     state.detailRaw = biomeGrid = null;
@@ -918,6 +943,7 @@
     const { coarseOffsetI: oi, coarseOffsetJ: oj, coarseWindow: w } = state;
     coarseInfo.textContent = `ci=[${oi-w}…${oi+w}], cj=[${oj-w}…${oj+w}]`;
     updateTileMarker();
+    drawPlace();
     loadCoarseData();
   };
   coarseImg.onerror = () => {
@@ -929,6 +955,7 @@
     if (state.detailCI === null || detailImg.currentSrc !== new URL(detailUrl(), location.href).href) return;
     detailImg.classList.remove('loading');
     detailSpinner.classList.remove('active');
+    drawPlace();
     loadDetailRaw();
     if (biomeToggle.checked) loadBiomeGrid();
   };
@@ -937,6 +964,119 @@
     detailSpinner.classList.remove('active');
     statusBar.textContent = 'Error loading detail map';
   };
+
+  // Only the user's explicit map action may load terrain. Polling reads completed snapshots.
+  const placesPanel = document.getElementById('world-places');
+  const placeList = document.getElementById('place-list');
+  const placeControls = document.getElementById('place-controls');
+  const placeNote = document.getElementById('place-note');
+  const placeXYZ = document.getElementById('place-xyz');
+  const coarsePlace = document.getElementById('coarse-place');
+  const detailPlace = document.getElementById('detail-place');
+  const placeLabels = {peak:'산봉우리', ridge:'산등성이', cliff:'절벽', valley:'계곡', plain:'평지', coast:'해안',
+    lake:'호수', salt_cave:'암염 동굴', gypsum_cave:'석고 동굴', sulfur_cave:'황 동굴',
+    ice_cave:'얼음 동굴', glow_cave:'발광 동굴', underground_lake:'지하 호수'};
+  const evidenceLabels = {blocks:'검색 당시 실제 블록 확인', model:'지형 예측', overview:'넓은 지역의 예상 위치 · 높이 미확인'};
+  let places = [], selectedPlace = null, placeRequest = null;
+  function validPlace(p) {
+    return p && Object.hasOwn(placeLabels, p.kind) && Object.hasOwn(evidenceLabels, p.evidence)
+      && [p.x, p.y, p.z].every(Number.isInteger) && Math.abs(p.x) < 30000000 && Math.abs(p.z) < 30000000
+      && p.y >= -2032 && p.y < 2032 && (p.distance == null || Number.isInteger(p.distance) && p.distance >= 0);
+  }
+  function drawPlace() {
+    coarsePlace.hidden = detailPlace.hidden = true;
+    if (!selectedPlace) return;
+    const {x, z, evidence} = selectedPlace, scale = state.coordScale;
+    function pin(element, image, u, v) {
+      if (image.classList.contains('loading') || !image.naturalWidth || u < 0 || u >= 1 || v < 0 || v >= 1) return;
+      element.style.left = u * 100 + '%';
+      element.style.top = v * 100 + '%';
+      element.dataset.evidence = evidence;
+      element.hidden = false;
+    }
+    const nx = (x + .5) / scale, nz = (z + .5) / scale, w = state.coarseWindow;
+    pin(coarsePlace, coarseImg, (nx / 256 - state.coarseOffsetJ + w) / (2 * w),
+      (nz / 256 - state.coarseOffsetI + w) / (2 * w));
+    if (state.detailCI !== null) pin(detailPlace, detailImg,
+      .5 + (nx - state.detailCJ * 256 - state.detailPanJ) / detailSize(),
+      .5 + (nz - state.detailCI * 256 - state.detailPanI) / detailSize());
+  }
+  function selectPlace() {
+    selectedPlace = places[placeList.selectedIndex] || null;
+    placeControls.hidden = !selectedPlace;
+    const p = selectedPlace;
+    placeXYZ.value = p ? [p.x, p.y, p.z].join(' ') : '';
+    placeNote.textContent = p ? evidenceLabels[p.evidence] +
+      (p.distance == null ? ' · 계산된 호수 중 최대 64곳' : ' · 검색한 곳에서 ' + p.distance + '블록')
+      : '게임에서 /td-find로 지형을 찾으면 여기 표시됩니다.';
+    drawPlace();
+  }
+  function resetPlaces() {
+    placeRequest?.abort();
+    placeRequest = null;
+    places = [];
+    placeList.replaceChildren();
+    selectPlace();
+    placesPanel.hidden = !state.markerSession || state.seed !== state.worldSeed;
+    refreshPlaces();
+  }
+  async function refreshPlaces() {
+    if (placesPanel.hidden || placeRequest || document.hidden) return;
+    const request = placeRequest = new AbortController();
+    try {
+      const response = await fetch('/api/world_markers?_s=' + encodeURIComponent(state.seed) + '&scale=' + state.coordScale,
+        {cache:'no-store', signal:request.signal, headers:{'X-TD-World':state.markerSession}});
+      if (!response.ok) throw new Error();
+      const snapshot = await response.json();
+      if (request !== placeRequest) return;
+      if (snapshot.seed !== state.seed || snapshot.scale !== state.coordScale || !Array.isArray(snapshot.markers)
+          || snapshot.markers.length > 65 || !snapshot.markers.every(validPlace)) throw new Error();
+      if (JSON.stringify(places) === JSON.stringify(snapshot.markers) && places.length) return;
+      places = snapshot.markers;
+      placeList.replaceChildren(...places.map((p, i) => new Option(
+        (p.distance == null ? '' : '최근 검색 · ') + placeLabels[p.kind] + ' (' + p.x + ', ' + p.z + ')', i)));
+      const previous = selectedPlace?.distance == null && selectedPlace
+        ? places.findIndex(p => p.kind === selectedPlace.kind && p.x === selectedPlace.x && p.z === selectedPlace.z) : -1;
+      placeList.selectedIndex = places.length ? Math.max(0, previous) : -1;
+      selectPlace();
+    } catch (_) {
+      if (request !== placeRequest) return;
+      places = [];
+      placeList.replaceChildren();
+      selectPlace();
+      placeNote.textContent = '월드 연결을 확인한 뒤 새로고침하세요.';
+    } finally {
+      if (request === placeRequest) placeRequest = null;
+    }
+  }
+  placeList.addEventListener('change', selectPlace);
+  document.getElementById('place-show').addEventListener('click', () => {
+    if (!selectedPlace) return;
+    const i = Math.floor(selectedPlace.z / state.coordScale), j = Math.floor(selectedPlace.x / state.coordScale);
+    state.detailCI = Math.floor(i / 256);
+    state.detailCJ = Math.floor(j / 256);
+    state.detailPanI = i - state.detailCI * 256;
+    state.detailPanJ = j - state.detailCJ * 256;
+    if (coarsePlace.hidden) {
+      state.coarseOffsetI = state.detailCI;
+      state.coarseOffsetJ = state.detailCJ;
+      loadCoarse();
+    }
+    updateTileMarker();
+    loadDetail();
+  });
+  document.getElementById('place-copy').addEventListener('click', async () => {
+    if (!selectedPlace) return;
+    placeXYZ.select();
+    try {
+      await navigator.clipboard.writeText(placeXYZ.value);
+      statusBar.textContent = 'X Y Z 좌표를 복사했습니다.';
+    } catch (_) {
+      statusBar.textContent = '선택된 좌표를 Ctrl+C로 복사하세요.';
+    }
+  });
+  document.addEventListener('visibilitychange', refreshPlaces);
+  setInterval(refreshPlaces, 5000);
 
   // ── Tile marker ──
   function updateTileMarker() {
@@ -1102,6 +1242,7 @@
     if (biomeToggle.disabled) biomeToggle.checked = false;
     biomeToggle.parentElement.title = biomeToggle.disabled ? '현재 지형 확산 월드의 시드에서만 사용할 수 있습니다.' : '지표 확대 · 색은 예측 바이옴, 선은 경계입니다.';
     updateCoordScale();
+    resetPlaces();
   }
   biomeToggle.addEventListener('change', () => { updateCoordScale(); loadDetail(); });
 
@@ -1202,6 +1343,7 @@
       // Scale is fixed to the mod's configured value (blocks per native pixel)
       state.coordScale = data.scale || 1;
       state.worldSeed = data.world_seed;
+      state.markerSession = data.marker_session;
       state.tdBiomes = data.td_biomes;
       updateBiomeAvailability();
       seedDisplay.textContent = data.seed;

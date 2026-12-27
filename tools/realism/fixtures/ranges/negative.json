@@ -1,0 +1,16 @@
+{
+  "seed": "-7243932561739974127",
+  "profiles": [
+    1
+  ],
+  "coarse": [
+    {
+      "name": "continent",
+      "x": -64,
+      "z": -64,
+      "size": 128
+    }
+  ],
+  "terrain": [],
+  "seams": false
+}

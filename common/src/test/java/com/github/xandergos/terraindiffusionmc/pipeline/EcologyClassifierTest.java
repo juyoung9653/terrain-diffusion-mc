@@ -49,11 +49,54 @@ public final class EcologyClassifierTest {
         require(EcologyClassifier.select(0, 0, -100, .1f, false, 15, 800, 300).sample().biomeId() == 0, "ocean retained");
         checkCoastalWater();
         checkRegionalLandIdentity();
+        checkIndependentClimate();
         checkColdEcology();
         checkDryWoodlandBand();
         checkSoilCoveredHills();
         checkSubdivisions();
         System.out.println("EcologyClassifierTest: PASS (" + EcologyClassifier.BIOMES.size() + " ecosystems, " + transitions + " continuous label transitions)");
+    }
+
+    private static void checkIndependentClimate() {
+        // The hot and wet endpoint cools 5.5 C per km, dry 7. Neither saturates at 2 C.
+        for (int rain : new int[]{0, 650, 3000}) {
+            float prev = Float.POSITIVE_INFINITY;
+            for (int h = 0; h <= 9000; h += 100) {
+                float temperature = EcologyClassifier.independentTemperature(h, 15, rain, 1000);
+                require(temperature < prev && Float.isFinite(temperature), "continuous regional lapse");
+                require(h != 1000 || temperature == 15, "reference elevation is already corrected");
+                if (rain != 650) {
+                    float expected = 15 - (h - 1000) * (rain == 0 ? .007f : .0055f);
+                    require(Math.abs(temperature - expected) < .0001f, "dry and humid lapse endpoints");
+                }
+                var sample = EcologyClassifier.select(-11, 23, h, .4f, false, 15, rain, 1000, true).sample();
+                require(sample.temperature() == temperature, "classification applies exactly one correction");
+                prev = temperature;
+            }
+        }
+        float sea = EcologyClassifier.independentTemperature(0, -8, 550, 1200);
+        require(sea > -2 && sea == EcologyClassifier.independentTemperature(-5000, -8, 550, 1200),
+                "descend to sea level, never along the submerged seafloor");
+        var seaFloor = EcologyClassifier.select(1, 1, -5000, 0, false, -8, 550, 1200, true);
+        require(seaFloor.terrainBiomeId() == ShoreClassifier.DEEP_COLD
+                && seaFloor.sample().temperature() == sea, "coastal climate and palette agree");
+        var warm = EcologyClassifier.select(5, 5, 2900, .91f, false, 26, 1900, 500, true).sample();
+        var cold = EcologyClassifier.select(5, 5, 2900, .91f, false, 5, 1900, 500, true).sample();
+        require(warm.biomeId() == 14 && cold.biomeId() == 19, "same summit, montane forest or glacier");
+        for (var s : new EcologyClassifier.Sample[]{warm, cold}) {
+            boolean frozen = s == cold;
+            require(EcologyClassifier.naturalSnowCover(5, 5, 2900, s.temperature()) == frozen
+                    && EcologyClassifier.naturalIceCover(5, 5, 2900, s.temperature()) == frozen
+                    && (EcologyClassifier.alpineExposure(s.temperature(), s.slope(), s.slope()) > .6f) == frozen,
+                    "shared local temperature drives ice, snow and alpine rock");
+        }
+        for (int h : new int[]{0, 699, 700, 3200}) {
+            var flat = EcologyClassifier.select(5, 5, h, .05f, false, 10, 900, h, true).sample();
+            require(flat.biomeId() == 1 && flat.temperature() == 10, "no absolute elevation trigger");
+        }
+        var legacy = EcologyClassifier.select(5, 5, 2900, .91f, false, 26, 1900, 500, false);
+        require(legacy.equals(EcologyClassifier.select(5, 5, 2900, .91f, false, 26, 1900, 500))
+                && legacy.sample().biomeId() == 9, "legacy warm identity and bounded correction");
     }
 
     private static void checkCoastalWater() {

@@ -26,6 +26,11 @@ STAGES = ('DrainagePlanner', 'RiverGeometry', 'SurfaceRiverPlan', 'InfiniteRiver
 def compile_probe(work, src, jdk, version):
     gson = next((ROOT / '.gradle/caches/modules-2/files-2.1/com.google.code.gson/gson').glob('2.10.1/*/gson-2.10.1.jar'))
     sources = [src / 'river' / (name + '.java') for name in STAGES]
+    lakes = src / 'river' / 'SurfaceLakes.java'
+    if lakes.is_file():
+        sources.append(lakes)
+    else:
+        require(version < 10, 'version 10 needs SurfaceLakes.java')
     morphology = src / 'river' / 'SurfaceRiverMorphology.java'
     if morphology.is_file():
         sources.append(morphology)
@@ -183,7 +188,9 @@ def evaluate(data, route, scale, destination):
                 seamProblems=sum(b['seam'] and (not b['linked'] or a['water'] - b['water'] not in (0, 1))
                                  for a, b in zip(centers, centers[1:])),
                 depth=summary([c['depth'] for c in centers]), speed=summary([c['speed'] for c in centers]),
-                zeroFlow=sum(c['speed'] == 0 for c in centers), nonForward=sum(not c['downstream'] for c in centers))
+                lakeCenters=sum(c['lake'] for c in centers),
+                zeroFlow=sum(c['speed'] == 0 and not c['lake'] for c in centers),
+                nonForward=sum(not c['downstream'] and not c['lake'] for c in centers))
 
 
 def survey(command, directory, output, fixture, version, scales):
@@ -200,11 +207,16 @@ def survey(command, directory, output, fixture, version, scales):
     profile, resolution = struct.unpack_from('>ii', inputs[Path('infinite.bin.gz')], 20)
     require(resolution == 30, 'unexpected native resolution')
     cfg = directory / 'request.json'
-    cfg.write_text(json.dumps(dict(seed=saved['seed'], profile=profile, naturalProfile=saved['naturalProfile'],
+    # This is a controlled replay on the exact old heights, never a profile-3 world generation claim.
+    natural = 3 if version == 10 else saved['naturalProfile']
+    cfg.write_text(json.dumps(dict(seed=saved['seed'], profile=profile, naturalProfile=natural,
                                    checkScale=saved['scale'] if version == 3 else 0, samples=saved['samples'],
                                    resolution=resolution, order=saved['order'], route=route)), encoding='utf-8')
     result = dict(fixture=run.name, freshSha256=digest(fresh.read_bytes()), tiles=len(tiles),
                   terrainFingerprint=fingerprint(sorted(tiles.items())), route=route, scales=[])
+    if version == 10:
+        result.update(inputNaturalProfile=saved['naturalProfile'], replayNaturalProfile=natural,
+                      scope='v10 planning on frozen v3 heights, not generated blocks')
     src = directory / fixture
     dest = output / fixture
     dest.mkdir(parents=True)
@@ -215,6 +227,8 @@ def survey(command, directory, output, fixture, version, scales):
             copy = bytearray(raw)
             struct.pack_into('>i', copy, 4, version)
             struct.pack_into('>i', copy, 16, scale)
+            if version == 10:
+                struct.pack_into('>i', copy, 28, natural)
             path.write_bytes(gzip.compress(copy, compresslevel=0))
         tmp = directory / 'measurements.json'
         subprocess.run([*command, cfg, str(scale), src, tmp], check=True)
@@ -235,7 +249,7 @@ def survey(command, directory, output, fixture, version, scales):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source', type=Path, default=WORLD, help='Java world/ directory')
-    parser.add_argument('--version', choices=(3, 4, 5, 6, 7, 8, 9), type=int, required=True)
+    parser.add_argument('--version', choices=range(3, 11), type=int, required=True)
     parser.add_argument('--out', required=True, type=Path, help='new directory for summary and CSVs')
     parser.add_argument('--java-home', type=Path, default=Path(os.getenv('APPDATA', '.'))/'PrismLauncher/java/java-runtime-delta')
     parser.add_argument('--fixture', choices=FIXTURES, action='append')

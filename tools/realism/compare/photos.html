@@ -1,0 +1,216 @@
+<!doctype html><html lang="ko"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>산맥과 골짜기 · 같은 자리에서 본 두 지형</title>
+<style>
+:root{color-scheme:dark;--text:#f4f5ee;--muted:#a9b5b3;--line:#394543;--accent:#bfebc9}
+*{box-sizing:border-box}body{margin:0;background:#111817;color:var(--text);font:15px/1.55 system-ui,"Malgun Gothic",sans-serif;word-break:keep-all}
+main{width:min(100%,2000px);margin:auto;padding:0 2%}header,footer,nav,.row,.pair{display:flex;align-items:center;gap:12px}header{min-height:78px;justify-content:space-between}h1{font-size:clamp(17px,1.8vw,25px);margin:0;letter-spacing:-.04em;font-weight:650}small,.muted{color:var(--muted);font-size:13px}
+button,select{font:inherit;cursor:pointer;color:inherit;background:#1b2423;border:1px solid var(--line);border-radius:8px;padding:8px 14px;white-space:nowrap}
+button:hover,select:hover{border-color:#8faaa5}button:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid #87badc}button:disabled{opacity:.4;cursor:default}
+button[aria-pressed=true]{background:var(--accent);color:#14251a;border-color:var(--accent);font-weight:700}#before[aria-pressed=true]{background:#d4e4f6;border-color:#d4e4f6;color:#203246}
+.pair{gap:4px}#stage{border:1px solid var(--line);background:#080d0d;position:relative;overflow:hidden;touch-action:none;border-radius:8px;height:calc(100dvh - 230px);min-height:320px;cursor:pointer;user-select:none}
+#stage img{width:100%;height:100%;display:block;object-fit:contain;position:absolute;pointer-events:none;transform-origin:center}
+#stage [hidden],[hidden]{display:none!important}#model{display:block;position:relative;height:100%;width:100%;cursor:grab}#model:active{cursor:grabbing}#stage.big{cursor:grab}#stage.big:active{cursor:grabbing}
+#tag{position:absolute;top:14px;left:14px;font-size:14px;color:#173524;padding:4px 11px;background:#c3f0d4ed;font-weight:650;border-radius:5px;pointer-events:none}#tag.old{background:#d5e8ffed;color:#132d45}
+footer{justify-content:space-between;min-height:70px}#count{font-weight:600;font-variant-numeric:tabular-nums}
+#hint{margin:0;color:#c3d0cb;font-size:14px}details{border-top:1px solid var(--line);margin-top:10px;padding:12px 0 20px}summary{cursor:pointer;color:var(--accent);font-weight:600}
+#charts{max-width:1080px;margin:16px auto}svg{width:100%;height:auto}#oldStat{color:#a2c5e9}#newStat{color:#a8e6b8}
+@media(max-width:980px){header{flex-wrap:wrap;gap:6px;padding:10px 0}header h1{width:100%}#stage{height:calc(100dvh - 304px)}footer{flex-wrap:wrap;gap:8px;padding:10px 0}small{font-size:12px}}
+@media(max-width:650px){button,select{font-size:13px;padding:6px 9px}header nav{flex-wrap:wrap}#stage{min-height:210px;height:max(33dvh,53vw)}.row,nav{gap:6px}footer{justify-content:center}#hint{font-size:13px}#tag{font-size:12px;top:4px;left:4px}}
+</style></head>
+<body><main>
+<header>
+<h1>산맥과 골짜기</h1>
+<nav aria-label="촬영 위치와 각도"><select id="site" aria-label="촬영 위치"></select><div class="pair"><button id="topView">위에서</button><button id="sideView">옆에서</button><button id="modelBtn">3D 지형</button></div></nav>
+<div class="pair"><button id="before">기존 지형</button><button id="after">새 지형</button></div>
+</header>
+<div id="stage" role="group" aria-label="지형 사진"><img id="a" hidden alt=""><img id="b" alt=""><canvas id="model" hidden></canvas><span id="tag"></span></div>
+<footer>
+<nav aria-label="사진 이동"><button id="prev" aria-keyshortcuts="ArrowLeft">← 이전</button><output id="count" aria-live="polite"></output><button id="next" aria-keyshortcuts="ArrowRight">다음 →</button></nav>
+<small>사진 클릭 또는 스페이스로 전환 · 휠로 확대 · 드래그로 이동</small>
+<div class="row"><button id="reset">확대 초기화</button><button id="full">전체 화면</button></div>
+</footer>
+<p id="hint"></p>
+<details id="info"><summary>이 자리에서 본 실제 지형 단면과 촬영 조건</summary>
+<div id="charts"><p id="location"></p><div class="row"><b id="oldStat"></b><b id="newStat"></b></div><svg id="chart" role="img" aria-label="기존 지형과 새 지형 높이 단면" viewBox="0 0 900 245"></svg>
+<p class="muted" id="note"></p></div>
+</details>
+</main><script type="application/json" id="manifest">__MEASUREMENTS__</script>
+<script>
+const data=JSON.parse(document.getElementById('manifest').textContent), $=id=>document.getElementById(id);
+let inModel=false,pos=0,newer=true,zoom=1,panX=0,panY=0,pointer=null;
+const stage=$('stage'),images=[$('a'),$('b')];
+for (const [i,loc] of data.sites.entries()) $('site').add(new Option(String(i+1).padStart(2,'0')+'　'+loc.label,i));
+function pressed(id,b){$(id).setAttribute('aria-pressed',String(b))}
+function display(){
+  for (let i=0;i<2;i++) images[i].hidden=inModel||i!==Number(newer);
+  $('model').hidden=!inModel;
+  pressed('modelBtn',inModel);pressed('topView',!inModel&&pos%2===0);pressed('sideView',!inModel&&pos%2===1);
+  if(inModel)renderModel();
+  $('tag').textContent=(newer?'새 지형':'기존 지형')+' · '+(inModel?'3D 지형':pos%2?'사선':'항공');
+  $('tag').classList.toggle('old',!newer);pressed('before',!newer);pressed('after',newer);
+}
+function transform(){
+  const limX=stage.clientWidth*(zoom-1)/2,limY=stage.clientHeight*(zoom-1)/2;
+  panX=Math.min(limX,Math.max(-limX,panX));panY=Math.min(limY,Math.max(-limY,panY));
+  for (const i of images) i.style.transform='translate('+panX+'px,'+panY+'px) scale('+zoom+')';
+  stage.classList.toggle('big',zoom>1);
+}
+function reset(){zoom=1;panX=panY=0;transform();if(inModel)resetModel()}
+function graph(site,view){
+ const a=site.section, v=[...a[0],...a[1]];
+ const lo=Math.floor((Math.min(...v)-2)/10)*10, hi=Math.ceil((Math.max(...v)+2)/10)*10;
+ let s='';
+ for(let i=0;i<5;i++){
+   let y=12+49*i, num=hi-(hi-lo)*i/4;
+   s+='<path d="M54 '+y+' H882" stroke="#354743"/><text x="4" y="'+(y+5)+'" fill="#bac8c3" font-size="14">'+Math.round(num)+'</text>';
+ }
+ const x=t=>54+828*t, y=t=>12+196*(hi-t)/(hi-lo);
+ for(const [i,vals] of a.entries()){
+   let color=i===0?'#a2c5e9':'#a8e6b8';
+   let p=vals.map((h,j)=>(j?'L':'M')+x(j/(vals.length-1)).toFixed(1)+' '+y(h).toFixed(1)).join('');
+   s+='<path d="'+p+'" fill="none" stroke="'+color+'" stroke-width="2.8" stroke-linejoin="round"/>';
+   $(i?'newStat':'oldStat').textContent=(i?'새 지형':'기존 지형')+' 높이차 '+(Math.max(...vals)-Math.min(...vals))+'블록';
+ }
+ s+='<g font-size="14" fill="#c1cfcb"><text x="54" y="234">사선 촬영 위치</text><text x="883" y="234" text-anchor="end">'+site.distance+'블록 앞</text></g>';
+ $('chart').innerHTML=s;
+ $('location').textContent='시드 '+data.seed+'  ·  배율 '+data.scale+'  ·  카메라 X '+view.camera.x+'   Y '+view.camera.y+'   Z '+view.camera.z+'  ·  시야각 '+view.fov+'°  ·  맑은 날 정오';
+ $('note').textContent=data.note;
+}
+function show(i,model=false){
+ inModel=model;
+ pos=Math.min(data.sites.length*2-1,Math.max(0,i));let n=Math.floor(pos/2),side=pos%2;
+ const site=data.sites[n],view=site.views[side];
+ $('site').value=n;$('prev').disabled=!pos;$('next').disabled=pos===data.sites.length*2-1;
+ $('count').textContent=(pos+1)+' / '+(data.sites.length*2);$('hint').textContent=site.hint;
+ pressed('topView',!side);pressed('sideView',!!side);
+ for(const [k,img] of images.entries()){
+    img.src='data:image/jpeg;base64,'+view.images[k];
+    img.alt=site.label+' · '+(side?'사선':'항공')+' · '+(k?'새 지형':'기존 지형');
+ }
+ reset();display();graph(site,view);
+ if(inModel){
+   $('count').textContent=(n+1)+' / '+data.sites.length;
+   $('prev').disabled=n===0;$('next').disabled=n===data.sites.length-1;
+ }
+}
+function flip(){newer=!newer;display()}
+$('site').onchange=()=>show(2*Number($('site').value),inModel);
+$('topView').onclick=()=>show(pos-pos%2);$('sideView').onclick=()=>show(pos-pos%2+1);
+$('before').onclick=()=>{newer=false;display()};$('after').onclick=()=>{newer=true;display()};
+$('next').onclick=()=>show(pos+(inModel?2:1),inModel);$('prev').onclick=()=>show(pos-(inModel?2:1),inModel);$('reset').onclick=reset;
+$('full').onclick=()=>{if(document.fullscreenElement)document.exitFullscreen();else document.documentElement.requestFullscreen().catch(()=>{})};
+if(!document.fullscreenEnabled)$('full').hidden=true;
+window.addEventListener('keydown',e=>{
+ if(e.target.tagName==='SELECT' || e.altKey||e.ctrlKey||e.metaKey)return;
+ if(inModel&&((e.key==='ArrowLeft'&&$('prev').disabled)||(e.key==='ArrowRight'&&$('next').disabled))){e.preventDefault();return}
+ if(e.key==='ArrowLeft')show(pos-(inModel?2:1),inModel);else if(e.key==='ArrowRight')show(pos+(inModel?2:1),inModel);
+ else if(e.code==='Space'){if(!e.repeat)flip()}
+ else if(e.key==='0')reset();else return;
+ e.preventDefault();
+});
+stage.addEventListener('wheel',ev=>{
+ ev.preventDefault();if(inModel){modelZoom=Math.min(5,Math.max(.5,modelZoom*Math.exp(-ev.deltaY*.0015)));orbit();return}const r=stage.getBoundingClientRect(),old=zoom;
+ zoom=Math.min(5,Math.max(1,zoom*Math.exp(-ev.deltaY*.0018)));
+ panX=panX*zoom/old+(ev.clientX-r.left-r.width/2)*(1-zoom/old);
+ panY=panY*zoom/old+(ev.clientY-r.top-r.height/2)*(1-zoom/old);transform();
+},{passive:false});
+stage.onpointerdown=e=>{if(e.button!==0)return;stage.setPointerCapture(e.pointerId);pointer={id:e.pointerId,x:e.clientX,y:e.clientY,u:panX,v:panY,a:azimuth,t:tilt}};
+stage.onpointermove=e=>{if(pointer?.id===e.pointerId){if(inModel){azimuth=pointer.a+(e.clientX-pointer.x)*.009;tilt=Math.max(.045,Math.min(1.56,pointer.t+(e.clientY-pointer.y)*.009));orbit();return}
+ panX=pointer.u+e.clientX-pointer.x;panY=pointer.v+e.clientY-pointer.y;transform()}};
+stage.onpointerup=e=>{if(pointer?.id===e.pointerId&&Math.hypot(e.clientX-pointer.x,e.clientY-pointer.y)<5)flip();pointer=null};
+stage.onpointercancel=()=>{pointer=null};
+window.addEventListener('resize',()=>{transform();if(inModel)orbit()});
+$('modelBtn').onclick=()=>show(pos-pos%2,true);
+let azimuth=0,tilt=.6,modelZoom=1,modelKey='',gpu=null,numIndices=0;
+const surface=$('model');
+function resetModel(){
+ const t=data.sites[Math.floor(pos/2)].terrain;
+ azimuth=Math.atan2(t.target[0]-t.camera[0],t.target[1]-t.camera[1]);
+ tilt=.63;modelZoom=1;
+}
+function initModel(){
+ const g=surface.getContext('webgl2',{antialias:true,alpha:false});
+ if(!g)return null;
+ const p=g.createProgram();
+ for(const [kind,src] of [[g.VERTEX_SHADER,`#version 300 es
+ in vec3 v;in vec3 shade;uniform vec4 rotate;uniform float aspect;
+ out vec3 tint;
+ void main(){
+  float a=rotate.x,t=rotate.y;
+  float x=-cos(a)*v.x+sin(a)*v.z;
+  float depth=-sin(a)*v.x-cos(a)*v.z;
+  float h=v.y-rotate.w;
+  gl_Position=vec4(rotate.z*vec2(x/aspect, h*cos(t)-depth*sin(t)),
+                     -.47*(depth*cos(t)+h*sin(t)),1.);
+  tint=shade;
+ }`],[g.FRAGMENT_SHADER,`#version 300 es
+ precision highp float;in vec3 tint;out vec4 color;
+ void main(){color=vec4(tint,1.);}`]]){
+   const s=g.createShader(kind);g.shaderSource(s,src);g.compileShader(s);
+   if(!g.getShaderParameter(s,g.COMPILE_STATUS))throw Error(g.getShaderInfoLog(s));
+   g.attachShader(p,s);
+ }
+ g.linkProgram(p);if(!g.getProgramParameter(p,g.LINK_STATUS))throw Error(g.getProgramInfoLog(p));
+ g.useProgram(p);g.enable(g.DEPTH_TEST);g.clearColor(.038,.072,.076,1);
+ const vb=g.createBuffer(),ib=g.createBuffer();g.bindBuffer(g.ARRAY_BUFFER,vb);g.bindBuffer(g.ELEMENT_ARRAY_BUFFER,ib);
+ for(const [i,name] of ['v','shade'].entries()){
+  let location=g.getAttribLocation(p,name);g.enableVertexAttribArray(location);
+  g.vertexAttribPointer(location,3,g.FLOAT,false,24,i*12);
+ }
+ return {g,p,rotate:g.getUniformLocation(p,'rotate'),aspect:g.getUniformLocation(p,'aspect')};
+}
+function orbit(){
+ if(!gpu||!inModel)return;
+ const {g,rotate,aspect}=gpu;
+ const t=data.sites[Math.floor(pos/2)].terrain;
+ const W=Math.max(1,surface.clientWidth),H=Math.max(1,surface.clientHeight);
+ const res=Math.min(devicePixelRatio||1,2,3000/W);
+ if(surface.width!==Math.round(W*res)||surface.height!==Math.round(H*res)){
+  surface.width=Math.round(W*res);surface.height=Math.round(H*res);
+ }
+ g.viewport(0,0,surface.width,surface.height);g.clear(g.COLOR_BUFFER_BIT|g.DEPTH_BUFFER_BIT);
+ g.uniform1f(aspect,W/H);
+ const mid=(t.low+Math.max(...t.peaks))/(2*30*(t.n-1));
+ g.uniform4f(rotate,azimuth,tilt,modelZoom*Math.min(1.83,1.37*W/H),mid);
+ g.drawElements(g.TRIANGLES,numIndices,g.UNSIGNED_INT,0);
+}
+function renderModel(){
+ if(!gpu)gpu=initModel();
+ if(!gpu){$('modelBtn').hidden=true;show(pos);return}
+ let n=Math.floor(pos/2),t=data.sites[n].terrain,N=t.n;
+ const k=Number(newer),id=n+'-'+k;
+ $('hint').textContent='한 변 '+(N*30/1000).toFixed(2)+'km · 최고 '+t.peaks[k].toLocaleString('ko-KR')+'m · 높이 과장 없음 · 드래그로 회전 · 주황색 선은 사선 사진의 방향입니다. 색은 지형을 읽기 위한 표시입니다.';
+ if(modelKey===id){orbit();return}
+ const g=gpu.g;
+ const grid=new Int16Array(Uint8Array.from(atob(t.planes[k]),q=>q.charCodeAt(0)).buffer);
+ const vertices=new Float32Array(6*N*N),tri=new Uint32Array(6*(N-1)*(N-1));
+ const hx=t.target[0]-t.camera[0],hz=t.target[1]-t.camera[1],l2=hx*hx+hz*hz;
+ let c=0;
+ const mix=(a,b,w)=>a+(b-a)*Math.min(1,Math.max(0,w));
+ for(let j=0;j<N*N;j++){
+  const x=j%N,z=Math.floor(j/N),m=grid[j],h=Math.max(0,m);
+  const dx=(grid[j+(x<N-1?1:0)]-grid[j-(x?1:0)])/60;
+  const dz=(grid[j+(z<N-1?N:0)]-grid[j-(z?N:0)])/60;
+  const s=Math.sqrt(dx*dx+dz*dz);
+  const light=Math.max(.3,Math.min(1.28,.45+.82*(.7+.55*dx+.5*dz)/Math.sqrt(1+s*s)));
+  const a=Math.min(1,Math.max(0,(m-200)/2400)),b=Math.min(1,Math.max(0,(s-.43)*1.35));
+  const ice=(h-2950)/1800-.24*b;
+  let R=mix(mix(mix(.24,.68,a),.62,b),.91,ice)*light;
+  let G=mix(mix(mix(.48,.62,a),.56,b),.94,ice)*light;
+  let B=mix(mix(mix(.37,.46,a),.50,b),.97,ice)*light;
+  if(m<0){R=.075;G=mix(.48,.27,-m/1400);B=mix(.57,.37,-m/1400)}
+  const u=x-t.camera[0],v=z-t.camera[1],q=(u*hx+v*hz)/l2;
+  if(q>=0&&q<=1&&Math.abs(u*hz-v*hx)<1.18*Math.sqrt(l2)||u*u+v*v<13){R=1;G=.53;B=.14}
+  const o=6*j;vertices[o]=x/(N-1)-.5;vertices[o+1]=h/(30*(N-1));vertices[o+2]=z/(N-1)-.5;
+  vertices[o+3]=R;vertices[o+4]=G;vertices[o+5]=B;
+  if(x<N-1&&z<N-1){
+   tri[c++]=j;tri[c++]=j+N;tri[c++]=j+1;
+   tri[c++]=j+1;tri[c++]=j+N;tri[c++]=j+N+1;
+  }
+ }
+ numIndices=c;g.bufferData(g.ARRAY_BUFFER,vertices,g.STATIC_DRAW);g.bufferData(g.ELEMENT_ARRAY_BUFFER,tri,g.STATIC_DRAW);
+ modelKey=id;orbit();
+}
+show(0);
+</script></body></html>

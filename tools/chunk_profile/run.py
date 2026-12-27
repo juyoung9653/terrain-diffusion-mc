@@ -6,6 +6,7 @@ from contextlib import nullcontext
 import gzip
 import importlib.util
 import json
+import math
 import os
 import re
 from pathlib import Path
@@ -29,7 +30,7 @@ from build_evidence import source_fingerprint
 from biome_review.contract import changed_biome_resource_ids, capture_tool_fingerprint
 from biome_review.contract import fixed_camera_poses, matches_site_views
 from biome_review.budget import check_budget, scope as review_scope
-from biome_review.presets import verify_plan as verify_preset_plan
+from biome_review.presets import verify_plan as verify_preset_plan, verify_underground
 try:
     import psutil
 except ModuleNotFoundError:
@@ -43,7 +44,7 @@ except ModuleNotFoundError:
         sys.path[:] = _paths
         del _paths
 
-from chunk_profile import reuse
+from chunk_profile import independent, reuse
 
 WORK = ROOT / 'build/chunk-profile'
 FLAGS = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
@@ -53,10 +54,14 @@ PACK_AND_RENDER_INPUTS = ('globalresources', 'datapacks', 'moonlight-global-data
 STREAMS3_SHA = 'd021190b5fc6375aaf17f8b5270a62a70ef914dd0a8335b13719d597898b37db'
 RIVER_MARKERS = ('data/terrain_diffusion_natural_rivers.dat', 'data/terrain_diffusion_streams_exact_v1.txt')
 TD_SURFACE_CACHE = 'data/terrain_diffusion_surface_rivers'
-TD_SURFACE_VERSIONS = (3, 4, 5, 6, 7, 8, 9)
+TD_SURFACE_VERSIONS = (3, 4, 5, 6, 7, 8, 9, 10)
 TD_SURFACE_EXCLUDED = (TD_SURFACE_CACHE, RIVER_MARKERS[1], 'streamsreflowing', 'region', 'entities', 'poi',
                        'td-river-preview-cache-v1.bin.gz', 'td-river-preview-cache-v2.bin.gz')
 TD_SURFACE_HEADER = struct.Struct('>iiq' + 'i' * 10)
+PREVIEW_NEO = '21.1.268'
+PREVIEW_PROFILES = (1, 3)
+BIOME_SOURCE = ('Data', 'WorldGenSettings', 'dimensions', 'minecraft:overworld', 'generator', 'biome_source')
+BIOME_PROFILE = BIOME_SOURCE + ('biome_profile',)
 
 
 def save(path, obj):
@@ -75,9 +80,10 @@ def copy_group(pairs, manifest):
     manifest.update((path.relative_to(manifest_root).as_posix(), entry) for path, entry in staged.items())
 
 
-def copy_checked(source, destination, manifest):
+def copy_checked(source, destination, manifest, *, exclude=()):
     relative = destination.relative_to(manifest_root)
-    copy_group(((path, manifest_root / name) for name, path in reuse.flatten(source, relative)), manifest)
+    copy_group(((path, manifest_root / name) for name, path in reuse.flatten(source, relative)
+                if name not in exclude), manifest)
 
 
 def td_identity(path):
@@ -142,9 +148,10 @@ def stage_terrain_addon(path, target, files, replacement=None):
     return result
 
 
-def streams_identity(path):
+def streams_identity(path, *, disabled=False):
     """Require the installed StreamsReflowing mod, rather than excluding by a loose filename."""
-    if not path.is_file() or path.suffix.lower() != '.jar' or 'streamsreflowing' not in path.name.lower():
+    suffix = '.jar.disabled' if disabled else '.jar'
+    if not path.is_file() or not path.name.lower().endswith(suffix) or 'streamsreflowing' not in path.name.lower():
         raise RuntimeError(f'Expected a StreamsReflowing JAR filename: {path}')
     try:
         with zipfile.ZipFile(path) as archive:
@@ -358,6 +365,60 @@ def _source_world(source, name):
             max((source / 'saves').glob('*/level.dat'), key=lambda path: path.stat().st_mtime).parent)
 
 
+def _profile_edit(fields, profile=3):
+    """Change only the clone's TD overworld. The codec omits its default profile 1."""
+    if type(profile) is not int or profile not in PREVIEW_PROFILES:
+        raise RuntimeError('Realism preview requires TD biome_profile 1 or 3')
+    if (fields.get(BIOME_SOURCE, (None,))[0] != 10
+            or fields.get(BIOME_SOURCE + ('type',), (None,))[-1] != 'terrain-diffusion-mc:terrain_diffusion'
+            or fields.get(BIOME_SOURCE + ('natural_biomes',), (None,))[-1] != 1):
+        raise RuntimeError('Realism preview requires an existing natural TD overworld')
+    if BIOME_PROFILE in fields:
+        kind, start, end, old = fields[BIOME_PROFILE]
+        if kind != 3 or old not in (1, 2, 3):
+            raise RuntimeError('Unexpected TD biome_profile')
+        return start, end, struct.pack('>i', profile)
+    end = fields[BIOME_SOURCE][2] - 1
+    key = b'biome_profile'
+    return end, end, struct.pack('>BH', 3, len(key)) + key + struct.pack('>i', profile)
+
+
+def _disabled_streams(source):
+    paths = list((source / 'mods').glob('*StreamsReflowing*.jar.disabled'))
+    if len(paths) != 1 or (identity := streams_identity(paths[0], disabled=True))['sha256'] != STREAMS3_SHA:
+        raise RuntimeError('Realism preview requires the verified disabled Streams pre218 JAR')
+    return identity
+
+
+def _independent_companion(source, candidate):
+    """Only the separately generated no-Terralith variant of the installed roster is accepted."""
+    from structure_placement import independent_families as families
+    original = source / 'mods' / families.NAME
+    if not candidate or not original.is_file():
+        raise ValueError('The independent preview requires the installed family pack and --independent-companion')
+    candidate = Path(candidate).resolve()
+    if candidate.name != families.NAME or candidate == original.resolve():
+        raise ValueError('Use a separate standalone structure family build with the original filename')
+    info = families.verify(original, candidate)
+    return {'file': 'mods/' + families.NAME, 'path': str(candidate),
+            'original': {'sha256': info['source_sha256'], 'bytes': original.stat().st_size},
+            'staged': {'sha256': info['sha256'], 'bytes': info['bytes']}}
+
+
+def _registry_stop(log, offset, pending):
+    """Read only new output. A failed data-pack load opens a modal dialog in an unattended clone."""
+    with log.open('rb') as stream:
+        stream.seek(offset)
+        buf = pending + stream.read()
+        offset = stream.tell()
+    # Ignore unrelated asset warnings or a transient initial registry reload.
+    fatal = b"Failed to load level data or datapacks, can't proceed with server load" in buf
+    detail = re.search(rb'Unbound values in registry [^\r\n]{1,1100}', buf)
+    if fatal and b'Failed to load registries' in buf:
+        return offset, b'', (detail[0].decode('utf-8', errors='replace') if detail else 'Failed to load registries')
+    return offset, buf[-65536:], None
+
+
 def _td_surface_setup(args, source, world):
     if (not args.without_streams or not args.td_jar or getattr(args, 'fresh_streams_3', False)
             or getattr(args, 'copy_streams_cache', False) or getattr(args, 'terrain_addon', None)
@@ -370,6 +431,9 @@ def _td_surface_setup(args, source, world):
     with zipfile.ZipFile(replacement) as archive:
         river = 'com/github/xandergos/terraindiffusionmc/world/river/'
         classes = set(archive.namelist())
+        realism_preview = getattr(args, 'realism_preview', False)
+        if realism_preview and 'com/github/xandergos/terraindiffusionmc/world/Realism.class' not in classes:
+            raise RuntimeError('Realism preview requires a TD build supporting biome_profile 3')
         if river + 'SurfaceRiverTiles.class' not in classes:
             raise RuntimeError('--td-surface-rivers requires a TD build with infinite surface rivers')
         # Later JARs retain earlier classes. Check the newest marker first.
@@ -389,17 +453,34 @@ def _td_surface_setup(args, source, world):
             version = 3
     parser = helper()
     level = parser.nbt_fields(gzip.decompress((world / 'level.dat').read_bytes()))
+    if realism_preview:
+        profile = getattr(args, 'preview_profile', None)
+        if profile is None:
+            profile = 3
+        _profile_edit(level, profile)
+    exclusions = {}
+    if getattr(args, 'independent_biomes', False):
+        if not realism_preview or profile != 3:
+            raise RuntimeError('Independent biomes require a fresh profile 3 preview')
+        exclusions = independent.exclusions(source, replacement)
+        exclusions['companion'] = _independent_companion(source, getattr(args, 'independent_companion', None))
+        independent.level_edits(gzip.decompress((world / 'level.dat').read_bytes()), level)
+    active_profile = profile if realism_preview else level.get(BIOME_PROFILE, (1,))[-1]
+    if active_profile == 3 and river + 'SurfaceLakes.class' in classes:
+        version = 10
     features = level.get(('Data', 'WorldGenSettings', 'generate_features'))
     if features is None or features[0] != 1 or features[3] not in (0, 1):
         raise RuntimeError('Source world lacks a valid structure generation setting')
     preview_path = world / 'data/terrain_diffusion_river_preview.dat'
     if preview_path.is_file():
-        preview = parser.nbt_fields(gzip.decompress(preview_path.read_bytes())).get(('data', 'enabled'))
-        if preview is not None and (preview[0] != 1 or preview[3] != 0):
+        river_enabled = parser.nbt_fields(gzip.decompress(preview_path.read_bytes())).get(('data', 'enabled'))
+        if river_enabled is not None and (river_enabled[0] != 1 or river_enabled[3] != 0):
             raise RuntimeError('TD surface rivers require a source world without enabled river preview')
     return {'version': version, 'mode': 'infinite', 'activation': 'fresh-jvm', 'initial_river_cache': 'empty',
             'generate_features': features[3], 'excluded_paths': list(TD_SURFACE_EXCLUDED),
-            'source_td_surface_cache': (world / TD_SURFACE_CACHE).exists()}
+            'source_td_surface_cache': (world / TD_SURFACE_CACHE).exists(),
+            **({'independent_biomes': exclusions} if exclusions else {}),
+            **({'biome_profile': profile, 'source_biome_profile': level.get(BIOME_PROFILE, (1,))[-1]} if realism_preview else {})}
 
 
 def _verify_td_surface_inputs(target, manifest):
@@ -412,10 +493,26 @@ def _verify_td_surface_inputs(target, manifest):
     staged = {name for name in manifest['files'] if name.startswith('mods/')}
     artifact = manifest['terrain_diffusion_artifact']
     td_name = 'mods/' + artifact.get('source_filename', '')
+    if setup.get('independent_biomes'):
+        original.remove(independent.verify_exclusions(target, manifest))
+        family = setup['independent_biomes']['companion']
+        if (manifest['source_files'].get(family['file']) != family['original']
+                or manifest['files'].get(family['file']) != family['staged']
+                or launch.sha256(target / family['file']) != family['staged']['sha256']):
+            raise ValueError('Unverified independent structure family pack')
+    disabled = ablation.get('disabled_artifact')
+    if disabled:
+        streams_excluded = (setup.get('biome_profile') in PREVIEW_PROFILES and removed == {}
+                            and disabled.get('mod_id') == 'streamsreflowing'
+                            and disabled.get('sha256') == STREAMS3_SHA
+                            and disabled.get('source_filename', '').lower().endswith('.jar.disabled')
+                            and staged == original and not any('streamsreflowing' in n.lower() for n in staged))
+    else:
+        streams_excluded = (removed.get('mod_id') == 'streamsreflowing' and removed_name in original
+                            and staged == original - {removed_name} and not (target / removed_name).exists())
     if (setup.get('version') not in TD_SURFACE_VERSIONS or setup.get('mode') != 'infinite' or setup.get('activation') != 'fresh-jvm'
             or setup.get('initial_river_cache') != 'empty' or setup.get('excluded_paths') != list(TD_SURFACE_EXCLUDED)
-            or not ablation.get('enabled') or removed.get('mod_id') != 'streamsreflowing'
-            or removed_name not in original or staged != original - {removed_name} or (target / removed_name).exists()
+            or not ablation.get('enabled') or not streams_excluded
             or ablation.get('natural_river_profile', {}).get('enabled') != 0
             or manifest.get('streams_setup') or manifest['streams_cache']['enabled']
             or artifact.get('kind') != 'replacement' or td_name not in staged
@@ -423,7 +520,15 @@ def _verify_td_surface_inputs(target, manifest):
             or any(os.path.lexists(world / path) for path in TD_SURFACE_EXCLUDED)):
         raise RuntimeError('TD surface rivers require a fresh clone with Streams and prior river caches excluded')
     parser = helper()
-    fields = parser.nbt_fields(gzip.decompress((world / 'level.dat').read_bytes()))
+    raw = gzip.decompress((world / 'level.dat').read_bytes())
+    fields = parser.nbt_fields(raw)
+    if setup.get('independent_biomes'):
+        independent.verify_level(raw, fields)
+    if 'biome_profile' in setup:
+        profile = setup['biome_profile']
+        _profile_edit(fields, profile)
+        if fields.get(BIOME_PROFILE, (None,))[-1] != profile:
+            raise RuntimeError(f'Fresh preview requires TD biome_profile {profile}')
     initialized = fields.get(('Data', 'initialized'), (None, None, None, None))
     features = fields.get(('Data', 'WorldGenSettings', 'generate_features'), (None, None, None, None))
     natural = parser.nbt_fields(gzip.decompress((world / RIVER_MARKERS[0]).read_bytes()))
@@ -446,14 +551,19 @@ def _td_surface_receipt(target, manifest):
         raise RuntimeError(f'Invalid TD v{expected} river marker length')
     magic, version, seed, scale, profile, resolution, natural_profile, side, spacing, core, halo, tx, tz = (
         TD_SURFACE_HEADER.unpack(header))
-    if (expected not in TD_SURFACE_VERSIONS
+    if (expected not in TD_SURFACE_VERSIONS or version == 10 and natural_profile != 3
             or (magic, version, seed, scale, tx, tz) != (0x54445349, expected, manifest['seed'], manifest['scale'], 0, 0)
+            or natural_profile != manifest['td_surface_rivers'].get('biome_profile', natural_profile)
             or profile not in (1, 2) or min(resolution, side, spacing, core, halo) <= 0):
         raise RuntimeError(f'TD v{expected} river marker does not match the prepared world')
     tiles = sum(path.is_file() for path in directory.glob('*/*/input.bin.gz'))
     if tiles == 0:
         raise RuntimeError(f'TD v{expected} river generation produced no persisted terrain tiles')
-    return {'version': version, 'seed': seed, 'scale': scale, 'natural_profile': natural_profile,
+    independent_result = {}
+    if manifest['td_surface_rivers'].get('independent_biomes'):
+        raw = gzip.decompress((target / 'saves/chunk-profile/level.dat').read_bytes())
+        independent_result['independent_biomes'] = independent.verify_level(raw, helper().nbt_fields(raw))
+    return {'version': version, 'seed': seed, 'scale': scale, 'natural_profile': natural_profile, **independent_result,
             'marker_sha256': launch.sha256(marker), 'tiles': tiles}
 
 
@@ -621,14 +731,18 @@ def _prepare(args):
     if not (world / 'level.dat').is_file():
         raise RuntimeError('Source world metadata absent')
     surface_setup = _td_surface_setup(args, source, world) if getattr(args, 'td_surface_rivers', False) else None
+    if plan_path and 'previewProfile' in plan and plan['previewProfile'] != (surface_setup or {}).get('biome_profile'):
+        raise RuntimeError('Photo plan and requested preview profile differ')
     target.mkdir(parents=True)
     manifest_root = target
     files = {}
     source_jars = sorted((source / 'mods').glob('*.jar'))
     streams_sources = [jar for jar in source_jars if 'streamsreflowing' in jar.name.lower()]
-    if len(streams_sources) != 1:
+    disabled = _disabled_streams(source) if (not streams_sources and surface_setup
+                                            and surface_setup.get('biome_profile') in PREVIEW_PROFILES) else None
+    if not disabled and len(streams_sources) != 1:
         raise RuntimeError(f'Expected exactly one StreamsReflowing JAR filename, found: {[p.name for p in streams_sources]}')
-    source_streams = streams_identity(streams_sources[0])
+    source_streams = disabled or streams_identity(streams_sources[0])
     fresh_streams = getattr(args, 'fresh_streams_3', False)
     if fresh_streams:
         if source_streams['sha256'] != STREAMS3_SHA or args.without_streams or getattr(args, 'copy_streams_cache', False):
@@ -638,10 +752,16 @@ def _prepare(args):
     if lane and lane['sha256'] == reuse.saved.LANE_SOURCE['sha256']:
         lane = addon = None
     copy_started = time.monotonic()
-    copy_group(((jar, target / 'mods' / jar.name) for jar in source_jars
-                if not lane or jar.name != addon.name), files)
+    omit = (surface_setup or {}).get('independent_biomes', {})
+    family = omit.get('companion', {})
+    copy_group(((Path(family['path']) if 'mods/' + jar.name == family.get('file') else jar,
+                 target / 'mods' / jar.name) for jar in source_jars
+                if (not lane or jar.name != addon.name) and 'mods/' + jar.name != omit.get('jar')), files)
     copy_seconds = {'mods': time.monotonic() - copy_started}
     source_files = json.loads(json.dumps(files))
+    if omit:
+        source_files[omit['jar']] = omit['removed'][omit['jar']]
+        source_files[family['file']] = family['original']
     if lane:
         source_files['mods/' + addon.name] = dict(lane['replaces_installed'])
     river_setup = None
@@ -650,7 +770,9 @@ def _prepare(args):
                        'excluded_metadata': list(RIVER_MARKERS)}
     addon_identity = stage_terrain_addon(addon, target, files, lane) if addon else None
     streams_ablation = {'enabled': bool(args.without_streams), 'removed_artifact': None}
-    if args.without_streams:
+    if disabled:
+        streams_ablation['disabled_artifact'] = disabled
+    elif args.without_streams:
         staged = target / 'mods' / streams_sources[0].name
         relative = staged.relative_to(target).as_posix()
         if not staged.is_file() or launch.sha256(staged) != source_streams['sha256']:
@@ -680,7 +802,7 @@ def _prepare(args):
     missing_packs = []
     for src, relative in source_payload(source, world, args, missing_packs):
         copy_started = time.monotonic()
-        copy_checked(src, target / relative, files)
+        copy_checked(src, target / relative, files, exclude=omit.get('removed', ()))
         group = relative.parts[0]
         copy_seconds[group] = copy_seconds.get(group, 0) + time.monotonic() - copy_started
     excluded_streams_marker = 'data/terrain_diffusion_streams_exact_v1.txt'
@@ -692,6 +814,10 @@ def _prepare(args):
     fields = nbt.nbt_fields(raw)
     seed = fields[('Data', 'WorldGenSettings', 'seed')][3]
     edits = []
+    if surface_setup and 'biome_profile' in surface_setup:
+        edits.append(_profile_edit(fields, surface_setup['biome_profile']))
+    if omit:
+        edits.extend(independent.level_edits(raw, fields))
     player = fields.get(('Data', 'Player'))
     if player:
         kind, start, end, _ = player
@@ -780,7 +906,7 @@ def _prepare(args):
         overrides['config/iris.properties'] = launch.sha256(config)
     active_mod_jars = len(list((target / 'mods').glob('*.jar')))
     extra = addon_identity is not None and 'replaces_installed' not in addon_identity
-    expected_active_mod_jars = len(source_jars) - int(args.without_streams) + int(extra)
+    expected_active_mod_jars = len(source_jars) - int(args.without_streams and not disabled) + int(extra) - int(bool(omit))
     if active_mod_jars != expected_active_mod_jars:
         raise RuntimeError(f'Unexpected staged mod count: {active_mod_jars}, expected {expected_active_mod_jars}')
     manifest = {
@@ -801,6 +927,8 @@ def _prepare(args):
             + (['TD surface river tiles', 'TD preview river caches'] if surface_setup else []),
         'streams_cache': streams_cache,
         'world_edits': ['remove copied Data.Player', 'initialized=0']
+            + ([f"overworld biome_profile={surface_setup['biome_profile']}"] if surface_setup and 'biome_profile' in surface_setup else [])
+            + (['terralith=false; select the independent TD pack, exclude Terralith and its compatibility pack'] if omit else [])
             + (['natural-river data.enabled=0 for Streams removal ablation',
                 'exclude Streams exact-terrain marker'] if args.without_streams else [])
             + ([f"enable TD v{surface_setup['version']} surface rivers in the fresh client launch"] if surface_setup else []),
@@ -826,7 +954,7 @@ def probe_sources():
 
 
 def cached_probe(hashes):
-    cache = WORK / 'compiled-probe.json'
+    cache = WORK / ('compiled-probe-268.json' if launch.NEO == PREVIEW_NEO else 'compiled-probe.json')
     if cache.is_file():
         prior = json.loads(cache.read_text(encoding='utf-8'))
         if prior['sources'] == hashes and Path(prior['jar']).is_file() and launch.sha256(Path(prior['jar'])) == prior['sha256']:
@@ -839,7 +967,7 @@ def build():
     hashes = probe_sources()
     if jar := cached_probe(hashes):
         return jar
-    cache = WORK / 'compiled-probe.json'
+    cache = WORK / ('compiled-probe-268.json' if launch.NEO == PREVIEW_NEO else 'compiled-probe.json')
     classes = WORK / f'classes-{time.time_ns()}'
     classes.mkdir(parents=True)
     sources = sorted((base / 'java').rglob('*.java'))
@@ -1206,6 +1334,8 @@ def _biome_review_plan(args, manifest, target, restart):
         raise RuntimeError('Biome review plan artifactSha256 differs from the selected fixture JAR')
     if plan.get('seed') != manifest.get('seed') or plan.get('scale') != manifest.get('scale'):
         raise RuntimeError('Biome review plan seed/scale differs from the prepared fixture')
+    if 'previewProfile' in plan and plan['previewProfile'] != manifest.get('td_surface_rivers', {}).get('biome_profile'):
+        raise RuntimeError('Photo plan and prepared preview profile differ')
     if not isinstance(plan.get('requiredBiomes'), list) or not plan['requiredBiomes']:
         raise RuntimeError('Biome review plan requires nonempty requiredBiomes')
     try:
@@ -1268,6 +1398,20 @@ def _validate_native_biome_plan(plan):
                 raise RuntimeError(f'Biome review {field} contains a malformed site')
             if site['id'] in site_ids or not inside(site['x'], site['z']):
                 raise RuntimeError(f'Biome review {field} site must be unique and inside a window')
+            if 'riverPlayerTrials' in site:
+                trials = site['riverPlayerTrials']
+                if (field != 'explicitSites' or plan.get('playerPhotos') is not True
+                        or not isinstance(trials, dict) or set(trials) != {'floating', 'grounded'}):
+                    raise RuntimeError('River trials require floating and grounded starts on an explicit player photo site')
+                for trial in trials.values():
+                    if (not isinstance(trial, dict) or not all(integer(trial.get(k))
+                            and abs((trial[k] >> 4) - (site[k] >> 4)) <= 1 for k in ('x', 'z'))):
+                        raise RuntimeError('River trial starts must be inside the ticketed 3x3 chunks')
+                    if 'camera' in trial:
+                        camera = trial['camera']
+                        if not isinstance(camera, dict) or not all(type(camera.get(k)) in (int, float)
+                                and math.isfinite(camera[k]) for k in ('x', 'y', 'z', 'yaw', 'pitch')):
+                            raise RuntimeError('River trial camera requires a finite eye position, yaw and pitch')
             site_ids.add(site['id'])
 
     try:
@@ -1278,6 +1422,18 @@ def _validate_native_biome_plan(plan):
         if (plan['playerPhotos'] is not True or not site_ids
                 or plan.get('regressionSites') or plan.get('inspectionRequests') or plan.get('reviewScope')):
             raise RuntimeError('Player photos require explicit sites')
+    if 'previewProfile' in plan or 'panoramaRadius' in plan:
+        profile, radius = plan.get('previewProfile'), plan.get('panoramaRadius')
+        if not isinstance(plan.get('requiredBiomes'), list) or not plan['requiredBiomes']:
+            raise RuntimeError('Biome review plan requires nonempty requiredBiomes')
+        if (not integer(profile) or profile not in PREVIEW_PROFILES or not integer(radius) or not 2 <= radius <= 16
+                or plan.get('playerPhotos') is not True or plan.get('motionClips')
+                or any('fixedCamera' not in s or 'fixedAerialCamera' not in s or 'riverPlayerTrials' in s
+                       for s in plan['explicitSites'])):
+            raise RuntimeError('Preview comparison needs profile 1 or 3, radius 2..16 and two fixed player cameras')
+    if 'motionClips' in plan and (type(plan['motionClips']) is not bool or
+            plan['motionClips'] and not plan.get('playerPhotos')):
+        raise RuntimeError('motionClips requires player photos')
     requests = plan.get('inspectionRequests', [])
     if not isinstance(requests, list):
         raise RuntimeError('Biome review inspectionRequests must be an array')
@@ -1360,6 +1516,62 @@ def _biome_plan_chunks(plan):
     return chunks
 
 
+def _motion_clip_captured(clip, root):
+    if not isinstance(clip, dict) or clip.get('durationTicks') != 80:
+        return False
+    frames = clip.get('frames')
+    if not isinstance(frames, list) or not 1 <= len(frames) <= 80:
+        return False
+    try:
+        directory = Path(clip['directory']).resolve()
+        directory.relative_to(root)
+        previous = -1
+        for index, frame in enumerate(frames):
+            elapsed = frame['elapsedTicks']
+            path = (directory / f'frame-{index}.bmp').resolve()
+            if (type(elapsed) not in (float, int) or not previous < elapsed < 80
+                    or index == 0 and elapsed != 0 or frame['file'] != path.name
+                    or path.parent != directory or not path.is_file() or path.stat().st_size < 1024):
+                return False
+            previous = elapsed
+    except (KeyError, TypeError, ValueError, OSError):
+        return False
+    return True
+
+
+def _river_player_trials_captured(site, requested, root):
+    try:
+        for name, start in requested.items():
+            trial = site['riverPlayerTrials'][name]
+            if (trial['restoredSpectator'] is not True or not _motion_clip_captured(trial['motionClip'], root)
+                    or any(trial['start'][k] != start[k] + .5 for k in ('x', 'z'))):
+                return False
+            for side in ('client', 'server'):
+                track = trial[side]
+                if len(track) != 81 or not any(r['marked'] and r['inWater'] for r in track):
+                    return False
+                if not any(r['onGround'] == (name == 'grounded') and r['inWater'] for r in track):
+                    return False
+                for i, row in enumerate(track):
+                    if (row['index'] != i or row['tick'] != track[0]['tick'] + i
+                            or row['mode'] != 'survival' or row['flying']):
+                        return False
+                    if i and any(row['d' + k] != row[k] - track[i-1][k] for k in 'xyz'):
+                        return False
+                    if row['marked']:
+                        c = row['current']
+                        expected = .19 * math.sqrt(math.hypot(c['flowX'], c['flowZ']))
+                        if not expected > 0 or not math.isclose(c['expectedSpeed'], expected):
+                            return False
+                    if side == 'client':
+                        keys = row['input']
+                        if keys['forward'] or keys['left'] or keys['shift'] or keys['jump'] != (name == 'floating'):
+                            return False
+    except (TypeError, KeyError, ValueError, IndexError):
+        return False
+    return True
+
+
 def _biome_visual_review_captured(receipt, target, plan):
     review = receipt.get('biomeVisualReview') if isinstance(receipt, dict) else None
     if not isinstance(review, dict) or review.get('status') != 'captured':
@@ -1374,15 +1586,37 @@ def _biome_visual_review_captured(receipt, target, plan):
         return False
     if review.get('coverageGaps') or not isinstance(review.get('sites'), list) or not review['sites']:
         return False
+    data = plan.get('data', {})
+    try:
+        verify_underground(data, review)
+    except ValueError:
+        return False
+    if 'previewProfile' in data:
+        if (review.get('activeBiomeProfile') != data['previewProfile']
+                or [(s.get('id'), s.get('x'), s.get('z')) for s in review['sites']]
+                != [(s['id'], s['x'], s['z']) for s in data['explicitSites']]):
+            return False
     root = target.resolve()
-    for site in review['sites']:
+    trials = {s['id']: s['riverPlayerTrials'] for s in plan.get('data', {}).get('explicitSites', [])
+              if 'riverPlayerTrials' in s}
+    for index, site in enumerate(review['sites']):
         if site.get('status') != 'captured' or site.get('reachedServerTicks', 0) < 100 or site.get('tickEligible') is not True:
             return False
         images = site.get('images')
-        data = plan.get('data', {})
+        if site.get('id') in trials and not _river_player_trials_captured(site, trials.pop(site['id']), root):
+            return False
+        if data.get('motionClips') and index < 2 and not _motion_clip_captured(site.get('motionClip'), root):
+            return False
         if not matches_site_views(site, fixed_camera_poses(data), data.get('playerPhotos') is True):
             return False
         for image in images:
+            if 'previewProfile' in data:
+                radius = data['panoramaRadius']
+                if (image.get('clientChunkRadius') != radius or image.get('targetClientChunkRadius') != radius
+                        or type(image.get('effectiveRenderDistance')) is not int or image['effectiveRenderDistance'] < radius
+                        or type(image.get('fov')) is not int or image.get('renderWaitMode') != 'full-wait'
+                        or image.get('renderDelaySeconds', 0) < 3):
+                    return False
             try:
                 path = Path(image['path']).resolve()
                 path.relative_to(root)
@@ -1390,7 +1624,7 @@ def _biome_visual_review_captured(receipt, target, plan):
                 return False
             if not path.is_file() or path.stat().st_size < 1024:
                 return False
-    return True
+    return not trials
 
 
 def run(args, restart=False):
@@ -1454,7 +1688,11 @@ def _instance_java_settings(value):
 
 def _launch_settings(cfg_path, args, manifest, restart):
     cfg = dict(line.split('=', 1) for line in cfg_path.read_text(encoding='utf-8').splitlines() if '=' in line)
-    collector, instance_properties = _instance_java_settings(cfg.get('JvmArgs'))
+    flags = cfg.get('JvmArgs')
+    if manifest.get('td_surface_rivers', {}).get('biome_profile') in PREVIEW_PROFILES and flags:
+        # The instance already requests surface rivers. Keep activation fresh-launch only.
+        flags = re.sub(r' -Dtd\.rivers\.surface=true"$', '"', flags)
+    collector, instance_properties = _instance_java_settings(flags)
     if manifest.get('td_surface_rivers') and not restart:
         instance_properties.extend(('td.rivers.surface=true', 'td.rivers.mode=infinite'))
     if getattr(args, 'verify_terrain_columns', False):
@@ -1535,6 +1773,9 @@ def _runtime(args, target, cfg, collector, instance_properties, restart, wetland
                                  f'chunkprofile.biomeReviewPlan={biome_review["path"]}',
                                  f'chunkprofile.biomeCaptureToolFingerprint={biome_review["capture_tool_fingerprint"]}',
                                  f'chunkprofile.biomeReviewDiagnosticJarSha256={biome_review["diagnostic_jar_sha256"]}'))
+        if (biome_review['data'].get('playerPhotos') and not restart
+                and biome_review['data'].get('previewProfile') == 3):
+            runtime.property.extend(('td.weather.trace=true', 'td.realism.horizon.trace=true'))
         runtime.width, runtime.height = 1600, 900
         trace_sites = biome_review['data'].get('terrainTraceSites', [])
         if trace_sites:
@@ -1621,11 +1862,13 @@ def _run_client(args, target, restart):
         raise RuntimeError('Prepared staged mod set changed')
     streams_ablation = manifest.get('streams_ablation', {'enabled': False, 'removed_artifact': None})
     if streams_ablation.get('enabled'):
-        removed = streams_ablation.get('removed_artifact')
+        removed = streams_ablation.get('removed_artifact') or streams_ablation.get('disabled_artifact')
         if not isinstance(removed, dict) or removed.get('mod_id') != 'streamsreflowing':
             raise RuntimeError('Streams ablation provenance is incomplete')
         if (target / 'mods' / removed.get('source_filename', '')).exists():
             raise RuntimeError('StreamsReflowing artifact unexpectedly present in ablation clone')
+        if any('streamsreflowing' in p.name.lower() for p in (target / 'mods').glob('*.jar')):
+            raise RuntimeError('Unexpected active StreamsReflowing JAR')
     # Streams writes newly discovered routing plates while generation runs.  The
     # copied manifest proves the starting cache only; a review restart instead
     # verifies the post-generation cache through restart-input-manifest.json.
@@ -1739,8 +1982,17 @@ def _run_client(args, target, restart):
     request_file = target / 'dump-threads.request'
     observed_request_mtime = request_file.stat().st_mtime_ns if request_file.exists() else None
     thread_dump_requests = []
+    fail_fast = not restart and manifest.get('td_surface_rivers', {}).get('independent_biomes')
+    registry_error, log_offset, pending = None, 0, b''
     try:
         while process.poll() is None:
+            if fail_fast and not (target / progress_name).exists():
+                log_offset, pending, registry_error = _registry_stop(target / 'logs' / launcher_name, log_offset, pending)
+                if registry_error and not (target / 'saves/chunk-profile/region').exists():
+                    print('Stopping blocked test clone:', registry_error, flush=True)
+                    process.terminate()
+                    process.wait(timeout=30)
+                    break
             elapsed = time.monotonic() - started
             if elapsed > args.timeout:
                 timed_out = True
@@ -1781,7 +2033,8 @@ def _run_client(args, target, restart):
     value = json.loads(receipt.read_text(encoding='utf-8')) if receipt.exists() else None
     unchanged = all(launch.sha256(Path(manifest['source_world']) / name) == digest for name,digest in manifest['source_world_metadata_sha256'].items())
     result = {'exit_code':process.returncode, 'timed_out':timed_out, 'receipt':value,
-              'source_world_metadata_unchanged':unchanged, 'thread_dump_requests':thread_dump_requests}
+              'source_world_metadata_unchanged':unchanged, 'thread_dump_requests':thread_dump_requests,
+              **({'registry_load_error': registry_error} if registry_error else {})}
     print(json.dumps({'exit_code':process.returncode,'timed_out':timed_out,'receipt_status':None if value is None else value.get('status'),
                       'source_world_metadata_unchanged':unchanged}), flush=True)
     passed = not (process.returncode or timed_out or value is None or value.get('status') != 'success'
@@ -1861,6 +2114,13 @@ def main():
                    help='prepare a clone-only StreamsReflowing removal ablation; source instance is unchanged')
     p.add_argument('--td-surface-rivers', action='store_true',
                    help='prepare a fresh clone with infinite TD rivers; requires --without-streams and --td-jar')
+    p.add_argument('--realism-preview', action='store_true',
+                   help='prepare a fresh natural overworld on the installed NeoForge 21.1.268 runtime')
+    p.add_argument('--independent-companion', type=Path, help='verified standalone structure family JAR')
+    p.add_argument('--independent-biomes', action='store_true',
+                   help='use the new TD pack in a profile 3 clone without Terralith or its surface pack')
+    p.add_argument('--preview-profile', type=int, choices=PREVIEW_PROFILES,
+                   help='select the original profile 1 or new profile 3 (default) for --realism-preview')
     p.add_argument('--copy-streams-cache', action='store_true',
                    help='copy and hash-verify source world Streams cache into this fresh clone; incompatible with --without-streams')
     p.add_argument('--generation-trace-min-y', type=int, help='bottom Y of the 21-block generation trace window (default 54)')
@@ -1890,6 +2150,14 @@ def main():
         p.add_argument('--' + flag, action='store_true', help=help_text,
                        default=os.getenv('MC_TEST_' + flag.upper().replace('-', '_')) == '1')
     args=p.parse_args()
+    if bool(args.independent_companion) != args.independent_biomes:
+        p.error('--independent-biomes and --independent-companion are used together')
+    if args.independent_biomes and (not args.realism_preview or args.preview_profile not in (3, None)):
+        p.error('--independent-biomes requires --realism-preview with profile 3')
+    if args.preview_profile is not None and not args.realism_preview:
+        p.error('--preview-profile requires --realism-preview')
+    if args.realism_preview and (args.action != 'prepare' or not args.td_surface_rivers or not args.world):
+        p.error('--realism-preview requires prepare, --world and --td-surface-rivers')
     if args.archive_trial and (args.keep_inputs or args.action == 'restart' or
             (args.action == 'prepare' and not (args.offline_only or args.plan))):
         p.error('--archive-trial is for one-shot runs, not restarts or retained input copies')
@@ -1929,10 +2197,24 @@ def main():
     if not args.plan:
         WORK.mkdir(parents=True,exist_ok=True)
     with nullcontext() if args.plan else exclusive_lock(ROOT):
-        if args.action == 'prepare':
-            prepare(args)
-        else:
-            run(args, restart=args.action == 'restart')
+        previous_neo = launch.NEO
+        try:
+            preview = args.realism_preview
+            if args.action != 'prepare':
+                prepared = WORK / launch.safe_name(args.name) / 'input-manifest.json'
+                if prepared.is_file():
+                    manifest = reuse.read(prepared)
+                    preview = manifest.get('td_surface_rivers', {}).get('biome_profile') in PREVIEW_PROFILES
+                    if preview and manifest['versions']['net.neoforged'] != PREVIEW_NEO:
+                        raise RuntimeError('Unexpected preview launcher version')
+            if preview:
+                launch.NEO = PREVIEW_NEO
+            if args.action == 'prepare':
+                prepare(args)
+            else:
+                run(args, restart=args.action == 'restart')
+        finally:
+            launch.NEO = previous_neo
 
 
 if __name__=='__main__':

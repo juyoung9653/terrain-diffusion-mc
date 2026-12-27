@@ -1,0 +1,6 @@
+{
+  "values": [
+    { "id": "terralith:lavender_valley", "required": false },
+    { "id": "biomesoplenty:lavender_field", "required": false }
+  ]
+}

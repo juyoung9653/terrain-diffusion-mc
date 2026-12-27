@@ -14,7 +14,6 @@ import java.nio.file.Files;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.concurrent.TimeUnit;
-import com.github.xandergos.terraindiffusionmc.config.TerrainDiffusionConfig;
 
 /**
  * Java port of terrain_diffusion/inference/world_pipeline.py WorldPipeline.
@@ -86,6 +85,7 @@ public final class WorldPipeline implements AutoCloseable {
     private String backendFingerprint;
     private volatile SyntheticMapFactory syntheticMapFactory;
     private volatile long seed;
+    private boolean realistic;
 
     private final MemoryTileStore tileStore;
     private final boolean river;
@@ -101,21 +101,26 @@ public final class WorldPipeline implements AutoCloseable {
      * Does not close models on close(). Seed is 64-bit (Python: {@code seed & 0xFFFFFFFFFFFFFFFF}).
      */
     public WorldPipeline(long seed, PipelineModels models) {
-        this(seed, models, false);
+        this(seed, models, 0);
+    }
+
+    public WorldPipeline(long seed, PipelineModels models, int naturalTerrainProfile) {
+        this(seed, models, false, false, naturalTerrainProfile == 3);
     }
 
     /** Loads its own models (e.g. for tests). Caller must close. */
     public WorldPipeline(long seed) {
-        this(seed, new PipelineModels(), true);
+        this(seed, 0);
+    }
+
+    public WorldPipeline(long seed, int naturalTerrainProfile) {
+        this(seed, new PipelineModels(), true, false, naturalTerrainProfile == 3);
         enableDecoderDiskCache();
     }
 
-    private WorldPipeline(long seed, PipelineModels models, boolean ownsModels) {
-        this(seed, models, ownsModels, false);
-    }
-
-    private WorldPipeline(long seed, PipelineModels models, boolean ownsModels, boolean river) {
+    private WorldPipeline(long seed, PipelineModels models, boolean ownsModels, boolean river, boolean realistic) {
         this.seed = seed;
+        this.realistic = realistic;
         this.models = models;
         this.ownsModels = ownsModels;
         this.river = river;
@@ -135,7 +140,7 @@ public final class WorldPipeline implements AutoCloseable {
                     || decoderStride >= decoderSide || decoderStride % LATENT_COMPRESSION != 0) {
                 throw new IllegalArgumentException("Decoder side must be 256 or 512 with a latent-grid aligned overlapping stride");
             }
-            syntheticMapFactory = new SyntheticMapFactory(seed);
+            syntheticMapFactory = new SyntheticMapFactory(seed, realistic);
             tileStore = new MemoryTileStore();
             coarse = buildCoarseStage();
             latents = buildLatentStage();
@@ -153,7 +158,7 @@ public final class WorldPipeline implements AutoCloseable {
      * loaded model sessions. The river atlas already persists the resulting inputs.
      */
     WorldPipeline riverInputs() {
-        if (riverInputs == null) riverInputs = new WorldPipeline(seed, models, false, true);
+        if (riverInputs == null) riverInputs = new WorldPipeline(seed, models, false, true, realistic);
         return riverInputs;
     }
 
@@ -166,11 +171,17 @@ public final class WorldPipeline implements AutoCloseable {
 
     /** Lightweight seed change (Python change_seed): update seed and synthetic map, clear tile caches. Models stay loaded. */
     public void setSeed(long newSeed) {
-        long s = newSeed & 0xFFFFFFFFFFFFFFFFL;
-        if (s == this.seed) return;
+        setSeed(newSeed, realistic ? 3 : 0);
+    }
+
+    public void setSeed(long newSeed, int naturalTerrainProfile) {
+        boolean nextRealistic = naturalTerrainProfile == 3;
+        if (newSeed == seed && realistic == nextRealistic) return;
+        SyntheticMapFactory next = new SyntheticMapFactory(newSeed, nextRealistic);
         discardRiverInputs();
-        this.seed = s;
-        this.syntheticMapFactory = new SyntheticMapFactory(s);
+        this.seed = newSeed;
+        this.realistic = nextRealistic;
+        this.syntheticMapFactory = next;
         tileStore.clearAllCaches();
         if (disk != null) {
             try { diskNamespace = decoderNamespace(); }
@@ -184,7 +195,7 @@ public final class WorldPipeline implements AutoCloseable {
     /** Called for gameplay after binding the world seed, or for a standalone experiment. */
     void enableDecoderDiskCache() {
         int budget = Integer.getInteger("td.inference.decoderDiskMiB", 0);
-        if (budget <= 0 || disk != null || decoderSide != DECODER_TILE_SIZE || TerrainDiffusionConfig.offloadModels()
+        if (budget <= 0 || disk != null || decoderSide != DECODER_TILE_SIZE || models.memoryPlan().offload()
                 || !"CUDA".equals(OnnxModel.getResolvedInferenceProvider())) return;
         try {
             Process probe = new ProcessBuilder("nvidia-smi", "--query-gpu=uuid,name,driver_version",
@@ -311,6 +322,13 @@ public final class WorldPipeline implements AutoCloseable {
         for (int px = 0; px < S * S; px++)
             out[S * S + px] = out[px] - out[S * S + px];
 
+        // The latent model consumes both heights. Shape the physical mean
+        // and valley floor together before the overlapping windows are blended.
+        if (syntheticMapFactory.proceduralRanges()) {
+            for (int r = 0; r < S; r++) for (int c = 0; c < S; c++)
+                RealisticTerrainClimate.uplift(seed, j1 + c, i1 + r, out, r * S + c, S * S);
+        }
+
         // Output: (7, S, S) = [6 channels * weight | weight]
         FloatTensor result = new FloatTensor(new int[]{7, S, S});
         for (int ch = 0; ch < 6; ch++)
@@ -358,6 +376,18 @@ public final class WorldPipeline implements AutoCloseable {
     private List<FloatTensor> latentBatch(List<int[]> wis, List<FloatTensor> prevSamples,
                                            List<FloatTensor> coarseSlices, float t,
                                            int seedOffset, float[] ww) {
+        // As in riverInputs(), a saddle must have the same elevation regardless
+        // of which neighbours were in memory when this window was requested.
+        // The batch scheduler outlives same-seed world/profile switches.
+        if (realistic && wis.size() > 1) {
+            List<FloatTensor> results = new ArrayList<>(wis.size());
+            for (int b = 0; b < wis.size(); b++) {
+                results.addAll(latentBatch(wis.subList(b, b + 1),
+                        prevSamples == null ? null : prevSamples.subList(b, b + 1),
+                        coarseSlices.subList(b, b + 1), t, seedOffset, ww));
+            }
+            return results;
+        }
         int S = LATENT_TILE_SIZE, ST = LATENT_TILE_STRIDE;
         int batch = wis.size();
         float cosT = (float) Math.cos(t), sinT = (float) Math.sin(t);
@@ -633,10 +663,37 @@ public final class WorldPipeline implements AutoCloseable {
      * @return float[2]: [0] = elev (H*W flat), [1] = climate (5*H*W flat, or null)
      */
     public float[][] get(int i1, int j1, int i2, int j2, boolean withClimate) {
-        float[] elevFlat = computeElev(i1, j1, i2, j2);
+        float[] elevFlat = realistic ? realismInput(i1, j1, i2, j2).apply(RealisticTerrain.Settings.DEFAULT)
+                : computeElev(i1, j1, i2, j2);
         int H = i2 - i1, W = j2 - j1;
         float[] climate = withClimate ? computeClimate(i1, j1, i2, j2, elevFlat, H, W) : null;
         return new float[][]{elevFlat, climate};
+    }
+
+    /** Native-resolution input before local geomorphology, also used by offline replays.
+     * Includes the active profile's coarse conditioning, before any gameplay scaling. */
+    public RealisticTerrain.Input realismInput(int i1, int j1, int i2, int j2) {
+        if (i2 <= i1 || j2 <= j1) throw new IllegalArgumentException("Empty terrain bounds");
+        int halo = RealisticTerrain.HALO;
+        int r0 = i1 - halo, c0 = j1 - halo, r1 = i2 + halo, c1 = j2 + halo;
+        // Two spare latent samples protect the outermost support of the low-pass
+        // filter from the decoder's extrapolated edge, even for unaligned crops.
+        int extra = 2 * LATENT_COMPRESSION;
+        float[] elevation = rawElevationCrop(r0 - extra, c0 - extra, r1 + extra, c1 + extra, r0, c0, r1, c1);
+        var region = getCoarseOverview(r0, c0, r1, c1, 1, 2, true);
+        if (syntheticMapFactory.proceduralRanges()) {
+            MountainRelief.shape(elevation, c0, r0, c1 - c0, r1 - r0, region.raw.data,
+                    region.column, region.row, region.width, region.height, 32 * LATENT_COMPRESSION);
+        }
+        BroadEcologyClimate broad = region.climate;
+        float[] temperature = new float[elevation.length], rain = new float[elevation.length];
+        for (int z = r0, k = 0; z < r1; z++) for (int x = c0; x < c1; x++, k++) {
+            var sample = broad.sample(x, z);
+            temperature[k] = sample.temperature() - .006f * (Math.max(0, elevation[k]) - sample.elevation());
+            rain[k] = Math.max(0, sample.precipitation());
+        }
+        return new RealisticTerrain.Input(seed, j1, i1, j2 - j1, i2 - i1,
+                WorldPipelineModelConfig.nativeResolution(), elevation, temperature, rain);
     }
 
     /**
@@ -648,6 +705,12 @@ public final class WorldPipeline implements AutoCloseable {
         if (cropI1 < i1 || cropJ1 < j1 || cropI2 > i2 || cropJ2 > j2
                 || cropI2 <= cropI1 || cropJ2 <= cropJ1)
             throw new IllegalArgumentException("Elevation crop must fit its reference query");
+        if (realistic) return realismInput(cropI1, cropJ1, cropI2, cropJ2).apply(RealisticTerrain.Settings.DEFAULT);
+        return rawElevationCrop(i1, j1, i2, j2, cropI1, cropJ1, cropI2, cropJ2);
+    }
+
+    private float[] rawElevationCrop(int i1, int j1, int i2, int j2,
+                                     int cropI1, int cropJ1, int cropI2, int cropJ2) {
         int lc = LATENT_COMPRESSION;
         float sigma = 5.0f;
         int ks = ((int) (sigma * 2) / 2) * 2 + 1;
@@ -658,7 +721,7 @@ public final class WorldPipeline implements AutoCloseable {
         int pj2 = -Math.floorDiv(-(j2 + padHr), lc) * lc;
         int pH = pi2 - pi1, pW = pj2 - pj1;
         float[] result = ExactLaplacianCrop.decode(pH, pW, pH / lc, pW / lc,
-                cropI1 - pi1, cropJ1 - pj1, cropI2 - cropI1, cropJ2 - cropJ1, sigma, river,
+                cropI1 - pi1, cropJ1 - pj1, cropI2 - cropI1, cropJ2 - cropJ1, sigma, river || realistic,
                 (r, c, h, w) -> unweightElevation(residual.getSlice(
                         new int[]{0, pi1 + r, pj1 + c}, new int[]{2, pi1 + r + h, pj1 + c + w}),
                         h, w, 0, 1, RESIDUAL_STD, RESIDUAL_MEAN),

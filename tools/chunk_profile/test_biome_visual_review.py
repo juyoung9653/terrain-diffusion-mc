@@ -48,6 +48,23 @@ def main():
     scratch.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=scratch) as temporary:
         root = Path(temporary); source = root / 'plan.json'; target = root / 'fixture'; target.mkdir()
+        motion = plan(manifest)
+        motion['motionClips'] = True
+        expect_error(lambda: RUN._validate_native_biome_plan(motion))
+        motion['playerPhotos'] = True
+        motion['explicitSites'] = motion.pop('regressionSites')
+        RUN._validate_native_biome_plan(motion)
+        motion['motionClips'] = 'true'
+        expect_error(lambda: RUN._validate_native_biome_plan(motion))
+        clip = {'directory': str(target), 'durationTicks': 80, 'frames': [
+            {'file': 'frame-0.bmp', 'elapsedTicks': 0}, {'file': 'frame-1.bmp', 'elapsedTicks': 1.1}]}
+        for frame in clip['frames']:
+            (target / frame['file']).write_bytes(b'x' * 1025)
+        assert RUN._motion_clip_captured(clip, target)
+        assert not RUN._motion_clip_captured(clip, root / 'other')
+        clip['frames'][1]['elapsedTicks'] = 0
+        assert not RUN._motion_clip_captured(clip, target)
+
         source.write_text(json.dumps(plan(manifest)), encoding='utf-8')
         args = argparse.Namespace(biome_review_plan=source)
         staged = RUN._biome_review_plan(args, manifest, target, False)

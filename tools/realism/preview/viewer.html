@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>지역 기후와 지형 비교</title>
+<style>
+:root{--ink:#1a302d;--muted:#52675f;--line:#d7dfd7;--paper:#f5f6f0;--base:#fbfcf8;--pine:#155c4b;--moss:#dbead9;--accent:#bd692d}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.58 system-ui,"Malgun Gothic",sans-serif;font-variant-numeric:tabular-nums;word-break:keep-all}
+main{width:min(100%,1810px);padding:0 clamp(14px,3vw,48px) 36px;margin:auto}
+header,nav,.buttons,.stageTop,.stageFoot,.brand,.tally,.control,.legend{display:flex;align-items:center;gap:10px}
+header{min-height:72px;justify-content:space-between;border-bottom:1px solid var(--line)}
+svg{flex-shrink:0}
+.brand{gap:12px}.brand h1{font-size:21px;letter-spacing:-.8px;margin:0}
+.badge{background:var(--moss);color:#1f5b4c;font-size:12px;padding:3px 9px;border-radius:5px;font-weight:650}
+small,.small,footer{font-size:13px;color:var(--muted)}
+nav{gap:5px;flex-wrap:wrap;padding:15px 0;justify-content:space-between}
+button,select{font:inherit;font-size:14px;letter-spacing:-.25px;background:var(--base);color:inherit;border:1px solid var(--line);padding:8px 14px;border-radius:8px;cursor:pointer;touch-action:manipulation}
+button:hover,select:hover{border-color:#6c9482}
+button:focus-visible,select:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid #be8744;outline-offset:3px}
+button[aria-pressed=true]{color:#fff;background:var(--pine);border-color:var(--pine);font-weight:660}
+button:disabled{opacity:.42;cursor:default}
+#locations{display:flex;gap:6px;flex-wrap:wrap}#locations button{background:transparent;border-color:transparent;color:var(--muted);font-size:16px;padding:8px 14px}
+#locations button[aria-pressed=true]{background:var(--ink);color:white}
+.panel{display:grid;grid-template-columns:minmax(0,1fr) minmax(286px,22%);gap:18px}
+.stage,.aside{border-radius:16px;overflow:hidden;border:1px solid var(--line);background:var(--base)}
+.stage{display:flex;flex-direction:column}
+.stageTop,.stageFoot{justify-content:space-between;flex-wrap:wrap;gap:9px;padding:12px 16px}
+.stageTop{border-bottom:1px solid var(--line)}.stageFoot{border-top:1px solid var(--line);padding-block:10px}
+.buttons{gap:6px;flex-wrap:wrap}
+#surface{position:relative;flex:1;background:linear-gradient(165deg,#ecf3ef,#e0eae5 65%,#dce6df);min-height:clamp(400px,calc(100dvh - 307px),1020px);isolation:isolate}
+canvas{position:absolute;inset:0;display:block;width:100%;height:100%;touch-action:none;cursor:grab}canvas:active{cursor:grabbing}
+#stamp{position:absolute;left:15px;top:15px;border-radius:5px;color:#153e33;background:#fffffff0;padding:5px 10px;font-size:13px;font-weight:680;box-shadow:0 2px 5px #142e2514;pointer-events:none}
+#compass{position:absolute;right:16px;bottom:12px;pointer-events:none}
+#angle{position:absolute;right:15px;top:12px;font-size:12px;color:var(--muted);pointer-events:none}
+.aside{padding:20px;display:flex;flex-direction:column;gap:15px}
+.aside h2{font-size:23px;letter-spacing:-.8px;margin:0}.aside p{margin:3px 0 0}
+#about,#diagnosis{color:#394f48;font-size:14px;line-height:1.72}
+.bar{height:8px;border-radius:5px;overflow:hidden;background:#e1e7de;margin-top:5px}
+.bar div{background:#78908c;height:100%;border-radius:5px;transition:width .18s}
+#bar1{background:var(--pine)}
+.tally{justify-content:space-between;align-items:baseline;font-size:14px;margin-top:10px}
+.tally strong{font-size:21px;letter-spacing:-.6px;font-weight:680}
+#metricName{font-size:14px;font-weight:660}
+hr{border:0;border-top:1px solid var(--line);width:100%;margin:0}
+#delta{font-size:14px;color:var(--pine);font-weight:650;margin-top:11px}
+#detail{margin-top:10px}
+.control{cursor:pointer;font-size:14px;gap:6px}
+input[type=checkbox]{accent-color:var(--pine);width:17px;height:17px;margin:0}
+.legend{font-size:12px;gap:7px 11px;flex-wrap:wrap;color:var(--muted);margin-top:8px}
+.legend i{display:inline-block;width:10px;height:10px;vertical-align:baseline;margin-right:4px;border-radius:2px}
+#tech{font-size:12px;margin-top:auto;background:#ecf1e9;color:#455c50;padding:11px 13px;border-radius:8px}
+#levels{min-width:0}
+#level{width:100%;margin:10px 0 6px;accent-color:var(--pine);cursor:pointer}
+#levels .tally{margin:0;font-weight:660}
+#levelY{color:var(--pine);font-size:18px}
+.bandRow{display:grid;grid-template-columns:1fr .85fr .9fr;width:100%;align-items:center;text-align:right;gap:4px;border:0;font-size:14px;padding:7px 9px}
+.bandRow span:first-child{text-align:left}
+.bandRow[aria-current=true]{color:#134e3c;background:#e0eee3;font-weight:680}
+.bandRow:hover{background:#ecf1e9}
+.bandRow.small{color:var(--muted);font-size:12px;padding-top:0;padding-bottom:3px}
+#levelInfo{font-size:13px;margin-top:8px}
+#climateTip{position:absolute;left:14px;bottom:14px;background:#132e2be8;color:#fff;padding:7px 12px;border-radius:6px;pointer-events:none;font-size:13px;max-width:calc(100% - 76px)}
+footer{margin-top:16px;padding:0 2px;line-height:1.73;max-width:1320px}
+kbd{font:inherit;font-size:12px;border:1px solid #c5cfc4;padding:1px 5px;border-radius:5px;background:#fefefa}
+[hidden]{display:none!important}
+@media(max-width:980px){.panel{grid-template-columns:1fr}.aside{display:grid;grid-template-columns:1fr 1fr;align-items:start}.aside hr{display:none}#surface{min-height:clamp(366px,65vw,635px)}header{min-height:61px}.brand h1{font-size:19px}.stageTop,.stageFoot{padding:10px 12px}.stageFoot small{font-size:12px}}
+@media(max-width:600px){#modes{display:grid;grid-template-columns:1fr 1fr;width:100%}#modes button{min-width:0}#mode-climate{grid-column:1/-1}.brand svg{width:28px}.brand{gap:8px}.brand h1{font-size:16px}.badge{font-size:11px}header>small{display:none}nav{padding:12px 0;gap:8px}#locations{width:100%;gap:0;justify-content:space-between}#locations button{font-size:14px;padding:7px 9px}.buttons{gap:4px}.buttons button,button,select{font-size:13px;padding:7px 10px}.aside{display:flex;padding:16px}.aside hr{display:block}.aside h2{font-size:21px}#surface{min-height:335px}.stageFoot small{width:100%}.stageFoot{gap:7px}.stageTop{gap:8px}#angle{display:none}#stamp{font-size:11px;top:10px;left:10px}.stage,.aside{border-radius:12px}}
+</style>
+</head>
+<body>
+<main>
+<header><div class="brand"><svg width="36" height="33" viewBox="0 0 36 33" fill="none" stroke="#155c4b" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m2 18 10-14 7 10 5-7 10 14H5M4 26h26M9 31h17"/><path d="m9 9 3 3 3-3"/></svg><h1>지역 기후와 지형 비교</h1><span class="badge">오프라인 모형</span></div><small id="seed"></small></header>
+<nav><div id="locations" role="group" aria-label="구역"></div><div class="buttons" id="modes" role="group" aria-label="비교 자료"></div></nav>
+<section class="panel">
+<div class="stage">
+<div class="stageTop"><div class="buttons" role="group" aria-label="비교할 조건"><button id="before">보정 전</button><button id="after">보정 후</button></div><div class="buttons"><button id="oblique">사선</button><button id="top">위에서</button><button id="reset" title="시점과 배율을 처음으로">초기화</button></div></div>
+<div id="surface"><canvas id="scene" aria-label="지형과 식생을 실제 블록 위치 또는 시뮬레이션 좌표에 배치한 모습"></canvas><div id="stamp" aria-live="polite"></div><span id="angle"></span><div id="climateTip" hidden></div><svg id="compass" width="43" height="58" viewBox="0 0 46 64" aria-hidden="true"><g id="north"><path d="M23 17 31 52 23 45 15 52Z" fill="#23594b"/><text x="23" y="13" text-anchor="middle" fill="#173f35" font-size="13" font-weight="700">N</text></g></svg></div>
+<div class="stageFoot"><small id="how">드래그 회전 · 우클릭 이동 · 휠 확대 · <kbd>스페이스</kbd> 전환 · <kbd>←</kbd> <kbd>→</kbd> 장소</small>
+<label class="control" id="maskBox"><input type="checkbox" id="mask">기존 숲 범위</label><label class="control" id="diffBox"><input type="checkbox" id="diff">차이 강조</label>
+<label class="control" id="thermalBox" hidden><input type="checkbox" id="thermal">기온 보기</label>
+<label class="control" id="lineBox" hidden><input type="checkbox" id="line">선택 높이 표시</label><div class="buttons"><button id="minus" aria-label="축소">−</button><button id="plus" aria-label="확대">＋</button></div></div>
+</div>
+<aside class="aside">
+<div><h2 id="name"></h2><small id="coordinate"></small><p id="about"></p></div>
+<hr><div id="levels" hidden>
+<label class="tally" for="level">같은 높이에서 비교 <strong id="levelY"></strong></label>
+<input type="range" step="1" id="level" min="62" max="293" aria-label="비교할 지면 높이">
+<div class="bandRow small"><span>장소</span><span>새 기온</span><span title="눈이 지면을 덮을 것으로 예상하는 비율">눈 덮임</span></div>
+<div id="bands"></div>
+<p id="levelInfo" class="small"></p>
+</div>
+<div id="metrics"><div id="metricName"></div>
+<div class="tally"><span id="key0"></span><strong id="val0"></strong></div><div class="bar"><div id="bar0"></div></div>
+<div class="tally"><span id="key1"></span><strong id="val1"></strong></div><div class="bar"><div id="bar1"></div></div>
+<div id="delta"></div><p id="detail" class="small"></p></div>
+<hr><div><p id="diagnosis"></p><div id="legend" class="legend"></div></div>
+<div id="tech"></div>
+</aside>
+</section>
+<footer id="scope"></footer>
+</main>
+<script type="application/json" id="payload">__SCENE_DATA__</script>
+<script>__RENDERER__</script></body></html>

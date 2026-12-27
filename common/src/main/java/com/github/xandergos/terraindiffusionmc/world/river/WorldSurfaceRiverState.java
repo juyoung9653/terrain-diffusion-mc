@@ -32,6 +32,17 @@ public final class WorldSurfaceRiverState {
     public static void setStreamsPresent(boolean present) { streamsPresent = present; }
     public static boolean enabled(ServerLevel level) { return level != null && WORLDS.containsKey(level); }
     static State state(ServerLevel level) { return WORLDS.get(level); }
+    public static java.util.function.IntBinaryOperator horizonGround(ServerLevel level) {
+        State state = WORLDS.get(level);
+        if (state == null) return (x, z) -> Integer.MIN_VALUE;
+        if (state.atlas != null) return state.atlas.horizonGround();
+        return (x, z) -> {
+            if (!state.terrain.settings.contains(x, z)) return Integer.MIN_VALUE;
+            var column = state.plan.column(x, z, state.terrain.ground(x, z));
+            return SurfaceRiverAtlas.horizonGround(column);
+        };
+    }
+
     public static int version(ServerLevel level) {
         State state = WORLDS.get(level);
         return state == null ? 0 : state.atlas == null ? state.terrain.version() : state.atlas.version();
@@ -50,7 +61,10 @@ public final class WorldSurfaceRiverState {
         Path world = level.getServer().getWorldPath(LevelResource.ROOT);
         Path directory = world.resolve("data/terrain_diffusion_surface_rivers");
         boolean fresh = Files.notExists(directory, LinkOption.NOFOLLOW_LINKS);
-        if (fresh && (!newWorld || !Boolean.getBoolean("td.rivers.surface"))) return;
+        boolean realism = source.naturalTerrainProfile() == 3;
+        boolean defaultSurface = realism && !streamsPresent && !WorldRiverPreviewState.settings(level).enabled();
+        if (fresh && (!newWorld || !Boolean.parseBoolean(System.getProperty("td.rivers.surface",
+                Boolean.toString(defaultSurface))))) return;
         if (streamsPresent || WorldNaturalRiverState.enabled(level) || WorldRiverPreviewState.settings(level).enabled())
             throw new IllegalStateException("TD surface rivers require a world without Streams and river preview");
         int scale = WorldScaleManager.getCurrentScale();
@@ -86,7 +100,7 @@ public final class WorldSurfaceRiverState {
                 }, fresh);
                 var atlas = new SurfaceRiverAtlas(tiles, HeightConverter::convertToMinecraftHeight);
                 var structures = (ScaledStructureState) (Object) level.getChunkSource().getGeneratorState();
-                structures.terrainDiffusion$bindSurfaceRivers(SurfaceRiverService.structureView(atlas));
+                structures.terrainDiffusion$bindSurfaceRivers(SurfaceRiverService.structureView(atlas, realism));
                 WORLDS.put(level, new State(null, null, atlas));
                 log.info("TD surface rivers v{} {} regionSize={} spacing={} {}", atlas.version(), fresh ? "created" : "restored",
                         atlas.span(), SurfaceRiverTiles.SPACING * scale, configuration);

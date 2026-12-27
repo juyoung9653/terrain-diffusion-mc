@@ -29,8 +29,9 @@ final class TerralithBiomeClassifier {
     "com/github/xandergos/terraindiffusionmc/pipeline/ShoreClassifier.java": r'''
 package com.github.xandergos.terraindiffusionmc.pipeline;
 final class ShoreClassifier {
-  static short select(int x, int z, float elevation, float slope, float temperature,
-                      float moisture, float waterDistance, float openWater, float relief) { return 0; }
+  static short ocean(float elevation, float temperature) { return -12; }
+  static short selectForProfile(int x, int z, float elevation, float slope, float temperature,
+                      float moisture, float waterDistance, float openWater, float relief, boolean independent) { return 0; }
 }
 ''',
     "com/github/xandergos/terraindiffusionmc/diagnostic/RiverRegressionContractHarness.java": r'''

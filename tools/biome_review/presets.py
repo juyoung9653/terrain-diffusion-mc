@@ -116,12 +116,63 @@ def register(declaration, root, source, changed):
     return path
 
 
+CAVE_IDS = {"terrain-diffusion-mc:cave/" + key
+            for key in ("ice", "evaporite", "sulfur", "stone_gallery", "fungal", "aquifer")}
+
+
+def underground_ids(plan):
+    """An aerial photo cannot establish a biome 60 blocks below ground."""
+    if "undergroundSites" not in plan:
+        return set()
+    sites = plan["undergroundSites"]
+    if (plan.get("previewProfile") != 3 or plan.get("playerPhotos") is not True
+            or not isinstance(sites, list) or len(sites) != len(CAVE_IDS)
+            or any(not isinstance(row, dict) or set(row) != {"biome", "x", "y", "z"}
+                   or not isinstance(row["biome"], str)
+                   or any(type(row[k]) is not int for k in "xyz")
+                   or max(abs(row["x"]), abs(row["z"])) > 29_990_000
+                   or not -2032 <= row["y"] <= 2031 for row in sites)
+            or {row["biome"] for row in sites} != CAVE_IDS):
+        raise ValueError("Specify one fixed underground site per independent TD cave")
+    return CAVE_IDS
+
+
+def verify_underground(plan, capture):
+    if not underground_ids(plan):
+        if "independentBiomes" in capture:
+            raise ValueError("Unexpected independent biome evidence")
+        return
+    audit = capture.get("independentBiomes")
+    if not isinstance(audit, dict):
+        raise ValueError("Missing underground evidence")
+    palette = audit.get("palette")
+    if (not audit.get("source") or not isinstance(palette, list) or palette != audit.get("declared")
+            or not all(isinstance(k, str) for k in palette) or len(set(palette)) != len(palette)
+            or len(palette) != 44 or not CAVE_IDS.issubset(palette)
+            or sum(k.startswith("minecraft:") for k in palette) != 15
+            or sum(k.startswith("terrain-diffusion-mc:ecology/") for k in palette) != 23):
+        raise ValueError("Independent and active biome palettes differ or include a foreign biome")
+    rows = audit.get("undergroundSites")
+    if not isinstance(rows, list) or len(rows) != len(CAVE_IDS):
+        raise ValueError("Incomplete underground observations")
+    for site, row in zip(plan["undergroundSites"], rows):
+        if (not isinstance(row, dict) or row.get("biome") != site["biome"]
+                or any(type(row.get(k)) is not int for k in ("x", "y", "z", "surfaceY"))
+                or any(abs(site[k] - row[k]) > limit for k, limit in zip("xyz", (10, 16, 10)))
+                or row["surfaceY"] - row["y"] < 16
+                or row.get("block") not in ("minecraft:air", "minecraft:cave_air", "minecraft:water")):
+            raise ValueError(f"Missing generated underground space for {site['biome']}")
+
+
 def verify_plan(plan, manifest, fixture, root, changed, *, stage=False):
     """Keep single-world coverage unless this exact plan belongs to a declared set."""
     artifact = plan.get("artifactSha256")
     marker = plan.get("presetReview")
     if marker is None and not registered(root, artifact):
-        omitted = changed - set(plan["requiredBiomes"])
+        caves = underground_ids(plan)
+        if manifest and bool(caves) != bool(manifest.get("td_surface_rivers", {}).get("independent_biomes")):
+            raise ValueError("Independent clone requires matching underground checks")
+        omitted = changed - set(plan["requiredBiomes"]) - caves
         if omitted:
             raise ValueError("Required biome coverage omits changed biome resources: " + ", ".join(sorted(omitted)))
         return

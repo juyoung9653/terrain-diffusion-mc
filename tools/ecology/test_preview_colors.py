@@ -20,7 +20,9 @@ def expected_td_ids() -> set[str]:
     ecology = re.findall(r'"([a-z_]+)"', ecology_list.group(1))
     source = BIOME_SOURCE.read_text(encoding="utf-8")
     sparse = re.findall(r'"terrain-diffusion-mc",\s*"([a-z_]+_sparse)"', source)
+    caves = (ROOT / "common/src/main/resources/data/terrain-diffusion-mc/worldgen/biome/cave").glob("*.json")
     return ({f"terrain-diffusion-mc:ecology/{name}" for name in ecology}
+            | {f"terrain-diffusion-mc:cave/{path.stem}" for path in caves}
             | {f"terrain-diffusion-mc:{name}" for name in sparse})
 
 
@@ -29,7 +31,7 @@ class PreviewBiomeColorsTest(unittest.TestCase):
         colors = json.loads(COLORS.read_text(encoding="utf-8-sig"))
         expected = expected_td_ids()
         self.assertEqual(expected, set(colors), "keep Preview color entries in lockstep with TD custom biome IDs")
-        self.assertEqual(26, len(expected))
+        self.assertEqual(32, len(expected))
 
     def test_resource_uses_world_preview_shared_c_namespace_path(self) -> None:
         self.assertEqual(Path("common/src/main/resources/data/c/worldgen/biome_colors.json"), COLORS.relative_to(ROOT))

@@ -1,0 +1,11 @@
+{
+  "replace": false,
+  "values": [
+    "terrain-diffusion-mc:cave/stone_gallery",
+    "terrain-diffusion-mc:cave/ice",
+    "terrain-diffusion-mc:cave/evaporite",
+    "terrain-diffusion-mc:cave/sulfur",
+    "terrain-diffusion-mc:cave/fungal",
+    "terrain-diffusion-mc:cave/aquifer"
+  ]
+}

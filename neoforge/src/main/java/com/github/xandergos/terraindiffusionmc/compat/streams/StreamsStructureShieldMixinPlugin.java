@@ -42,6 +42,13 @@ public final class StreamsStructureShieldMixinPlugin implements IMixinConfigPlug
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
         String simpleName = mixinClassName.substring(mixinClassName.lastIndexOf('.') + 1);
+        if (simpleName.equals("RiverOceanLayerMixin") || simpleName.equals("RiverOceanProcessorMixin")
+                || simpleName.equals("RiverOceanShaderMixin")) {
+            // Physics Mod Pro v188k. Both its mesh layout and the shader input range are version-specific.
+            return FMLLoader.getLoadingModList().getMods().stream()
+                    .anyMatch(mod -> "physicsmod".equals(mod.getModId())
+                            && "3.0.35".equals(mod.getVersion().toString()));
+        }
         if (simpleName.equals("FastNoiseBiomePaletteMixin")) {
             return FMLLoader.getLoadingModList().getMods().stream()
                     .anyMatch(mod -> "zfastnoise".equals(mod.getModId())

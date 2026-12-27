@@ -1,0 +1,38 @@
+[
+  {
+    "biome": "terrain-diffusion-mc:cave/stone_gallery",
+    "x": 2820,
+    "y": 88,
+    "z": 484
+  },
+  {
+    "biome": "terrain-diffusion-mc:cave/ice",
+    "x": 4052,
+    "y": 144,
+    "z": -808
+  },
+  {
+    "biome": "terrain-diffusion-mc:cave/evaporite",
+    "x": 2244,
+    "y": 32,
+    "z": 124
+  },
+  {
+    "biome": "terrain-diffusion-mc:cave/sulfur",
+    "x": 2888,
+    "y": 8,
+    "z": 428
+  },
+  {
+    "biome": "terrain-diffusion-mc:cave/fungal",
+    "x": 2900,
+    "y": 4,
+    "z": 472
+  },
+  {
+    "biome": "terrain-diffusion-mc:cave/aquifer",
+    "x": 2408,
+    "y": -32,
+    "z": 424
+  }
+]

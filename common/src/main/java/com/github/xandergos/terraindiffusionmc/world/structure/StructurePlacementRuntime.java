@@ -20,7 +20,7 @@ import java.util.concurrent.atomic.LongAdder;
 import java.util.function.Predicate;
 
 public final class StructurePlacementRuntime {
-    public static final int CURRENT_TERRAIN_POLICY = 5;
+    public static final int CURRENT_TERRAIN_POLICY = 6;
     private static final Map<ChunkGeneratorStructureState, StructureReservations> PLANNERS = Collections.synchronizedMap(new WeakHashMap<>());
     private static final Map<StructureStart, StructureTerrain.Plan> PLANS = Collections.synchronizedMap(new WeakHashMap<>());
     private static final Set<String> DIAGNOSTICS = ConcurrentHashMap.newKeySet();
@@ -90,7 +90,10 @@ public final class StructurePlacementRuntime {
         var planner = PLANNERS.get(state);
         return planner == null ? Map.of() : planner.villageWork();
     }
-    public static void clear() { PLANNERS.clear(); PLANS.clear(); DIAGNOSTICS.clear(); COUNTERS.clear(); StructureSurfaceMetadata.clear(); StructurePieceOccupancy.clear(); }
+    public static void clear() {
+        PLANNERS.clear(); PLANS.clear(); DIAGNOSTICS.clear(); COUNTERS.clear();
+        StructureSurfaceMetadata.clear(); StructurePieceOccupancy.clear(); InstanceStructureCompatibility.clear();
+    }
 
     public static StructureStart generate(Structure structure, RegistryAccess access, ChunkGenerator generator,
             BiomeSource biomes, RandomState random, StructureTemplateManager templates, long seed, ChunkPos owner,
@@ -101,7 +104,7 @@ public final class StructurePlacementRuntime {
         String id = String.valueOf(registry.getKey(structure));
         var rivers = state == null ? null : ((ScaledStructureState) (Object) state).terrainDiffusion$surfaceRivers();
         validBiome = LushCaveRuinsCompatibility.validBiomes(biomes, id, validBiome);
-        validBiome = InstanceStructureCompatibility.validBiomes(biomes, id, validBiome);
+        validBiome = InstanceStructureCompatibility.validBiomes(biomes, id, structure, validBiome);
         // This underground jigsaw owns its layout, projected depth and trial-chamber exclusion.
         // The generic planner's bounded surface reservations and retries must not reshape it.
         if (LushCaveRuinsCompatibility.STRUCTURE_ID.equals(id))
@@ -178,8 +181,11 @@ public final class StructurePlacementRuntime {
             StructurePlacementConfig.Policy policy, boolean preflight, StructureHeightCache sharedHeights,
             StructureRiverView rivers) {
         String id=String.valueOf(access.registryOrThrow(Registries.STRUCTURE).getKey(structure));
-        validBiome = LushCaveRuinsCompatibility.validBiomes(biomes, id, validBiome);
-        validBiome = InstanceStructureCompatibility.validBiomes(biomes, id, validBiome);
+        // Real starts already received the adjusted predicate in generate().
+        if (preflight) {
+            validBiome = LushCaveRuinsCompatibility.validBiomes(biomes, id, validBiome);
+            validBiome = InstanceStructureCompatibility.validBiomes(biomes, id, structure, validBiome);
+        }
         int radius=policy.reservationRadiusBlocks();
         var footprintEnvelope=new PlacementGeometry.Rect(owner.getMiddleBlockX()-radius,owner.getMiddleBlockZ()-radius,
                 owner.getMiddleBlockX()+radius,owner.getMiddleBlockZ()+radius);
@@ -191,8 +197,9 @@ public final class StructurePlacementRuntime {
         if (rivers != null && policy.maxFillBlocks() > 0 && policy.surfaceMode() != StructurePlacementConfig.SurfaceMode.PRESERVE
                 && structure.getClass() == net.minecraft.world.level.levelgen.structure.structures.JigsawStructure.class
                 && structure.step() == net.minecraft.world.level.levelgen.GenerationStep.Decoration.SURFACE_STRUCTURES
-                && (structure.terrainAdaptation() != TerrainAdjustment.NONE
-                    || policy.surfaceMode() == StructurePlacementConfig.SurfaceMode.SURFACE)
+                && (policy.surfaceMode() == StructurePlacementConfig.SurfaceMode.SURFACE
+                    || (structure.terrainAdaptation() != TerrainAdjustment.NONE
+                        && !InstanceStructureCompatibility.waterOnly(structure)))
                 && StructureSurfaceMetadata.projectsToGround(structure,access)) {
             landing = new Landing(rivers, riverChecks, policy.maxFillBlocks(), id);
         }

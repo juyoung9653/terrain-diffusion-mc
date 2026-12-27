@@ -1,5 +1,6 @@
 package com.github.xandergos.terraindiffusionmc.mixin;
 
+import com.github.xandergos.terraindiffusionmc.world.geology.UndergroundGeneration;
 import com.github.xandergos.terraindiffusionmc.world.geology.UndergroundRivers;
 import com.github.xandergos.terraindiffusionmc.world.geology.RegionalLandformGeneration;
 import com.github.xandergos.terraindiffusionmc.world.river.SurfaceRiverService;
@@ -23,6 +24,7 @@ public abstract class UndergroundRiverCarverMixin {
             CallbackInfo ci) {
         if (step == GenerationStep.Carving.AIR) {
             var generator = (NoiseBasedChunkGenerator) (Object) this;
+            UndergroundGeneration.afterCarvers(region, structures, generator, chunk);
             UndergroundRivers.apply(region, structures, generator, chunk);
             RegionalLandformGeneration.carve(region, structures, generator, random, chunk);
             SurfaceRiverService.apply(region, chunk);

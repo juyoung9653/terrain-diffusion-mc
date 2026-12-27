@@ -37,6 +37,8 @@ public final class SyntheticMapFactory {
     // Per-seed noise instances (channels 0..4)
     private final FastNoiseLite[] noises = new FastNoiseLite[N_CHANNELS];
     private final ExternalConditioningMap externalMap;
+    private final long seed;
+    private final boolean realistic;
 
     private static float[][] cachedDataQuantiles;
     private static float cachedATempStd;
@@ -49,9 +51,17 @@ public final class SyntheticMapFactory {
      * @param worldSeed 64-bit world seed (Python: {@code seed & 0xFFFFFFFFFFFFFFFF}). Per-channel seeds use lower 32 bits.
      */
     public SyntheticMapFactory(long worldSeed) {
+        this(worldSeed, false);
+    }
+
+    SyntheticMapFactory(long worldSeed, boolean realistic) {
+        this.seed = worldSeed;
         loadDataIfNeeded();
         Path directory = ModelAssetManager.resolveAssetPath("pipeline_data.json").resolveSibling("conditioning");
         this.externalMap = ExternalConditioningMap.open(directory.resolve(worldSeed + ".tdcm"), worldSeed);
+        // External maps own their whole conditioning field, including any
+        // feather into the original procedural background.
+        this.realistic = realistic && externalMap == null;
         this.dataQuantiles = cachedDataQuantiles;
         this.aTempStd = cachedATempStd;
         this.bTempStd = cachedBTempStd;
@@ -99,9 +109,12 @@ public final class SyntheticMapFactory {
         }
     }
 
+    boolean proceduralRanges() { return realistic; }
+
     /** Identifies the bytes used by this generator, including the default procedural map. */
     public String conditioningFingerprint() {
-        return externalMap == null ? "synthetic-v1" : externalMap.fingerprint();
+        String base = externalMap == null ? "synthetic-v1" : externalMap.fingerprint();
+        return realistic ? "plate-climate-v2:" + base : base;
     }
 
     /**
@@ -154,7 +167,7 @@ public final class SyntheticMapFactory {
         float[][] rawChannels = new float[N_CHANNELS][H * W];
 
         // Sample each channel with quantile transform
-        for (int ch = 0; ch < N_CHANNELS; ch++) {
+        for (int ch = realistic ? 1 : 0; ch < N_CHANNELS; ch++) {
             FastNoiseLite fnl = noises[ch];
             float[] nq = noiseQuantiles[ch];
             float[] dq = dataQuantiles[ch];
@@ -166,6 +179,26 @@ public final class SyntheticMapFactory {
                     float noiseVal = fnl.GetNoise(x1 + c, y1 + r);
                     rawChannels[ch][k++] = interp(noiseVal, nq, dq);
                 }
+            }
+        }
+        if (realistic) {
+            int pad = RealisticTerrainClimate.FETCH;
+            float[] row = new float[W + pad];
+            for (int r = 0; r < H; r++) {
+                for (int c = -pad; c < W; c++) {
+                    var plate = RealisticTerrainClimate.plate(seed, x1 + c, y1 + r);
+                    float local = noises[0].GetNoise(x1 + c, y1 + r);
+                    float height = interp(local, noiseQuantiles[0], dataQuantiles[0]);
+                    // The upwind halo needs the same rainfall as the next
+                    // query's interior. Spare dry, low-lying basins.
+                    float rain = c < 0 ? interp(noises[3].GetNoise(x1 + c, y1 + r),
+                            noiseQuantiles[3], dataQuantiles[3]) : rawChannels[3][r * W + c];
+                    float weight = height <= 0 ? 1 : Math.max(RealisticTerrain.smooth(120, 550, rain),
+                            RealisticTerrain.smooth(900, 1800, height));
+                    row[c + pad] = height + weight * (plate.relief(height) - height);
+                }
+                for (int c = 0; c < W; c++)
+                    RealisticTerrainClimate.condition(seed, x1 + c, y1 + r, row, c + pad, rawChannels, r * W + c);
             }
         }
 

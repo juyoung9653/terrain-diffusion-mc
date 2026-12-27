@@ -1,0 +1,39 @@
+{
+  "peakNames": [
+    "ice",
+    "prior",
+    "coast",
+    "sierra",
+    "plain"
+  ],
+  "labels": {
+    "peaks": "높은 산줄기와 깊은 골짜기",
+    "prior": "지난번에 본 산지",
+    "coast": "바다에서 솟은 절벽",
+    "divide": "바위 능선과 비탈",
+    "plain": "평지 대조 구역"
+  },
+  "roundLimit": 3,
+  "requiredDetailViews": [],
+  "judgment": [
+    "능선의 굴곡과 봉우리 사이의 간격이 읽히고 골짜기가 바닥까지 이어지는지 확인한다.",
+    "지난번에 낮아졌던 구역의 고도차가 커지면서도 나무 아래 비탈과 바위가 이어지는지 확인한다.",
+    "해안의 벽과 산등성이가 인공 계단처럼 끊기지 않고 굽어지는지 본다.",
+    "바위 지층이 사면과 함께 이어지고 한 줄로 반복되는 줄무늬나 공중에 뜬 돌이 없는지 본다.",
+    "대조 평지에 산악 지형이 번지거나 타일 경계가 드러나지 않아야 한다."
+  ],
+  "suspects": [
+    "모델의 높이 입력이 고산을 누르던 현상, 계곡 바닥과 산등성이의 상대 높이를 다루는 계산, 절벽 위 지층 처리"
+  ],
+  "disprove": [
+    "같은 입력에서 수정 전과 후의 산지 높이차가 같거나 평야도 비슷한 폭으로 커지면 새 높이 계산을 재검토한다.",
+    "의심되는 지층을 끈 위치에서도 같은 줄무늬가 나타나면 다른 지표 처리 단계에서 원인을 찾는다."
+  ],
+  "reference": [
+    "build/realism/ranges/before/run.json",
+    "build/realism/ranges/tectonic-summary.json",
+    "build/realism/ranges/candidate-summary.json",
+    "build/realism/player-photos/photos.json"
+  ],
+  "truth": "모델 높이는 시드와 배율이 같은 후보끼리 비교한다. 이전 촬영과 카메라가 달라 지난 사진 자체를 직접 대조하지 않는다. 사진은 각각 같은 시각과 카메라로 두 월드를 새로 촬영한다."
+}

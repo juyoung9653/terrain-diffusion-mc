@@ -6,6 +6,7 @@ import argparse
 from functools import partial
 import json
 from pathlib import Path
+import re
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -18,6 +19,7 @@ import probe_reuse
 
 
 def requested_receipt(path: Path, *, support: bool, well: bool, shore: bool,
+                      namespaces: frozenset[str] = frozenset(),
                       underground: bool = False, terrain_mode: str = "full", snapshot_id: str | None = None) -> str:
     status = density_receipt(path)
     if status != "success":
@@ -26,12 +28,27 @@ def requested_receipt(path: Path, *, support: bool, well: bool, shore: bool,
     evidence = row.get("support")
     def positive(value: object) -> bool:
         return type(value) is int and value > 0
-    if support and (not isinstance(evidence, dict) or not positive(evidence.get("featureSupport"))):
+    if (support or namespaces) and (not isinstance(evidence, dict) or not positive(evidence.get("featureSupport"))):
         return "missing_support_evidence"
+    if namespaces:
+        def chunk(value: object) -> bool:
+            return isinstance(value, list) and len(value) == 2 and all(type(n) is int for n in value)
+        identifier = evidence.get("id")
+        owner = evidence.get("owner")
+        if (not isinstance(identifier, str) or identifier.partition(":")[0] not in namespaces
+                or not chunk(owner) or not chunk(evidence.get("featureChunk"))
+                or not positive(evidence.get("pieces"))):
+            return "missing_namespace_support_evidence"
+        if not any(isinstance(start, dict) and start.get("id") == identifier and start.get("adapted") is True
+                   and [start.get("x"), start.get("z")] == owner for start in row.get("starts", [])):
+            return "missing_namespace_start"
+        if not any(isinstance(check, dict) and check.get("id") == identifier and check.get("owner") == owner
+                   and check.get("found") for check in row.get("nativeLocateChecks", [])):
+            return "missing_namespace_locate_evidence"
     if well and (not isinstance(evidence, dict) or not positive(evidence.get("wellFloorBlocks"))):
         return "missing_well_evidence"
     foundation = row.get("foundationSupportChecks")
-    if support and (not isinstance(foundation, dict) or foundation.get("status") != "passed"
+    if (support or namespaces) and (not isinstance(foundation, dict) or foundation.get("status") != "passed"
                     or not positive(foundation.get("restored"))
                     or not positive(foundation.get("rejected"))):
         return "missing_foundation_repair_evidence"
@@ -94,8 +111,12 @@ def main(argv: list[str] | None = None) -> int:
         snapshot_id = prepare_snapshot(ROOT, runs[0], snapshot, terrain_mode, dry_run=offline or plan) if snapshot else None
         jobs = []
         for run in runs:
+            control = run / "verify-structure-namespace.txt"
+            namespaces = frozenset(s.strip() for s in control.read_text(encoding="utf-8").split(",")) if control.exists() else frozenset()
+            if any(not re.fullmatch(r"[a-z0-9_.-]+", name) for name in namespaces):
+                raise ValueError(f"invalid structure namespace in {control}")
             well = args.verify_well_support or (run / "verify-well-support.txt").is_file()
-            support = args.verify_support or well or (run / "verify-support.txt").is_file()
+            support = args.verify_support or well or bool(namespaces) or (run / "verify-support.txt").is_file()
             options = ["-I", "tools/structure_placement/density.init.gradle",
                        f"-PtdStructureProbeDir={run}"]
             if args.prefetch is not None:
@@ -116,7 +137,7 @@ def main(argv: list[str] | None = None) -> int:
                                                 neoforge_version=args.neoforge_version),
                             run / "world/density-audit.json",
                             partial(requested_receipt, support=support, well=well, shore=args.shore_audit,
-                                    underground=args.underground_audit,
+                                    underground=args.underground_audit, namespaces=namespaces,
                                     terrain_mode=terrain_mode, snapshot_id=snapshot_id),
                             diagnostic_inputs=tuple(ROOT / "tools/structure_placement" / name
                                                     for name in ("density.init.gradle", "probe-java", "probe-resources",

@@ -1,6 +1,6 @@
 package com.github.xandergos.terraindiffusionmc.mixin;
 
-import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSource;
+import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSources;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.biome.BiomeSource;
 import net.minecraft.world.level.levelgen.structure.Structure;
@@ -19,13 +19,14 @@ public abstract class StructureCheckMixin {
     @Inject(method = "canCreateStructure", at = @At("HEAD"), cancellable = true)
     private void terrainDiffusion$deferLockedTerrainProbe(ChunkPos pos, Structure structure,
                                                          CallbackInfoReturnable<Boolean> cir) {
-        if (biomeSource.getClass() == TerrainDiffusionBiomeSource.class) {
+        if (TerrainDiffusionBiomeSources.isTerrainDiffusion(biomeSource)) {
             // Async Locator synchronizes checkStart AND onStructureLoad on this object.
             // A speculative generation point can wait for native terrain for seconds.
             // True means CHUNK_LOAD_NEEDED, never START_PRESENT: the caller still checks
             // the actual STRUCTURE_STARTS chunk. Saved starts and placement restrictions
             // were already checked before this method. Bounded alternate jigsaw origins
-            // may succeed when the original stub fails, so unlocked TD probes also defer.
+            // and TD-local biome aliases may succeed when the original stub fails,
+            // including when an injector wraps TD. Unlocked TD probes also defer.
             cir.setReturnValue(true);
         }
     }

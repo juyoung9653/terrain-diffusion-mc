@@ -104,7 +104,9 @@ def main()->int:
                                                args.decoder_model.resolve() if args.decoder_model else None)
         generated=output/"src/com/github/xandergos/terraindiffusionmc/pipeline/WorldPipeline.java"
         pipeline_sha=inject_pipeline(generated)
-        shutil.copy2(SOURCE.with_name("PipelineModels.java"), generated.with_name("PipelineModels.java"))
+        for name in ("PipelineModels.java", "CudaMemoryPlan.java", "OnnxModel.java", "SyntheticMapFactory.java", "ExternalConditioningMap.java",
+                     "RealisticTerrain.java", "RealisticTerrainClimate.java", "MountainRelief.java"):
+            shutil.copy2(SOURCE.with_name(name), generated.with_name(name))
         shutil.copy2(RUNNER,output/"src/com/github/xandergos/terraindiffusionmc/pipeline/DecoderInputCapture.java")
         for stub in STUBS.rglob("*.java"):
             copied=output/"src"/stub.relative_to(STUBS); copied.parent.mkdir(parents=True,exist_ok=True); shutil.copy2(stub,copied)

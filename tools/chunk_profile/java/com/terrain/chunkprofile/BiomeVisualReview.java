@@ -73,6 +73,17 @@ public final class BiomeVisualReview {
         JsonObject document = JsonParser.parseString(Files.readString(planPath)).getAsJsonObject();
         Map<String, Object> raw = JSON.fromJson(document, Map.class);
         Plan plan = Plan.parse(raw, document.get("seed").getAsLong());
+        boolean motion = Boolean.TRUE.equals(raw.get("motionClips"));
+        Map<String, JsonObject> playerTrials = new HashMap<>();
+        if (document.has("explicitSites")) for (var entry : document.getAsJsonArray("explicitSites")) {
+            JsonObject site = entry.getAsJsonObject();
+            if (site.has("riverPlayerTrials")) {
+                if (!plan.playerPhotos) throw new IllegalArgumentException("riverPlayerTrials requires player photos");
+                playerTrials.put(site.get("id").getAsString(), site.getAsJsonObject("riverPlayerTrials"));
+            }
+        }
+        if (motion && !plan.playerPhotos)
+            throw new IllegalArgumentException("motionClips requires player photos");
         String captureToolFingerprint = System.getProperty("chunkprofile.biomeCaptureToolFingerprint", "");
         if (captureToolFingerprint.isBlank()) throw new IllegalStateException("biome capture tool fingerprint is missing");
         String diagnosticJarSha256 = System.getProperty("chunkprofile.biomeReviewDiagnosticJarSha256", "");
@@ -82,14 +93,36 @@ public final class BiomeVisualReview {
         Files.createDirectories(reviewRoot);
         ServerLevel level = server.overworld();
         if (level.getSeed() != plan.seed) throw new IllegalStateException("biome review seed differs from plan");
+        int panoramaRadius = document.has("panoramaRadius") ? document.get("panoramaRadius").getAsInt() : 0;
+        int actualProfile = 0;
+        Map<String, Object> independent = null;
+        if (document.has("previewProfile") || document.has("panoramaRadius")) {
+            if (!plan.playerPhotos || plan.explicit.isEmpty() || motion || !playerTrials.isEmpty()
+                    || panoramaRadius < 2 || panoramaRadius > 16
+                    || plan.explicit.stream().anyMatch(s -> s.fixedCamera == null || s.fixedAerialCamera == null))
+                throw new IllegalArgumentException("panorama needs two fixed cameras and radius 2..16");
+            // Read the decoded overworld biome source itself, independently of the input plan and river header.
+            var source = Class.forName("com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSources")
+                    .getMethod("find", net.minecraft.world.level.biome.BiomeSource.class)
+                    .invoke(null, level.getChunkSource().getGenerator().getBiomeSource());
+            if (source == null) throw new IllegalStateException("missing TD overworld biome source");
+            actualProfile = (int) source.getClass().getMethod("naturalTerrainProfile").invoke(source);
+            if ((actualProfile != 1 && actualProfile != 3) || actualProfile != document.get("previewProfile").getAsInt())
+                throw new IllegalStateException("unexpected active TD biome profile " + actualProfile);
+            if (document.has("undergroundSites"))
+                independent = independentAudit(server, level, document, source);
+        }
         CaptureLighting lighting = server.submit(() -> CaptureLighting.freeze(level)).get(30, TimeUnit.SECONDS);
+        Map<String, Object> weather = null;
         try {
         long reviewStarted = System.nanoTime();
         List<TracePoint> tracePoints = tracePositions();
         List<Map<String, Object>> wetlandTerrainTrace = tracePoints.isEmpty() ? List.of()
                 : server.submit(() -> traceWetlandTerrain(level, tracePoints)).get(120, TimeUnit.SECONDS);
         long censusStarted = System.nanoTime();
-        List<Column> columns = scanPlanWindows(server, level, plan);
+        boolean anchorsOnly = independent != null && tracePoints.isEmpty() && fixedPhotoPlan(plan);
+        List<Column> columns = anchorsOnly ? scanFixedAnchors(server, level, plan, independent)
+                : scanPlanWindows(server, level, plan);
         long censusFinished = System.nanoTime();
         for (Explicit explicit : plan.explicit) {
             boolean present = columns.stream().anyMatch(column -> column.x == explicit.x && column.z == explicit.z);
@@ -123,11 +156,26 @@ public final class BiomeVisualReview {
         long captureStarted = System.nanoTime();
         List<Map<String, Object>> sites = new ArrayList<>();
         CaptureObserver observer = server.submit(() -> CaptureObserver.enter(server)).get(30, TimeUnit.SECONDS);
+        long weatherNanos = 0;
         Map<String, Object> observerState;
         try {
             if (!awaitClientSpectator()) throw new IllegalStateException("Client did not enter spectator mode for biome capture");
             for (Selected selected : selection.sites) {
-                sites.add(captureSite(server, level, selected, runId, plan.windows, plan.playerPhotos));
+                selected.panoramaRadius = panoramaRadius;
+                Path clipDir = motion && sites.size() < 2 ? reviewRoot.resolve("clip-" + sites.size()) : null;
+                sites.add(captureSite(server, level, selected, runId, plan.windows, plan.playerPhotos, clipDir,
+                        playerTrials.get(selected.id), reviewRoot.resolve("player-" + sites.size()), anchorsOnly));
+            }
+            if (actualProfile == 3 && Boolean.getBoolean("td.weather.trace") && plan.playerPhotos
+                    && selection.gaps.isEmpty() && sites.stream().allMatch(s -> "captured".equals(s.get("status")))) {
+                long start = System.nanoTime();
+                var biomes = new java.util.TreeMap<String, Integer>();
+                for (Column column : columns) biomes.merge(column.biome, 1, Integer::sum);
+                var locations = selection.sites.stream().map(s -> new WeatherAudit.Site(
+                        s.id, s.x, s.column.surfaceY + 18, s.z)).toList();
+                weather = WeatherAudit.run(level, biomes, locations);
+                weatherNanos = System.nanoTime() - start;
+                weather.put("seconds", weatherNanos / 1_000_000_000D);
             }
         } finally {
             observerState = server.submit(observer::restore).get(30, TimeUnit.SECONDS);
@@ -140,11 +188,20 @@ public final class BiomeVisualReview {
         Map<String, Object> captureResult = result(plan, captureToolFingerprint, diagnosticJarSha256, lighting, reviewRoot,
                 wetlandTerrainTrace, planPath, columnsPath, selectionPath, selection,
                 inspectionReceipts, sites, false, censusFinished - censusStarted,
-                System.nanoTime() - captureStarted);
+                System.nanoTime() - captureStarted - weatherNanos);
         captureResult.put("observer", observerState);
+        if (panoramaRadius > 0) captureResult.put("activeBiomeProfile", actualProfile);
+        if (weather != null) captureResult.put("weatherAudit", weather);
+        if (independent != null) captureResult.put("independentBiomes", independent);
         return captureResult;
         } finally {
-            server.submit(() -> lighting.restore(level)).get(30, TimeUnit.SECONDS);
+            boolean verifyWeather = weather != null;
+            boolean restored = server.submit(() -> {
+                lighting.restore(level);
+                return !verifyWeather || lighting.equals(CaptureLighting.read(level));
+            }).get(30, TimeUnit.SECONDS);
+            if (weather != null) weather.put("serverRestored", restored);
+            if (!restored) throw new IllegalStateException("Server photography clock or weather was not restored");
         }
     }
 
@@ -257,6 +314,124 @@ public final class BiomeVisualReview {
         return result;
     }
 
+    private static Map<String, Object> independentAudit(MinecraftServer server, ServerLevel level,
+                                                         JsonObject document, Object source) throws Exception {
+        if (!Boolean.TRUE.equals(source.getClass().getMethod("independentBiomes").invoke(source)))
+            throw new IllegalStateException("Independent biome source was not activated");
+        var active = level.getChunkSource().getGenerator().getBiomeSource();
+        var palette = active.possibleBiomes().stream()
+                .map(b -> b.unwrapKey().orElseThrow().location().toString()).sorted().toList();
+        var declared = ((net.minecraft.world.level.biome.BiomeSource) source).possibleBiomes().stream()
+                .map(b -> b.unwrapKey().orElseThrow().location().toString()).sorted().toList();
+        var result = new LinkedHashMap<String, Object>();
+        result.put("source", active.getClass().getName());
+        result.put("palette", palette);
+        result.put("declared", declared);
+        long started = System.nanoTime();
+        record Cave(BlockPos origin, String biome) { }
+        var caves = new ArrayList<Cave>();
+        var union = new LinkedHashSet<ChunkPos>();
+        for (var row : document.getAsJsonArray("undergroundSites")) {
+            var point = row.getAsJsonObject();
+            var origin = new BlockPos(point.get("x").getAsInt(), point.get("y").getAsInt(), point.get("z").getAsInt());
+            String biome = point.get("biome").getAsString();
+            caves.add(new Cave(origin, biome));
+            // Search radius plus the two-block zoomed-biome lookup across aligned quart cells.
+            requireColumns(union, origin.getX(), origin.getZ(), CAVE_RADIUS + 2);
+        }
+        var underground = new ArrayList<Map<String, Object>>();
+        var chunks = List.copyOf(union);
+        try {
+            loadFullBatches(server, level, chunks, System.nanoTime() + TimeUnit.SECONDS.toNanos(WINDOW_LOAD_TIMEOUT_SECONDS),
+                    READ_DISTANCE);
+            for (var cave : caves) {
+                var observation = server.submit(() -> undergroundSample(level, cave.origin(), cave.biome()))
+                        .get(60, TimeUnit.SECONDS);
+                LOG.info("TD independent biome audit {} {}", cave.biome(), observation);
+                underground.add(observation);
+            }
+        } finally {
+            releaseReadTickets(server, level, chunks);
+        }
+        result.put("undergroundFullChunks", chunks.size());
+        result.put("undergroundSeconds", (System.nanoTime() - started) / 1_000_000_000D);
+        result.put("undergroundSites", underground);
+        return result;
+    }
+
+    // Require the visible (zoomed) biome and the generated quart cell to agree at an open block.
+    private static Map<String, Object> undergroundSample(ServerLevel level, BlockPos origin, String biome) {
+        for (BlockPos pos : BlockPos.withinManhattan(origin, CAVE_RADIUS, 16, CAVE_RADIUS)) {
+            if (level.isOutsideBuildHeight(pos)) continue;
+            BlockState state = level.getBlockState(pos);
+            if (!state.isAir() && !state.is(Blocks.WATER)) continue;
+            int x = pos.getX(), y = pos.getY(), z = pos.getZ();
+            int top = level.getHeight(Heightmap.Types.OCEAN_FLOOR, x, z) - 1;
+            if (top - y < 16 || !level.getBiome(pos).unwrapKey().orElseThrow().location().toString().equals(biome))
+                continue;
+            var cell = level.getChunkAt(pos).getNoiseBiome(x >> 2, y >> 2, z >> 2);
+            if (!cell.unwrapKey().orElseThrow().location().toString().equals(biome)) continue;
+            return Map.of("biome", biome, "x", x, "y", y, "z", z, "surfaceY", top,
+                    "block", net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString());
+        }
+        throw new IllegalStateException("No open underground sample of " + biome + " near " + origin);
+    }
+
+    private static final int CAVE_RADIUS = 10;
+    // A preliminary block read needs FULL, not the extra ticking ring used for a settled capture.
+    private static final int READ_DISTANCE = 33 - net.minecraft.server.level.ChunkLevel.byStatus(ChunkStatus.FULL);
+
+    private static void requireColumns(Set<ChunkPos> chunks, int x, int z, int radius) {
+        for (int cz = (z - radius) >> 4; cz <= (z + radius) >> 4; cz++)
+            for (int cx = (x - radius) >> 4; cx <= (x + radius) >> 4; cx++)
+                chunks.add(new ChunkPos(cx, cz));
+    }
+
+    /** Only the one-chunk-per-anchor layout used by fixed independent panoramas.
+     * A larger window, an unrepresented window or an inspection requests a real census. */
+    private static boolean fixedPhotoPlan(Plan plan) {
+        if (!plan.playerPhotos || plan.scoped() || !plan.inspectionRequests.isEmpty() || plan.explicit.isEmpty())
+            return false;
+        var anchors = new LinkedHashSet<ChunkPos>();
+        for (Explicit site : plan.explicit) {
+            if (site.fixedCamera == null || site.fixedAerialCamera == null) return false;
+            anchors.add(new ChunkPos(site.x >> 4, site.z >> 4));
+        }
+        for (Window window : plan.windows) {
+            if (window.maxX - window.minX != 15 || window.maxZ - window.minZ != 15
+                    || !anchors.remove(new ChunkPos(window.minX >> 4, window.minZ >> 4))) return false;
+        }
+        return anchors.isEmpty();
+    }
+
+    private static List<Column> scanFixedAnchors(MinecraftServer server, ServerLevel level, Plan plan,
+                                                  Map<String, Object> audit) throws Exception {
+        // choose() uses just the fixed columns for player photos. observe() also reads their
+        // four neighbours and those neighbours' zoomed biomes. Never infer them from terrain hints.
+        var union = new LinkedHashSet<ChunkPos>();
+        for (Explicit site : plan.explicit) requireColumns(union, site.x, site.z, 1 + 2);
+        var chunks = List.copyOf(union);
+        audit.put("censusMode", "explicit-full-before-settlement");
+        audit.put("censusColumns", plan.explicit.size());
+        audit.put("censusFullChunks", chunks.size());
+        try {
+            loadFullBatches(server, level, chunks, System.nanoTime() + TimeUnit.SECONDS.toNanos(WINDOW_LOAD_TIMEOUT_SECONDS),
+                    READ_DISTANCE);
+            return server.submit(() -> {
+                List<Column> columns = new ArrayList<>();
+                for (Explicit site : plan.explicit) columns.add(observe(level, site.x, site.z));
+                return columns;
+            }).get(180, TimeUnit.SECONDS);
+        } finally {
+            releaseReadTickets(server, level, chunks);
+        }
+    }
+
+    private static void releaseReadTickets(MinecraftServer server, ServerLevel level, List<ChunkPos> chunks) throws Exception {
+        server.submit(() -> chunks.forEach(pos -> level.getChunkSource().removeRegionTicket(TICKET, pos, READ_DISTANCE, pos)))
+                .get(TICKET_CLEANUP_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+    }
+
     private static List<Column> scanPlanWindows(MinecraftServer server, ServerLevel level, Plan plan) throws Exception {
         List<Column> result = new ArrayList<>();
         for (Window window : plan.windows) {
@@ -296,15 +471,25 @@ public final class BiomeVisualReview {
      */
     private static void loadFullBatches(MinecraftServer server, ServerLevel level,
                                         List<ChunkPos> chunks, long deadline) throws Exception {
+        loadFullBatches(server, level, chunks, deadline, TICKET_DISTANCE);
+    }
+
+    private static void loadFullBatches(MinecraftServer server, ServerLevel level,
+                                        List<ChunkPos> chunks, long deadline, int distance) throws Exception {
         for (int offset = 0; offset < chunks.size(); offset += PREFETCH) {
             List<ChunkPos> batch = chunks.subList(offset, Math.min(chunks.size(), offset + PREFETCH));
-            server.submit(() -> batch.forEach(pos -> level.getChunkSource().addRegionTicket(TICKET, pos, TICKET_DISTANCE, pos)))
+            server.submit(() -> batch.forEach(pos -> level.getChunkSource().addRegionTicket(TICKET, pos, distance, pos)))
                     .get(remainingSeconds(deadline), TimeUnit.SECONDS);
             // Do not wrap this in server.submit: ChunkProfileClient uses this
             // same off-thread future acquisition to prevent server-thread stalls.
-            List<? extends CompletableFuture<?>> futures = batch.stream()
+            var futures = batch.stream()
                     .map(pos -> level.getChunkSource().getChunkFuture(pos.x, pos.z, ChunkStatus.FULL, true)).toList();
-            for (CompletableFuture<?> future : futures) future.get(remainingSeconds(deadline), TimeUnit.SECONDS);
+            for (int index = 0; index < batch.size(); index++) {
+                var pos = batch.get(index);
+                var full = futures.get(index).get(remainingSeconds(deadline), TimeUnit.SECONDS);
+                if (distance == READ_DISTANCE)
+                    full.orElseThrow(() -> new IllegalStateException("No FULL chunk for independent audit at " + pos));
+            }
         }
     }
 
@@ -666,7 +851,9 @@ public final class BiomeVisualReview {
         value ^= value >>> 33; value *= 0xff51afd7ed558ccdL; value ^= value >>> 33; return value;
     }
 
-    private static Map<String, Object> captureSite(MinecraftServer server, ServerLevel level, Selected selected, String runId, List<Window> windows, boolean playerPhotos) {
+    private static Map<String, Object> captureSite(MinecraftServer server, ServerLevel level, Selected selected, String runId,
+            List<Window> windows, boolean playerPhotos, Path clipDir, JsonObject trials, Path playerDir,
+            boolean anchorsOnly) {
         Map<String, Object> result = new LinkedHashMap<>(); result.put("id", selected.id); result.put("x", selected.x); result.put("z", selected.z);
         result.put("biome", selected.biome); result.put("reasons", selected.reasons); result.put("column", selected.column.toMap());
         if (selected.inspection != null) result.put("inspectionRequest", selected.inspection.toMap());
@@ -699,6 +886,8 @@ public final class BiomeVisualReview {
                 result.put("column", selected.column.toMap()); result.put("inspectionRequest", settled.toMap());
             }
             result.put("settledColumn", actual.toMap());
+            if (anchorsOnly && !selected.biome.equals(actual.biome))
+                throw new IllegalStateException("Fixed photo anchor biome changed during settlement at " + selected.id);
             List<Column> currentInspectionEndpoints = List.of();
             List<Column> currentProfile = List.of();
             if (selected.inspection != null) {
@@ -748,6 +937,9 @@ public final class BiomeVisualReview {
                 }
                 if (playerPhotos && selected.fixedCamera != null) {
                     FixedCamera camera = selected.fixedCamera;
+                    if (selected.panoramaRadius > 0 && !server.submit(() -> camera.y >= level.getHeight(
+                            Heightmap.Types.WORLD_SURFACE, selected.x, selected.z)).get(30, TimeUnit.SECONDS))
+                        throw new IllegalStateException("fixed side camera below surface at " + selected.id);
                     images.add(capture(selected, runId, "side", false, camera.x, camera.y, camera.z,
                             camera.yaw, camera.pitch, "fixed reference", null, null, null));
                 } else {
@@ -768,7 +960,22 @@ public final class BiomeVisualReview {
                             side.visibilityClearRays, side.visibilityRayCount));
                 }
                 if (playerPhotos) {
+                    if (clipDir != null) {
+                        result.put("motionClip", MotionClip.record(clipDir, selected.x, selected.z,
+                                (Map<?, ?>) images.getLast().get("camera")));
+                    }
                     result.put("images", images);
+                    if (trials != null) {
+                        Map<String, Object> receipts = new LinkedHashMap<>();
+                        result.put("riverPlayerTrials", receipts);
+                        Files.createDirectory(playerDir);
+                        for (String condition : List.of("floating", "grounded")) {
+                            Map<String, Object> receipt = new LinkedHashMap<>();
+                            receipts.put(condition, receipt);
+                            RiverPlayerTrial.run(server, level, playerDir.resolve(condition),
+                                    trials.getAsJsonObject(condition), "floating".equals(condition), receipt);
+                        }
+                    }
                     result.put("status", "captured");
                     return result;
                 }
@@ -810,27 +1017,41 @@ public final class BiomeVisualReview {
         return result;
     }
 
-    private record CaptureReadiness(CaptureFrameWait.Sample waitSample, int radius, int target) {}
+    private record CaptureReadiness(CaptureFrameWait.Sample waitSample, int radius, int target,
+                                    int effectiveDistance, int fov) {}
 
     private static Map<String, Object> capture(Selected site, String runId, String view, boolean waterAerial,
                                                 double x, double y, double z, float yaw, float pitch,
                                                 String obstruction, Boolean lineOfSight, Integer visibilityClearRays,
                                                 Integer visibilityRayCount) throws Exception {
         String filename = "td-biome-review-" + runId + "-" + safe(site.id) + "-" + view + ".png";
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(120);
+        boolean panorama = site.panoramaRadius > 0;
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(panorama ? 360 : 120);
         while (System.nanoTime() < deadline) {
             CompletableFuture<CaptureReadiness> pending = new CompletableFuture<>();
             Minecraft.getInstance().execute(() -> { try {
                 Minecraft mc = Minecraft.getInstance();
-                int target = waterAerial ? Math.clamp(mc.options.getEffectiveRenderDistance() / 2, RADIUS, 5) : RADIUS;
-                int radius = clientChunkRadius(mc, site.x, site.z, target);
+                int distance = mc.options.getEffectiveRenderDistance();
+                int target = panorama ? site.panoramaRadius : waterAerial ? Math.clamp(distance / 2, RADIUS, 5) : RADIUS;
+                int radius = panorama ? clientChunkRadius(mc, (int) Math.floor(x), (int) Math.floor(z), target)
+                        : clientChunkRadius(mc, site.x, site.z, target);
                 // Wait for the visible surroundings before starting the aerial warm-up.
                 // Reserve the final 15 s for the original minimum and full render wait.
-                boolean loaded = radius >= target || radius >= RADIUS && deadline - System.nanoTime() < TimeUnit.SECONDS.toNanos(15);
+                boolean loaded = panorama ? radius >= target && distance >= target
+                        : radius >= target || radius >= RADIUS && deadline - System.nanoTime() < TimeUnit.SECONDS.toNanos(15);
                 if (loaded) camera(mc, x, y, z, yaw, pitch);
-                var sample = CaptureFrameWait.poll(filename, loaded, !"aerial".equals(view),
+                if (panorama && loaded) {
+                    var rendered = mc.gameRenderer.getMainCamera();
+                    var eye = rendered.getPosition();
+                    loaded = mc.screen == null && mc.getOverlay() == null
+                            && Math.abs(eye.x - x) < .25 && Math.abs(eye.z - z) < .25
+                            && Math.abs(eye.y - mc.player.getEyeY()) < .45
+                            && Math.abs(net.minecraft.util.Mth.wrapDegrees(rendered.getYRot() - yaw)) < 1
+                            && Math.abs(rendered.getXRot() - pitch) < 1;
+                }
+                var sample = CaptureFrameWait.poll(filename, loaded, !panorama && !"aerial".equals(view),
                         x, loaded ? mc.player.getEyeY() : y, z, yaw, pitch);
-                pending.complete(new CaptureReadiness(sample, radius, target));
+                pending.complete(new CaptureReadiness(sample, radius, target, distance, mc.options.fov().get()));
             } catch (Throwable failure) { pending.completeExceptionally(failure); } });
             CaptureReadiness readiness = pending.get(30, TimeUnit.SECONDS);
             CaptureFrameWait.Sample frameWait = readiness.waitSample;
@@ -846,9 +1067,11 @@ public final class BiomeVisualReview {
             result.put("obstruction", obstruction); result.put("lineOfSight", lineOfSight);
             result.put("visibilityClearRays", visibilityClearRays); result.put("visibilityRayCount", visibilityRayCount);
             result.put("renderDelaySeconds", frameWait.elapsedNanos() / 1e9);
-            if (waterAerial) {
+            if (waterAerial || panorama) {
                 result.put("clientChunkRadius", readiness.radius);
                 result.put("targetClientChunkRadius", readiness.target);
+                result.put("effectiveRenderDistance", readiness.effectiveDistance);
+                result.put("fov", readiness.fov);
             }
             result.put("renderWaitMode", frameWait.mode()); result.put("stableRenderedFrames", frameWait.frames());
             result.put("message", message);
@@ -857,7 +1080,7 @@ public final class BiomeVisualReview {
         throw new IllegalStateException("client did not render " + site.id + "/" + view);
     }
 
-    private static void camera(Minecraft mc, double x, double y, double z, float yaw, float pitch) {
+    static void camera(Minecraft mc, double x, double y, double z, float yaw, float pitch) {
         mc.player.setDeltaMovement(0, 0, 0); mc.player.setPos(x, y, z); mc.player.setYRot(yaw); mc.player.setXRot(pitch); mc.player.yRotO = yaw; mc.player.xRotO = pitch;
     }
     private static float aimYaw(double cameraX, double cameraZ, double targetX, double targetZ) {
@@ -911,7 +1134,7 @@ public final class BiomeVisualReview {
         Minecraft.getInstance().execute(() -> { try { Minecraft mc = Minecraft.getInstance(); boolean old = mc.options.hideGui; mc.options.hideGui = hidden; value.complete(old); } catch (Throwable failure) { value.completeExceptionally(failure); } });
         return value.get(30, TimeUnit.SECONDS);
     }
-    private static boolean awaitClientSpectator() throws Exception {
+    static boolean awaitClientSpectator() throws Exception {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
         while (System.nanoTime() < deadline) {
             CompletableFuture<Boolean> value = new CompletableFuture<>();
@@ -1227,11 +1450,15 @@ public final class BiomeVisualReview {
     private record CaptureLighting(long dayTime, boolean daylightCycle, boolean weatherCycle,
                                    int clearWeatherTime, int rainTime, int thunderTime,
                                    boolean raining, boolean thundering) {
-        static CaptureLighting freeze(ServerLevel level) {
+        static CaptureLighting read(ServerLevel level) {
             ServerLevelData data = (ServerLevelData) level.getLevelData(); var rules = level.getGameRules();
-            CaptureLighting saved = new CaptureLighting(level.getDayTime(), rules.getRule(GameRules.RULE_DAYLIGHT).get(),
+            return new CaptureLighting(level.getDayTime(), rules.getRule(GameRules.RULE_DAYLIGHT).get(),
                     rules.getRule(GameRules.RULE_WEATHER_CYCLE).get(), data.getClearWeatherTime(), data.getRainTime(),
                     data.getThunderTime(), data.isRaining(), data.isThundering());
+        }
+        static CaptureLighting freeze(ServerLevel level) {
+            CaptureLighting saved = read(level);
+            var rules = level.getGameRules();
             level.setDayTime(6000L);
             rules.getRule(GameRules.RULE_DAYLIGHT).set(false, null);
             rules.getRule(GameRules.RULE_WEATHER_CYCLE).set(false, null);
@@ -1257,7 +1484,7 @@ public final class BiomeVisualReview {
     private record Column(int x, int z, String biome, int groundY, int surfaceY, int waterDepth, String bedBlock, String substrateClassification, boolean exposedWaterBed, boolean covered, String coveringBlock, LogSupport support, int cardinalHeightDelta, boolean boundary, boolean anomaly) {
         Map<String,Object> toMap() { Map<String,Object> result = new LinkedHashMap<>(); result.put("x",x); result.put("z",z); result.put("biome",biome); result.put("groundY",groundY); result.put("surfaceY",surfaceY); result.put("waterDepth",waterDepth); result.put("bedBlock",bedBlock); result.put("substrateClassification",substrateClassification); result.put("exposedWaterBed",exposedWaterBed); result.put("covered",covered); result.put("coveringBlock",coveringBlock); result.put("lowestLogY",support.lowestLogY); result.put("lowestLogBlock",support.lowestLogBlock); result.put("supportBlock",support.supportBlock); result.put("treeOnMud",support.treeOnMud); result.put("cardinalHeightDelta",cardinalHeightDelta); result.put("boundary",boundary); result.put("anomaly",anomaly); return result; }
     }
-    private static final class Selected { FixedCamera fixedCamera, fixedAerialCamera; final String id; int x,z; String biome; final List<String> reasons; Column column; InspectionResolution inspection; Selected(String id,int x,int z,String biome,List<String> reasons,Column column){this(id,x,z,biome,reasons,column,null);} Selected(String id,int x,int z,String biome,List<String> reasons,Column column,InspectionResolution inspection){this.id=id;this.x=x;this.z=z;this.biome=biome;this.reasons=reasons;this.column=column;this.inspection=inspection;} void reanchor(Column anchor, InspectionResolution resolution){x=anchor.x;z=anchor.z;biome=anchor.biome;column=anchor;inspection=resolution;} }
+    private static final class Selected { int panoramaRadius; FixedCamera fixedCamera, fixedAerialCamera; final String id; int x,z; String biome; final List<String> reasons; Column column; InspectionResolution inspection; Selected(String id,int x,int z,String biome,List<String> reasons,Column column){this(id,x,z,biome,reasons,column,null);} Selected(String id,int x,int z,String biome,List<String> reasons,Column column,InspectionResolution inspection){this.id=id;this.x=x;this.z=z;this.biome=biome;this.reasons=reasons;this.column=column;this.inspection=inspection;} void reanchor(Column anchor, InspectionResolution resolution){x=anchor.x;z=anchor.z;biome=anchor.biome;column=anchor;inspection=resolution;} }
     private record Selection(List<Selected> sites, List<String> gaps) {
         Map<String,Object> toMap(){ Map<String,Object> out=new LinkedHashMap<>(); out.put("schema",1);out.put("coverageGaps",gaps);out.put("sites",sites.stream().map(Selection::siteMap).toList());return out; }
         private static Map<String,Object> siteMap(Selected site){ Map<String,Object> out=new LinkedHashMap<>();out.put("id",site.id);out.put("x",site.x);out.put("z",site.z);out.put("biome",site.biome);out.put("reasons",site.reasons);out.put("column",site.column.toMap());if(site.inspection!=null)out.put("inspectionRequest",site.inspection.toMap());return out; }

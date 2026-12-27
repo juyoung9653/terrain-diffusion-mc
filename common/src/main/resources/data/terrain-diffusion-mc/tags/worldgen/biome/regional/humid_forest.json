@@ -1,0 +1,6 @@
+{
+  "values": [
+    { "id": "terralith:yosemite_lowlands", "required": false },
+    { "id": "biomesoplenty:redwood_forest", "required": false }
+  ]
+}

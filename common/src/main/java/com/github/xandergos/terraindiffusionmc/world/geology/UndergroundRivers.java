@@ -1,5 +1,6 @@
 package com.github.xandergos.terraindiffusionmc.world.geology;
 
+import com.github.xandergos.terraindiffusionmc.world.Realism;
 import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSources;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
@@ -31,6 +32,7 @@ public final class UndergroundRivers {
         if (com.github.xandergos.terraindiffusionmc.TerrainDiffusionLifecycle.isPreviewServer(region.getLevel().getServer())) return;
         if (!TerrainDiffusionBiomeSources.find(generator.getBiomeSource()).undergroundRivers()) return;
         int scale = TerrainDiffusionBiomeSources.find(generator.getBiomeSource()).boundUndergroundScale();
+        boolean realistic = Realism.enabled(generator);
         var rivers = new UndergroundRiverModel(region.getSeed(), scale,
                 TerrainDiffusionBiomeSources.find(generator.getBiomeSource()).undergroundRiverVersion());
         boolean compact = TerrainDiffusionBiomeSources.find(generator.getBiomeSource()).undergroundRiverVersion() >= 2;
@@ -68,7 +70,8 @@ public final class UndergroundRivers {
             if (compact && !existingBed.isSolid() && !cooledBed) continue;
             // Preserve unknown mod blocks; never leave half a cut through an already placed object.
             for (int y = bottom; y <= channel.roof(); y++) {
-                if (!replaceable(chunk.getBlockState(pos.set(wx, y, wz)))) { blocked = true; break; }
+                var state = chunk.getBlockState(pos.set(wx, y, wz));
+                if (!replaceable(state) && !(realistic && GeologicalPalette.riverRock(state))) { blocked = true; break; }
             }
             if (blocked) continue;
             var rock = geology.column(wx, wz, ground);
