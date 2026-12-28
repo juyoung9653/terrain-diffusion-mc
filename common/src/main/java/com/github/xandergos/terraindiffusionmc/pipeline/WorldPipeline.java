@@ -86,6 +86,7 @@ public final class WorldPipeline implements AutoCloseable {
     private volatile SyntheticMapFactory syntheticMapFactory;
     private volatile long seed;
     private boolean realistic;
+    private int terrainProfile;
 
     private final MemoryTileStore tileStore;
     private final boolean river;
@@ -105,7 +106,7 @@ public final class WorldPipeline implements AutoCloseable {
     }
 
     public WorldPipeline(long seed, PipelineModels models, int naturalTerrainProfile) {
-        this(seed, models, false, false, naturalTerrainProfile == 3);
+        this(seed, models, false, false, naturalTerrainProfile);
     }
 
     /** Loads its own models (e.g. for tests). Caller must close. */
@@ -114,13 +115,14 @@ public final class WorldPipeline implements AutoCloseable {
     }
 
     public WorldPipeline(long seed, int naturalTerrainProfile) {
-        this(seed, new PipelineModels(), true, false, naturalTerrainProfile == 3);
+        this(seed, new PipelineModels(), true, false, naturalTerrainProfile);
         enableDecoderDiskCache();
     }
 
-    private WorldPipeline(long seed, PipelineModels models, boolean ownsModels, boolean river, boolean realistic) {
+    private WorldPipeline(long seed, PipelineModels models, boolean ownsModels, boolean river, int profile) {
         this.seed = seed;
-        this.realistic = realistic;
+        this.terrainProfile = profile;
+        this.realistic = profile >= 3 && profile <= 5;
         this.models = models;
         this.ownsModels = ownsModels;
         this.river = river;
@@ -158,7 +160,7 @@ public final class WorldPipeline implements AutoCloseable {
      * loaded model sessions. The river atlas already persists the resulting inputs.
      */
     WorldPipeline riverInputs() {
-        if (riverInputs == null) riverInputs = new WorldPipeline(seed, models, false, true, realistic);
+        if (riverInputs == null) riverInputs = new WorldPipeline(seed, models, false, true, terrainProfile);
         return riverInputs;
     }
 
@@ -171,15 +173,16 @@ public final class WorldPipeline implements AutoCloseable {
 
     /** Lightweight seed change (Python change_seed): update seed and synthetic map, clear tile caches. Models stay loaded. */
     public void setSeed(long newSeed) {
-        setSeed(newSeed, realistic ? 3 : 0);
+        setSeed(newSeed, terrainProfile);
     }
 
     public void setSeed(long newSeed, int naturalTerrainProfile) {
-        boolean nextRealistic = naturalTerrainProfile == 3;
-        if (newSeed == seed && realistic == nextRealistic) return;
+        boolean nextRealistic = naturalTerrainProfile >= 3 && naturalTerrainProfile <= 5;
+        if (newSeed == seed && terrainProfile == naturalTerrainProfile) return;
         SyntheticMapFactory next = new SyntheticMapFactory(newSeed, nextRealistic);
         discardRiverInputs();
         this.seed = newSeed;
+        this.terrainProfile = naturalTerrainProfile;
         this.realistic = nextRealistic;
         this.syntheticMapFactory = next;
         tileStore.clearAllCaches();
@@ -663,11 +666,17 @@ public final class WorldPipeline implements AutoCloseable {
      * @return float[2]: [0] = elev (H*W flat), [1] = climate (5*H*W flat, or null)
      */
     public float[][] get(int i1, int j1, int i2, int j2, boolean withClimate) {
-        float[] elevFlat = realistic ? realismInput(i1, j1, i2, j2).apply(RealisticTerrain.Settings.DEFAULT)
-                : computeElev(i1, j1, i2, j2);
+        return surface(i1, j1, i2, j2, withClimate, false);
+    }
+
+    /** A third plane is only needed for complete or partial surface tiles with terrain traces. */
+    float[][] surface(int i1, int j1, int i2, int j2, boolean withClimate, boolean withTrace) {
         int H = i2 - i1, W = j2 - j1;
+        float[] traces = realistic && terrainProfile >= 4 && withClimate && withTrace ? new float[H * W] : null;
+        float[] elevFlat = realistic ? realismInput(i1, j1, i2, j2).apply(RealisticTerrain.Settings.DEFAULT, traces)
+                : computeElev(i1, j1, i2, j2);
         float[] climate = withClimate ? computeClimate(i1, j1, i2, j2, elevFlat, H, W) : null;
-        return new float[][]{elevFlat, climate};
+        return traces == null ? new float[][]{elevFlat, climate} : new float[][]{elevFlat, climate, traces};
     }
 
     /** Native-resolution input before local geomorphology, also used by offline replays.
@@ -693,7 +702,8 @@ public final class WorldPipeline implements AutoCloseable {
             rain[k] = Math.max(0, sample.precipitation());
         }
         return new RealisticTerrain.Input(seed, j1, i1, j2 - j1, i2 - i1,
-                WorldPipelineModelConfig.nativeResolution(), elevation, temperature, rain);
+                WorldPipelineModelConfig.nativeResolution(), elevation, temperature, rain,
+                terrainProfile >= 4, terrainProfile == 5);
     }
 
     /**

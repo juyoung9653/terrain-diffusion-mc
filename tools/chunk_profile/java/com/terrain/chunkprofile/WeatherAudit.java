@@ -64,12 +64,13 @@ public final class WeatherAudit {
     static Map<String, Object> run(ServerLevel serverLevel, Map<String, Integer> biomes, List<Site> sites) throws Exception {
         Object source = Class.forName(TD + "world.TerrainDiffusionBiomeSources").getMethod("find", BiomeSource.class)
                 .invoke(null, serverLevel.getChunkSource().getGenerator().getBiomeSource());
-        if (source == null || (int) source.getClass().getMethod("naturalTerrainProfile").invoke(source) != 3)
-            throw new IllegalStateException("Weather audit requires profile 3");
+        int profile = source == null ? 0 : (int) source.getClass().getMethod("naturalTerrainProfile").invoke(source);
+        if (profile < 3 || profile > 5)
+            throw new IllegalStateException("Weather audit requires profile 3, 4 or 5");
         var snapshot = Class.forName(TD + "client.LocalAtmosphere").getMethod("traceSnapshot");
         var out = new LinkedHashMap<String, Object>();
         out.put("status", "incomplete");
-        out.put("activeBiomeProfile", 3);
+        out.put("activeBiomeProfile", profile);
         out.put("mode", "post_photo_spectator_client_frames");
         out.put("scope", "Client-only rain at dawn with extra LevelRenderer.tickRain calls. Counts track "
                 + "Physics Mod particle submissions inside the 32x32 packet grid during those calls. "

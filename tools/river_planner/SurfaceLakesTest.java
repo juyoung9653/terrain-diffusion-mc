@@ -24,6 +24,27 @@ public final class SurfaceLakesTest {
     }
 
     public static void main(String[] args) {
+        // Feed a single convergent tributary down the north side of the test basin.
+        var inlet = terrain((x,z) -> z < -7 && z >= -26 && Math.abs(x) <= 15
+                ? 182 + (-8 - z) * 4 + 14 * Math.abs(x) : BOWL.applyAsInt(x,z), 1.8);
+        for (int s : new int[]{1, 3, 6}) {
+            var prior = SurfaceLakes.plan(-32,-32,64,s,inlet);
+            var delta = SurfaceLakes.plan(-32,-32,64,s,inlet,true);
+            assert prior.lakes().equals(delta.lakes()) && !delta.lakes().isEmpty();
+            assert prior.delta(0,-7*s) == 0 && delta.delta(0,-7*s) >= 65;
+            assert delta.delta(0,-7*s) > delta.delta(0,-3*s) && delta.delta(0,-3*s) >= 24;
+            assert delta.delta(0,6*s) == 0;
+            assert delta.deltaBed(0,-7*s,61,63) == 62 && delta.deltaBed(0,-7*s,62,63) == 62;
+            assert delta.deltaBed(0,-7*s,1,63) == 1;
+            for (int origin : new int[]{-32,0}) {
+                var split = SurfaceLakes.plan(origin,-32,32,s,inlet,true);
+                for (int z=-16; z<0; z++) for (int x=origin; x<origin+32; x++)
+                    assert delta.delta(x*s,z*s) == split.delta(x*s,z*s);
+            }
+        }
+        assert SurfaceRiverChannel.bendWidth(8,1,1,1) < 0;
+        assert SurfaceRiverChannel.bendWidth(8,1,1,-1) > 0;
+        assert SurfaceRiverChannel.bendWidth(8,1,1,0) == 1;
         var wet = terrain(BOWL, 1.8);
         for (int scale = 1; scale <= 6; scale++) {
             var full = SurfaceLakes.plan(-32, -32, 64, scale, wet);

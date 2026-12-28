@@ -47,6 +47,28 @@ public final class RiverPipelineOrderTest {
             for (int z = 0; z < 211; z++) for (int x = 0; x < 245; x++)
                 assert wide[(z + 29) * 314 + x + 37] == expected[z * 245 + x] : "seam at " + x + ", " + z;
             assert models.net.largest == 1;
+            WorldPipeline profile3 = main.riverInputs();
+            main.setSeed(seed, 4);
+            assert main.riverInputs() != profile3;
+            float[][] terrain = main.surface(0, 0, 211, 245, true, true);
+            assert terrain.length == 3 && terrain[2].length == terrain[0].length;
+            assert main.get(0, 0, 211, 245, true).length == 2;
+            assert Arrays.equals(terrain[0], main.riverInputs().get(0, 0, 211, 245, false)[0]);
+            assert Arrays.equals(terrain[0], main.getElevationCrop(-450, -860, 478, 730, 0, 0, 211, 245));
+            WorldPipeline profile4 = main.riverInputs();
+            main.setSeed(seed, 5);
+            assert main.riverInputs() != profile4;
+            assert main.realismInput(0, 0, 211, 245).regionalStrata();
+            float[][] regional = main.surface(0, 0, 211, 245, true, true);
+            assert regional.length == 3 && Arrays.equals(regional[2], terrain[2]);
+            assert Arrays.equals(regional[0], main.riverInputs().get(0, 0, 211, 245, false)[0]);
+            assert Arrays.equals(regional[0], main.getElevationCrop(-450, -860, 478, 730, 0, 0, 211, 245));
+            main.setSeed(seed, 4);
+            assert !main.realismInput(0, 0, 211, 245).regionalStrata();
+            assert Arrays.deepEquals(terrain, main.surface(0, 0, 211, 245, true, true));
+            main.setSeed(seed, 3);
+            assert Arrays.equals(expected, main.surface(0, 0, 211, 245, true, true)[0]);
+            assert main.surface(0, 0, 211, 245, true, true).length == 2;
             main.setSeed(seed, 2);
             assert Arrays.equals(previous, crop(main, 0)) : "legacy profile did not recover";
         }
@@ -88,6 +110,8 @@ public final class RiverPipelineOrderTest {
 }
 
 final class PipelineModels {
+    record MemoryPlan(boolean offload) {}
+    MemoryPlan memoryPlan() { return new MemoryPlan(false); }
     final OnnxModel net = new OnnxModel();
     int closes;
     OnnxModel getCoarseModel() { return net; }

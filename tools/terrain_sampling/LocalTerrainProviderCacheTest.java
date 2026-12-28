@@ -29,6 +29,7 @@ public final class LocalTerrainProviderCacheTest {
             }
             cacheOnlyWeatherRead(provider);
             independentBiomes(provider);
+            terrainTraces(provider);
             prefetchReference(provider);
             rechecksCompletedAfterOptimisticMiss(provider);
             concurrentMissesJoin(provider);
@@ -131,6 +132,33 @@ public final class LocalTerrainProviderCacheTest {
         } finally {
             WorldPipeline.coldPlateau = false;
             WorldPipeline.wetlandFixture = false;
+            WorldScaleManager.profile = 2;
+            WorldScaleManager.scale = 1;
+            LocalTerrainProvider.init(0);
+        }
+    }
+
+    private static void terrainTraces(LocalTerrainProvider provider) {
+        try {
+            for (int profile : new int[]{4, 5}) for (int scale : new int[]{1, 2, 3, 4, 5, 6}) {
+                WorldScaleManager.profile = profile;
+                WorldScaleManager.scale = scale;
+                LocalTerrainProvider.init(123, true);
+                var partial = provider.fetchBiomeHeightmap(-256, 240, -240, 256);
+                var tile = provider.fetchHeightmap(-256, 0, 0, 256);
+                for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
+                    var trace = tile.terrainTrace(240 + x, z);
+                    check(trace.upstreamX() == 1 && trace.equals(partial.terrainTrace(x, z)), "trace crop");
+                    if (scale == 1) check(trace.erosion() == z / 15f && trace.sediment() == x / 15f, "trace axes");
+                }
+                check(tile.terrainTrace(244, 5).equals(tile.column(244, 5).terrainTrace(0, 0)), "trace column");
+                WorldScaleManager.profile = 3;
+                LocalTerrainProvider.init(123, true);
+                check(provider.fetchHeightmap(-256, 0, 0, 256).terrainTrace(244, 5) == RealisticTerrain.TerrainTrace.NONE,
+                        "old terrain acquired new traces");
+            }
+            System.out.println("PASS profiles 4/5 trace crops, columns and legacy isolation at scales 1..6");
+        } finally {
             WorldScaleManager.profile = 2;
             WorldScaleManager.scale = 1;
             LocalTerrainProvider.init(0);

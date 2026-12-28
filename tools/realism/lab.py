@@ -19,7 +19,7 @@ from inference_bench.capture_decoder_inputs import cached, sha, STUBS, SOURCE
 JAVA = Path(os.getenv("APPDATA", ".")) / "PrismLauncher/java/java-runtime-delta"
 MODELS = Path(os.getenv("APPDATA", ".")) / "PrismLauncher/instances/1.21.1 neoforge rpg/minecraft/terrain-diffusion-models"
 FILES = """WorldPipeline WorldPipelineModelConfig SyntheticMapFactory ExternalConditioningMap
-PipelineModels OnnxModel CudaMemoryPlan RealisticTerrain RealisticTerrainClimate MountainRelief BroadEcologyClimate EDMScheduler
+PipelineModels OnnxModel CudaMemoryPlan RealisticTerrain RegionalStrata RealisticTerrainClimate MountainRelief BroadEcologyClimate EDMScheduler
 GaussianNoisePatch PortableRng ExactLaplacianCrop LaplacianUtils FastNoiseLite""".split()
 
 

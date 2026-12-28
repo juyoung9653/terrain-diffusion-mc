@@ -10,6 +10,52 @@ import com.github.xandergos.terraindiffusionmc.world.ecology.FeatureEcologyMath.
 import com.github.xandergos.terraindiffusionmc.world.ecology.FeatureEcologyMath.SurfaceMaterial;
 
 public final class NatureTest {
+    private static void forestFloor() {
+        Sample forest = new Sample(13, .9f, 12, 1.42f, .12f);
+        var grass = GroundcoverKind.GRASS;
+        int flowers = 0, edgeFerns = 0, moss = 0, young = 0, snags = 0, logs = 0;
+        for (int i = 0; i < 10000; i++) {
+            float draw = (i + .5f) / 10000;
+            var sun = ForestFloor.colony(grass, forest, 0, 0, .4f, draw);
+            var edge = ForestFloor.colony(grass, forest, .5f, 0, .4f, draw);
+            var shade = ForestFloor.colony(grass, forest, 1, 0, .4f, draw);
+            if (sun == GroundcoverKind.FLOWER) flowers++;
+            if (edge == GroundcoverKind.TALL_FERN) edgeFerns++;
+            if (shade == GroundcoverKind.MOSS) moss++;
+            assert shade != GroundcoverKind.FLOWER && sun != GroundcoverKind.MOSS;
+            assert ForestFloor.colony(GroundcoverKind.NONE, forest, 1, 0, .4f, draw) == GroundcoverKind.NONE;
+            var open = ForestFloor.wood(forest, .2f, .4f, 0, draw);
+            var closed = ForestFloor.wood(forest, 1, .95f, 0, draw);
+            if (open == ForestFloor.Wood.YOUNG) young++;
+            if (closed == ForestFloor.Wood.SNAG) snags++;
+            if (closed == ForestFloor.Wood.NURSE_LOG) logs++;
+            assert open == ForestFloor.Wood.YOUNG || open == ForestFloor.Wood.NONE;
+            assert closed != ForestFloor.Wood.YOUNG;
+            assert ForestFloor.wood(forest, 0, 0, 1, draw) == ForestFloor.Wood.NONE;
+            float tree = ForestFloor.treeRecovery(1, draw), herb = ForestFloor.herbRecovery(1, draw);
+            assert tree >= 0 && tree < herb && herb <= 1;
+            assert ForestFloor.treeRecovery(0, draw) == 1 && ForestFloor.herbRecovery(0, draw) == 1;
+        }
+        assert flowers > 1000 && edgeFerns > 2000 && moss > 3000;
+        assert young > 0 && snags > 0 && logs > 0;
+        assert ForestFloor.bankFactor(1, 0, true) == 1 && ForestFloor.bankFactor(3, 0, true) == 0;
+        assert ForestFloor.bankFactor(1, .36, true) == 0 && ForestFloor.bankFactor(1, .36, false) > 0;
+        assert ForestFloor.bankFactor(1, .95, false) == 0 && ForestFloor.bankFactor(1, Double.NaN, false) == 0;
+        for (int d = 1; d < 4; d++) {
+            assert ForestFloor.bankFactor(d, .1, false) > ForestFloor.bankFactor(d + 1, .1, false);
+            assert ForestFloor.bankFactor(d, .2, false) > ForestFloor.bankFactor(d, .4, false);
+        }
+        // Same climate and height. Only the windward gradient supplies the additional mist.
+        Sample mist = new Sample(13, .90f, 9, 1.35f, .41f);
+        var windward = StandClimate.at(mist, 1500, new Hillslope(-.41f, 0), 37, 19, 27, 1);
+        var oldFlat = StandClimate.at(mist, 1500, Hillslope.FLAT, 37, 19, 27, 1);
+        assert windward.cloud() > oldFlat.cloud();
+        float between = .325f * (windward.cloud() + oldFlat.cloud());
+        assert windward.understory(grass, between) != oldFlat.understory(grass, between);
+        System.out.printf("Forest floor per 10000 candidates: flowers=%d edgeFerns=%d moss=%d young=%d snags=%d logs=%d%n",
+                flowers, edgeFerns, moss, young, snags, logs);
+    }
+
     private static float sheltered(StandClimate s, float base) {
         return CanopyPolicy.shelteredChance(base, s.treeChance(base), s.survival(), s.winter(), s.wind(), s.clearing());
     }
@@ -122,6 +168,7 @@ public final class NatureTest {
     }
 
     public static void main(String[] args) {
+        forestFloor();
         regionalForest();
         assert CanopyPolicy.shortSpruceHeight(0) == 3 && CanopyPolicy.shortSpruceHeight(.99f) == 5;
         assert CanopyPolicy.shortSpruceLeaf(0, 0, 1) == 0;

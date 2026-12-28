@@ -566,6 +566,21 @@ class TdSurfaceRiverFixtureTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'does not match'):
             RUN._td_surface_receipt(self.target, dict(self.manifest, seed=18))
 
+    def test_delta_marker_belongs_only_to_independent_profiles_four_and_five(self):
+        directory = self.world / RUN.TD_SURFACE_CACHE
+        tile = directory / '0_0/0_0/input.bin.gz'
+        tile.parent.mkdir(parents=True)
+        tile.touch()
+        for version, profile in ((10, 3), (11, 4), (11, 5), (10, 4), (11, 3), (9, 4), (9, 5), (10, 5), (11, 6)):
+            header = RUN.TD_SURFACE_HEADER.pack(0x54445349, version, 17, 1, 1, 30, profile, 256, 32, 512, 1024, 0, 0)
+            (directory / 'infinite.bin.gz').write_bytes(gzip.compress(header, mtime=0))
+            manifest = dict(self.manifest, td_surface_rivers=dict(version=version, biome_profile=profile))
+            if (version, profile) in ((10, 3), (11, 4), (11, 5)):
+                self.assertEqual(RUN._td_surface_receipt(self.target, manifest)['natural_profile'], profile)
+            else:
+                with self.assertRaisesRegex(RuntimeError, 'does not match'):
+                    RUN._td_surface_receipt(self.target, manifest)
+
     def test_candidate_requires_its_own_river_marker_even_when_seed_matches(self):
         manifests = {3: self.manifest}
         for version, name in ((4, 'SurfaceRiverPlan$ReachHydraulics'), (5, 'SurfaceRiverMorphology'),

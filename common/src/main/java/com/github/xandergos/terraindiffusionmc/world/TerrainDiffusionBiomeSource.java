@@ -70,7 +70,7 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
                             .forGetter(source -> source.undergroundRiverVersion),
                     Codec.intRange(1, 2).optionalFieldOf("underground_profile_version", 1)
                             .forGetter(source -> source.undergroundProfileVersion),
-                    Codec.intRange(1, 3).optionalFieldOf("biome_profile", 1)
+                    Codec.intRange(1, 5).optionalFieldOf("biome_profile", 1)
                             .forGetter(source -> source.biomeProfile)
             ).apply(instance, instance.stable(TerrainDiffusionBiomeSource::new)));
 
@@ -196,12 +196,13 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
             throw new IllegalArgumentException("Deep profile requires underground terrain");
         if (underground && undergroundRivers && (undergroundRiverVersion == 3) != (undergroundProfileVersion == 2))
             throw new IllegalArgumentException("Underground river V3 requires geology profile V2 and vice versa");
-        if (naturalBiomes && !terralith && biomeProfile != 3)
+        if (naturalBiomes && !terralith && biomeProfile < 3)
             throw new IllegalArgumentException("Natural profiles 1 and 2 require terralith=true and the compatibility pack");
         if (!ecologyShowcase.isEmpty() && (!naturalBiomes || !EcologyClassifier.BIOMES.contains(ecologyShowcase)))
             throw new IllegalArgumentException("ecology_showcase requires natural_biomes and a known ecology biome");
         this.biomeLookup = biomeLookup;
-        if (biomeProfile == 3 && !naturalBiomes) throw new IllegalArgumentException("Realism requires natural_biomes");
+        if (biomeProfile >= 4 && terralith) throw new IllegalArgumentException("Profiles 4 and 5 require independent biomes");
+        if (biomeProfile >= 3 && !naturalBiomes) throw new IllegalArgumentException("Realism requires natural_biomes");
         this.terralith = terralith;
         this.naturalBiomes = naturalBiomes;
         this.ecologyShowcase = ecologyShowcase;
@@ -240,7 +241,7 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
             entries.put(ShoreClassifier.DEEP_TEMPERATE, biomeLookup.getOrThrow(Biomes.DEEP_OCEAN));
             entries.put(ShoreClassifier.DEEP_LUKEWARM, biomeLookup.getOrThrow(Biomes.DEEP_LUKEWARM_OCEAN));
             this.independentCoasts = Map.copyOf(entries);
-            this.independentCaves = ecologyShowcase.isEmpty() ? new IndependentCaves(biomeLookup) : null;
+            this.independentCaves = ecologyShowcase.isEmpty() ? new IndependentCaves(biomeLookup, biomeProfile == 5) : null;
             this.terralithBiomes = Map.of();
             this.caveBiomes = Set.of();
             this.biomeIdMap = Map.of();
@@ -265,7 +266,7 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
     }
 
     public boolean naturalBiomes() { return naturalBiomes; }
-    public final boolean independentBiomes() { return naturalBiomes && biomeProfile == 3 && !terralith; }
+    public final boolean independentBiomes() { return naturalBiomes && biomeProfile >= 3 && !terralith; }
     public boolean hasRegionalModBiomes() {
         return regionalOverlay != null && ecologyShowcase.isEmpty() && regionalOverlay.possible().findAny().isPresent();
     }
@@ -513,7 +514,7 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
                     int id = data.ecology.biomeId(localX, localZ);
                     Holder<Biome> ecological = ecologicalBiomes.get(id);
                     if (ecological != null) return regionalOverlay.selectLand(ecological, blockX, blockZ, id,
-                            biomeProfile == 3 ? data.ecology.sample(localX, localZ) : null,
+                            biomeProfile >= 3 ? data.ecology.sample(localX, localZ) : null,
                             data.heightmap[localZ][localX]);
                 }
                 Holder<Biome> selected = terralithBiomes.get(caveId == 0 ? surfaceId : caveId);

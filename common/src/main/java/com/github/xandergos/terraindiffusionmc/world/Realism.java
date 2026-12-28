@@ -13,7 +13,7 @@ public final class Realism {
 
     public static boolean enabled(ChunkGenerator generator) {
         var source = TerrainDiffusionBiomeSources.find(generator.getBiomeSource());
-        return source != null && source.naturalTerrainProfile() == 3;
+        return source != null && source.naturalTerrainProfile() >= 3;
     }
 
     /** Score only already prepared ground. Never open new chunks during server start. */

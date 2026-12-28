@@ -31,6 +31,7 @@ final class TerrainFindSurvey {
     private final int scale, minY, maxY, profile, size = TerrainDiffusionConfig.tileSize();
     private final LocalTerrainProvider provider;
     private final GeologyModel geology;
+    private final boolean regionalStrata;
     private final BooleanSupplier live;
     private final List<Hit> hits = new ArrayList<>();
     private final Set<Tile> visited = new HashSet<>();
@@ -45,6 +46,7 @@ final class TerrainFindSurvey {
         this.minY = minY;
         this.maxY = maxY;
         this.profile = profile;
+        regionalStrata = WorldScaleManager.naturalTerrainProfile() == 5;
         this.provider = provider;
         this.live = live;
         geology = kind.cave() ? GeologyModel.realistic(seed, minY, scale) : null;
@@ -146,7 +148,7 @@ final class TerrainFindSurvey {
                     if (quality > 0) consider(new Hit(x, y, z, y, 0, quality, false));
                     continue;
                 }
-                var column = UndergroundGeneration.climateColumn(geology, data, t.x, t.z, seed, scale, x, z, y);
+                var column = UndergroundGeneration.climateColumn(geology, data, t.x, t.z, seed, scale, x, z, y, regionalStrata);
                 if (kind == Kind.UNDERGROUND_LAKE) {
                     int water = column.waterY();
                     if (column.cavity(water - 1) != 2 || column.cavity(water) != 2 || column.cavity(water + 1) != 1)
@@ -156,7 +158,7 @@ final class TerrainFindSurvey {
                         int px = x + DX[d], pz = z + DZ[d], top = heights.at(px, pz);
                         if (top == UNKNOWN) continue;
                         var neighbour = UndergroundGeneration.climateColumn(geology, data, t.x, t.z,
-                                seed, scale, px, pz, top);
+                                seed, scale, px, pz, top, regionalStrata);
                         if (neighbour.cavity(water) == 2 && neighbour.cavity(water + 1) == 1) wet++;
                     }
                     if (wet >= 3) consider(new Hit(x, water, z, y, water + 1, wet, false));

@@ -70,7 +70,7 @@ public final class SurfaceRiverService {
     /** Called during the pinned CARVERS step, before marking any geology in this chunk. */
     public static SurfaceLakes lakesForCarving(ServerLevel level, int x, int z) {
         var state = WorldSurfaceRiverState.state(level);
-        return state == null || state.atlas() == null || state.atlas().version() != SurfaceRiverTiles.LAKES
+        return state == null || state.atlas() == null || state.atlas().version() < SurfaceRiverTiles.LAKES
                 ? SurfaceLakes.EMPTY : lookup(state.atlas(), x, z).lakes();
     }
 
@@ -172,7 +172,7 @@ public final class SurfaceRiverService {
             // combine returns the original record by identity for an unmodified river.
             if (core != null && c != sample.column()) {
                 int liner = Math.max(chunk.getMinBuildHeight(), core.liner(x, z, c.sealY()));
-                fillLake(chunk, block, x, z, c, top, floor, liner, seed, sample.scale());
+                fillLake(chunk, block, x, z, c, top, floor, liner, seed, sample.scale(), core.lakes().delta(x, z));
                 changed = true;
                 continue;
             }
@@ -255,7 +255,7 @@ public final class SurfaceRiverService {
     }
 
     private static void fillLake(ChunkAccess chunk, BlockPos.MutableBlockPos pos, int x, int z,
-                                 RiverGeometry.Column c, int top, int floor, int liner, long seed, int scale) {
+                                 RiverGeometry.Column c, int top, int floor, int liner, long seed, int scale, int delta) {
         int bed = c.groundY(), water = c.waterY();
         boolean wet = water > bed;
         // A rim is a seal only. Retain the biome soil, exposed rock and small variations
@@ -264,7 +264,7 @@ public final class SurfaceRiverService {
         for (int y = liner; y <= cap; y++) {
             var existing = chunk.getBlockState(pos.set(x, y, z));
             if (wet && y == bed) {
-                var sediment = SurfaceRiverMaterials.lakeBed(existing, seed, x, z, scale, water - bed);
+                var sediment = SurfaceRiverMaterials.lakeBed(existing, seed, x, z, scale, water - bed, delta);
                 chunk.setBlockState(pos, sediment, false);
             } else if (y > floor || !existing.isFaceSturdy(chunk, pos, Direction.UP)
                     || !existing.getFluidState().isEmpty()) {

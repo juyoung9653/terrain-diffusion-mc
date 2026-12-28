@@ -5,7 +5,9 @@ import com.github.xandergos.terraindiffusionmc.pipeline.WetlandEcology;
 import com.github.xandergos.terraindiffusionmc.world.Realism;
 import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSources;
 import com.github.xandergos.terraindiffusionmc.world.WorldScaleManager;
+import com.github.xandergos.terraindiffusionmc.world.river.SurfaceRiverCurrents;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.tags.BiomeTags;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.WorldGenLevel;
@@ -25,6 +27,7 @@ import net.minecraft.world.level.material.Fluids;
 public final class EcoWetlandGroundcoverFeature extends Feature<NoneFeatureConfiguration> {
     private static final long REED_SALT = 0x5745545F52454544L;
     private static final long LILY_SALT = 0x5745545F4C494C59L;
+    private static final WetlandEcology.Weights RIVER_MARGIN = new WetlandEcology.Weights(0, 0, 0, .55f);
 
     public EcoWetlandGroundcoverFeature() {
         super(NoneFeatureConfiguration.CODEC);
@@ -36,6 +39,7 @@ public final class EcoWetlandGroundcoverFeature extends Feature<NoneFeatureConfi
         int scale = Realism.enabled(context.chunkGenerator()) ? WorldScaleManager.getCurrentScale() : 0;
         var source = scale > 0 ? TerrainDiffusionBiomeSources.find(context.chunkGenerator().getBiomeSource()) : null;
         int standScale = source != null && source.independentBiomes() ? scale : 0;
+        boolean layered = standScale > 0 && source.naturalTerrainProfile() >= 4 && source.ecologyShowcase().isEmpty();
         int startX = Math.floorDiv(context.origin().getX(), 16) * 16;
         int startZ = Math.floorDiv(context.origin().getZ(), 16) * 16;
         CoastalContext coastalSamples = new CoastalContext(context.chunkGenerator());
@@ -49,7 +53,8 @@ public final class EcoWetlandGroundcoverFeature extends Feature<NoneFeatureConfi
                 int z = startZ + localZ;
                 BlockPos bank = new BlockPos(x,
                         level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z), z);
-                NaturalEcology.SurfaceSample surface = NaturalEcology.surfaceSample(context.chunkGenerator(), x, z);
+                var surface = layered ? NaturalEcology.habitatSample(context.chunkGenerator(), x, z, standScale)
+                        : NaturalEcology.surfaceSample(context.chunkGenerator(), x, z);
                 if (surface == null || surface.terrainBiomeId() != 0 || surface.climate().biomeId() == 0) continue;
                 String biome = EcoGroundcoverFeature.ecologyPath(level, bank);
                 // Retain the existing bank plants on the Streams river overlay,
@@ -60,16 +65,25 @@ public final class EcoWetlandGroundcoverFeature extends Feature<NoneFeatureConfi
                         || EcoSurfaceFeature.intersectsStructureEnvelope(structures, bank.above())) continue;
                 EcologyClassifier.Sample sample = surface.climate();
                 WetlandEcology.Weights wetland = WetlandEcology.weights(sample);
-                if (wetland.total() > 0 && (biome == null || !PlantHabitat.isExtreme(biome))) {
+                // A carved channel can cross a dry climate tile. Only its recorded water
+                // may supply the missing riparian habitat, never an arbitrary dry column.
+                // RIVER_MARGIN's maximum reed/lily probabilities are both below .15.
+                boolean riverOnly = wetland.total() == 0;
+                if ((biome == null || !PlantHabitat.isExtreme(biome)) && (!riverOnly || layered
+                        && sample.temperature() > -3 && sample.moisture() > .4f
+                        && (FeatureEcologyMath.coordinateChance(level.getSeed(), x, z, REED_SALT, .15f)
+                        || FeatureEcologyMath.coordinateChance(level.getSeed(), x, z, LILY_SALT, .15f)))) {
                     float patch = Understory.patch(level.getSeed() ^ REED_SALT, x, z);
-                    changed |= placeLilyPad(level, x, z, sample, wetland, coastalSamples, patch);
-                    changed |= placeReed(level, bank, sample, wetland, patch);
+                    var habitat = riverOnly ? RIVER_MARGIN : wetland;
+                    changed |= placeLilyPad(level, x, z, sample, habitat, coastalSamples, patch, layered, riverOnly);
+                    changed |= placeReed(level, bank, sample, habitat, patch, layered, riverOnly);
                 }
                 if (scale > 0 && biome != null && PlantHabitat.allows(biome, FeatureEcologyMath.GroundcoverKind.MOSS)
                         && wetland.total() < .25f && level.getFluidState(bank).isEmpty())
-                    changed |= ForestLayers.decorate(level, bank, sample, scale, structures);
+                    changed |= ForestLayers.decorate(level, bank, sample, scale, layered && wetland.total() < .05f,
+                            surface.trace().slide(), structures);
                 if (biome != null && freeDryAir(level, bank))
-                    changed |= placeColony(level, bank, biome, surface, wetland, water, standScale);
+                    changed |= placeColony(level, bank, biome, surface, wetland, water, standScale, layered);
             }
         }
         return changed;
@@ -77,7 +91,7 @@ public final class EcoWetlandGroundcoverFeature extends Feature<NoneFeatureConfi
 
     private static boolean placeColony(WorldGenLevel level, BlockPos pos, String biome, NaturalEcology.SurfaceSample surface,
                                        WetlandEcology.Weights wetland, NaturalEcology.PlannedWaterLevels water,
-                                       int standScale) {
+                                       int standScale, boolean layered) {
         int x = pos.getX(), z = pos.getZ();
         var kind = Understory.colony(surface.climate(), wetland, surface.elevation(), level.getSeed(), x, z,
                 standScale > 0);
@@ -89,6 +103,10 @@ public final class EcoWetlandGroundcoverFeature extends Feature<NoneFeatureConfi
                 float draw = (FeatureEcologyMath.decorationSeed(level.getSeed(), x, z, 0x464C4F4F52L) >>> 40) * 0x1.0p-24f;
                 var replacement = stand.understory(kind, draw);
                 if (PlantHabitat.allows(biome, replacement)) kind = replacement;
+            }
+            if (layered && surface.climate().wetness() < .17f && surface.climate().marineInfluence() < .12f) {
+                kind = ForestLayers.colony(level, pos, biome, surface, standScale, kind);
+                if (kind == FeatureEcologyMath.GroundcoverKind.NONE) return false;
             }
         }
         if (water != null && FeatureEcologyMath.plannedWetlandGroundcoverFactor(
@@ -108,7 +126,7 @@ public final class EcoWetlandGroundcoverFeature extends Feature<NoneFeatureConfi
 
     private static boolean placeReed(WorldGenLevel level, BlockPos pos,
                                      EcologyClassifier.Sample sample,
-                                     WetlandEcology.Weights wetland, float patch) {
+                                     WetlandEcology.Weights wetland, float patch, boolean layered, boolean riverOnly) {
         float chance = Understory.bankChance(wetland, sample.temperature(), sample.slope(), patch, false);
         if (!FeatureEcologyMath.coordinateChance(level.getSeed(), pos.getX(), pos.getZ(), REED_SALT, chance))
             return false;
@@ -116,6 +134,13 @@ public final class EcoWetlandGroundcoverFeature extends Feature<NoneFeatureConfi
         BlockPos below = pos.below();
         if (!freeDryAir(level, pos) || !level.getFluidState(below).isEmpty()
                 || !reed.canSurvive(level, pos)) return false;
+        if (layered) {
+            float shelter = 0;
+            for (Direction direction : Direction.Plane.HORIZONTAL)
+                shelter = Math.max(shelter, waterSuitability(level, below.relative(direction), false, riverOnly));
+            if (!FeatureEcologyMath.coordinateChance(level.getSeed(), pos.getX(), pos.getZ(),
+                    REED_SALT, chance * shelter)) return false;
+        }
         if (!level.setBlock(pos, reed, 2)) return false;
         BlockPos upper = pos.above();
         if (patch > .50F && freeDryAir(level, upper) && reed.canSurvive(level, upper))
@@ -126,7 +151,7 @@ public final class EcoWetlandGroundcoverFeature extends Feature<NoneFeatureConfi
     private static boolean placeLilyPad(WorldGenLevel level, int x, int z,
                                         EcologyClassifier.Sample sample,
                                         WetlandEcology.Weights wetland,
-                                        CoastalContext coastalSamples, float patch) {
+                                        CoastalContext coastalSamples, float patch, boolean layered, boolean riverOnly) {
         float chance = Understory.bankChance(wetland, sample.temperature(), sample.slope(), patch, true);
         if (wetland.mangrove() > .02F)
             chance *= coastalSamples.sample(x, z, level.getSeed()).affinity(waterDepth(level, x, z));
@@ -137,8 +162,24 @@ public final class EcoWetlandGroundcoverFeature extends Feature<NoneFeatureConfi
         if (level.isOutsideBuildHeight(lilyPos) || !freeDryAir(level, lilyPos)) return false;
         var fluid = level.getFluidState(water);
         if (!fluid.is(Fluids.WATER) || !fluid.isSource() || !shallowStillWater(level, water)) return false;
+        if (layered && !FeatureEcologyMath.coordinateChance(level.getSeed(), x, z, LILY_SALT,
+                chance * waterSuitability(level, water, true, riverOnly))) return false;
         BlockState lily = Blocks.LILY_PAD.defaultBlockState();
         return lily.canSurvive(level, lilyPos) && level.setBlock(lilyPos, lily, 2);
+    }
+
+    /** Read only the carver's existing current and the remaining water after surface decoration. */
+    private static float waterSuitability(WorldGenLevel level, BlockPos water, boolean floating, boolean riverOnly) {
+        if (!level.getBlockState(water).is(Blocks.WATER)) return 0;
+        var entry = SurfaceRiverCurrents.get(level.getChunk(water), water.getX() & 15, water.getZ() & 15);
+        boolean river = entry != null && entry.waterY() == water.getY()
+                && level.getBlockState(water.atY(entry.bedY())).isSolid();
+        if (riverOnly && !river) return 0;
+        double speed = river ? Math.hypot(entry.flowX(), entry.flowZ())
+                : level.getFluidState(water).isSource() ? 0 : .65;
+        int depth = 1;
+        while (depth < 4 && level.getFluidState(water.below(depth)).is(Fluids.WATER)) depth++;
+        return ForestFloor.bankFactor(depth, speed, floating);
     }
 
     private static boolean shallowStillWater(WorldGenLevel level, BlockPos water) {

@@ -33,6 +33,7 @@ DEFAULT = (1.,) * 6
 CELL = struct.Struct(">ffhhh")
 WORLD = PIPELINE.parent / "world"
 KERNEL = PIPELINE / "RealisticTerrain.java"
+STRATA = PIPELINE / "RegionalStrata.java"
 
 
 def sha(data):
@@ -113,7 +114,7 @@ final class WorldScaleManager {
 }""", encoding="utf-8")
         before = time.perf_counter()
         subprocess.run([java / "javac", "--release", "21", "-encoding", "UTF-8", "-proc:none",
-                        "-cp", work, "-d", work, model, scale, KERNEL, WORLD / "HeightConverter.java",
+                        "-cp", work, "-d", work, model, scale, KERNEL, STRATA, WORLD / "HeightConverter.java",
                         WORLD / "OceanDepthProfile.java", HERE / "reliefReplay.java"], check=True)
         compiled = time.perf_counter()
         raw = subprocess.run([java / "java", "-Xmx128m", "-cp", work, "ReliefReplay"],
@@ -133,7 +134,7 @@ def capture(survey):
     return plan, run, halo, dict(planSha256=sha(plan_bytes), surveySha256=sha(run_bytes))
 
 
-def replay(survey=SURVEY, sights=SIGHTS, settings=DEFAULT):
+def replay(survey=SURVEY, sights=SIGHTS, settings=DEFAULT, profile=3):
     start = time.perf_counter()
     plan, run, halo, meta = capture(survey)
     surveys = {relative(survey): meta}
@@ -158,10 +159,10 @@ def replay(survey=SURVEY, sights=SIGHTS, settings=DEFAULT):
             jobs.append(job)
     if not jobs:
         raise ValueError("No camera windows overlap this survey")
-    header = struct.pack(">qi6fi", SEED, halo, *settings, len(jobs))
+    header = struct.pack(">qii6fi", SEED, halo, profile, *settings, len(jobs))
     data, seconds = execute(header + b"".join(jobs))
     current = sha(KERNEL.read_bytes())
-    same = current == run["sources"][KERNEL.name] and tuple(settings) == DEFAULT
+    same = profile == 3 and current == run["sources"][KERNEL.name] and tuple(settings) == DEFAULT
     offset = 0
     for info in sites.values():
         if not info["covered"]:
@@ -193,10 +194,10 @@ def replay(survey=SURVEY, sights=SIGHTS, settings=DEFAULT):
         raise ValueError("Unexpected replay length")
     seconds["kernel"] = sum(s.get("kernelMs", 0) for s in sites.values()) / 1000
     seconds["total"] = time.perf_counter()-start
-    return dict(kind="native-relief-replay", seed=str(SEED), scale=1, profile=3, metresPerBlock=30,
+    return dict(kind="native-relief-replay", seed=str(SEED), scale=1, profile=profile, baselineProfile=3, metresPerBlock=30,
                 seaLevel=63, seaY=62, halo=halo, settings=dict(zip(SETTINGS, settings)),
                 survey=relative(survey), surveys=surveys, **meta,
-                kernelSha256=current, baselineKernelSha256=run["sources"][KERNEL.name],
+                kernelSha256=current, strataSha256=sha(STRATA.read_bytes()), baselineKernelSha256=run["sources"][KERNEL.name],
                 heightConverterSha256=sha((WORLD / "HeightConverter.java").read_bytes()),
                 seconds=seconds, sites=sites)
 
@@ -205,12 +206,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--survey", type=Path, default=SURVEY)
     parser.add_argument("--output", type=Path, default=OUTPUT)
+    parser.add_argument("--profile", type=int, choices=(3, 4, 5), default=3)
     parser.add_argument("--settings", nargs=6, type=float, default=DEFAULT, metavar=SETTINGS)
     args = parser.parse_args()
     if (args.output.suffix != ".json" or args.output.resolve() == SIGHTS.resolve()
             or any(args.output.resolve().is_relative_to(folder.resolve()) for folder in (args.survey, SURVEY, FILL))):
         parser.error("Write to a separate JSON output outside the source surveys")
-    result = replay(args.survey, SIGHTS, args.settings)
+    if args.profile >= 4 and args.output.resolve() == OUTPUT.resolve():
+        parser.error("Use --output for a separate profile 4 or 5 replay")
+    result = replay(args.survey, SIGHTS, args.settings, args.profile)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.output.parent) as tmp:
         out = Path(tmp) / "relief.json"

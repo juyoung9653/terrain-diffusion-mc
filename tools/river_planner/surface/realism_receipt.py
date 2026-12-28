@@ -1,5 +1,12 @@
-"""Shared checks for newly generated infinite profile-3 surface-river worlds."""
+"""Shared checks for newly generated infinite profile-3/4/5 surface-river worlds."""
 from collections import Counter
+import json
+
+# A dedicated ID prevents the built-in independent pack overriding the probe's
+# selected biome profile and dimension when the server resolves its level type.
+PROBE_ID = 'terrain-diffusion-mc:td_surface_probe'
+PROBE_PRESET = ('world/datapacks/td-probe-world-preset/data/terrain-diffusion-mc/'
+                'worldgen/world_preset/td_surface_probe.json')
 
 MINERALS = tuple("terrain-diffusion-mc:" + name for name in ("rock_salt", "native_sulfur", "gypsum"))
 REALISM_KEYS = ("stillWaterInRiverChunks", "geologyPoints", "geologySites", "geology", "lakeFound",
@@ -11,10 +18,23 @@ def require(ok, reason):
         raise ValueError(reason)
 
 
+def probe_preset(run, profile, scale):
+    lines = (run / 'server.properties').read_text(encoding='utf-8').splitlines()
+    # Minecraft escapes the colon when it rewrites server.properties.
+    types = [line.split('=', 1)[1].replace(r'\:', ':') for line in lines if line.startswith('level-type=')]
+    require(types == [PROBE_ID], '독립형 시험 서버 전용 월드 유형이 필요합니다.')
+    settings = json.loads((run / PROBE_PRESET).read_bytes())
+    overworld = settings['dimensions']['minecraft:overworld']
+    require(overworld['type'] == f'terrain-diffusion-mc:terrain_diffusion_scale_{scale}'
+            and overworld['generator']['biome_source']['biome_profile'] == profile,
+            '시험 월드의 배율이나 독립형 설정이 요청과 다릅니다.')
+    return settings
+
+
 def validate(data):
     """Both phases must independently contain the measured blocks, even when counts are zero."""
-    require(data["version"] == 10 and data["naturalProfile"] == 3 and data["tickingTicks"] >= 100,
-            "버전 10 프로필 3의 100틱 검사 자료가 필요합니다.")
+    require((data["version"], data["naturalProfile"]) in ((10, 3), (11, 4), (11, 5)) and data["tickingTicks"] >= 100,
+            "설정 3에는 강 버전 10, 설정 4와 5에는 강 버전 11로 100틱을 검사한 자료가 필요합니다.")
     require(data["stillWaterInRiverChunks"] >= 0, "호수와 강을 분리한 수치가 없습니다.")
     sites = {tuple(pair) for pair in data["geologySites"]}
     required = {tuple(pair) for pair in data["sites"]}
@@ -22,6 +42,10 @@ def validate(data):
     rows = data["geology"]
     require(sites and required <= sites and len(rows) == len(sites) == len(data["geologySites"])
             and sites == {(r["cx"],r["cz"]) for r in rows}, "지하 조사 청크가 빠졌습니다.")
+    if data['naturalProfile'] >= 4:
+        survey = data['surfaceCensus']
+        require(survey['columns'] == len(sites) * 256 and survey['blocks'] and survey['unsupported'] == 0
+                and 0 <= survey['plants'] <= sum(survey['blocks'].values()), '지표·식물 검사 실패')
     ores, minerals = Counter(), Counter()
     for row in rows:
         low, high = row["minY"], row["maxY"]

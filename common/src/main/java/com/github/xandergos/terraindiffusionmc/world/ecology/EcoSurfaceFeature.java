@@ -61,6 +61,7 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
         int reliefScale = Realism.enabled(generator) ? WorldScaleManager.getCurrentScale() : 0;
         var source = reliefScale > 0 ? TerrainDiffusionBiomeSources.find(generator.getBiomeSource()) : null;
         boolean independent = source != null && source.independentBiomes();
+        int naturalProfile = independent ? source.naturalTerrainProfile() : 0;
         int startX = context.origin().getX();
         int startZ = context.origin().getZ();
         BoundedSurfaceSampler boundarySamples = new BoundedSurfaceSampler();
@@ -160,12 +161,12 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
                     if (ice.thickness() > 0 && placeGlacialCap(level, top, ice, protectedStructurePieces, reliefScale > 0)) {
                         changed = true;
                         if (upland && ice.cap() == GlacialSurface.Cap.MORAINE)
-                            WeatheredSurface.shape(level, top, surfaceSample, reliefScale, protectedStructurePieces);
+                            WeatheredSurface.shape(level, top, surfaceSample, reliefScale, protectedStructurePieces, false, naturalProfile);
                         continue;
                     }
                 }
                 if (upland && WeatheredSurface.rock(surface)) {
-                    changed |= WeatheredSurface.shape(level, top, surfaceSample, reliefScale, protectedStructurePieces);
+                    changed |= WeatheredSurface.shape(level, top, surfaceSample, reliefScale, protectedStructurePieces, false, naturalProfile);
                     continue;
                 }
                 if (!isExposedSoil(surface, true)) continue;
@@ -225,7 +226,7 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
                     if (material == FeatureEcologyMath.SurfaceMaterial.SAND) {
                         changed |= placeSupportedSand(level, top, allowImmersiveWeatheringSandySoil);
                         if (upland && nearbyWaterLevel == 0 && sample.marineInfluence() < .05f)
-                            changed |= WeatheredSurface.shape(level, top, surfaceSample, reliefScale, protectedStructurePieces);
+                            changed |= WeatheredSurface.shape(level, top, surfaceSample, reliefScale, protectedStructurePieces, false, naturalProfile);
                     } else if (dryGravelShore) {
                         changed |= placeSupportedMineral(level, top, Blocks.GRAVEL.defaultBlockState(), Blocks.STONE.defaultBlockState());
                     } else {
@@ -245,7 +246,7 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
                         changed |= replace(level, top, target);
                         if (upland && !preserveMineralShore && nearbyWaterLevel == 0)
                             changed |= WeatheredSurface.shape(level, top, surfaceSample, reliefScale,
-                                    protectedStructurePieces, independent);
+                                    protectedStructurePieces, independent, naturalProfile);
                     }
                 }
                 // A neighbouring patch can arrive before this chunk paints its soil.

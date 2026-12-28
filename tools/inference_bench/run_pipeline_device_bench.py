@@ -75,7 +75,7 @@ def main() -> int:
         source_hashes = {}
         for name in ("WorldPipeline.java", "PipelineModels.java", "CudaMemoryPlan.java", "OnnxModel.java", "WorldPipelineModelConfig.java",
                      "SyntheticMapFactory.java", "ExternalConditioningMap.java",
-                     "RealisticTerrain.java", "RealisticTerrainClimate.java", "MountainRelief.java"):
+                     "RealisticTerrain.java", "RegionalStrata.java", "RealisticTerrainClimate.java", "MountainRelief.java"):
             source_hashes[name] = sha(production / name)
             text = (production / name).read_text(encoding="utf-8")
             if name == "OnnxModel.java":

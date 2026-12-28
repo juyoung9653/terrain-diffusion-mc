@@ -61,7 +61,7 @@ public final class WorldSurfaceRiverState {
         Path world = level.getServer().getWorldPath(LevelResource.ROOT);
         Path directory = world.resolve("data/terrain_diffusion_surface_rivers");
         boolean fresh = Files.notExists(directory, LinkOption.NOFOLLOW_LINKS);
-        boolean realism = source.naturalTerrainProfile() == 3;
+        boolean realism = source.naturalTerrainProfile() >= 3;
         boolean defaultSurface = realism && !streamsPresent && !WorldRiverPreviewState.settings(level).enabled();
         if (fresh && (!newWorld || !Boolean.parseBoolean(System.getProperty("td.rivers.surface",
                 Boolean.toString(defaultSurface))))) return;

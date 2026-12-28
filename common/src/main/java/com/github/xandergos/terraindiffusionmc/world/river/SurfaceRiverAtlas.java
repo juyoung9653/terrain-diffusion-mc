@@ -70,6 +70,7 @@ final class SurfaceRiverAtlas implements AutoCloseable {
                 return new RiverGeometry.Column(true, bank, Integer.MIN_VALUE, original, 0, rim - 2);
             }
             int bed = Math.min(level - 1, flowing ? river.groundY() : original);
+            if (!flowing) bed = lakes.deltaBed(bx, bz, bed, level);
             return new RiverGeometry.Column(true, bed, level, original, 0, bed - 2);
         }
 
@@ -141,8 +142,9 @@ final class SurfaceRiverAtlas implements AutoCloseable {
             for (int j = 0; j < STORED_SIDE; j++) for (int i = 0; i < STORED_SIDE; i++) {
                 meters[j * STORED_SIDE + i] = (short) input.meters(x + i - 1, z + j - 1);
             }
-            var lakes = version() == SurfaceRiverTiles.LAKES
-                    ? SurfaceLakes.plan(x, z, CORE, store.settings.scale(), input) : SurfaceLakes.EMPTY;
+            var lakes = version() >= SurfaceRiverTiles.LAKES
+                    ? SurfaceLakes.plan(x, z, CORE, store.settings.scale(), input,
+                            version() >= SurfaceRiverTiles.DELTAS) : SurfaceLakes.EMPTY;
             Core core = new Core(x, z, store.settings, height, meters, plan, lakes);
             sourceNanos += input.sourceTime;
             planningNanos += System.nanoTime() - start - input.sourceTime;

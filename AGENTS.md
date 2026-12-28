@@ -77,8 +77,13 @@ of duplicating them here.
 
 ## Review evidence and avoid repeated work
 
-- For terrain and vegetation, default to the [offline simulation](README.md#offline-simulation-review).
-  Present the interactive block comparison with matched views and its limits.
+- For terrain, surface blocks and vegetation, including new profiles, deliver
+  the [interactive 3D block simulation](README.md#offline-simulation-review)
+  first. Give the player a browser link to the working viewer. Verify rotation,
+  zoom and switching the requested before/after pair at the same coordinates
+  and camera. Flat maps, cross sections and numbers are supplementary.
+  If the comparison is unsupported, adapt the simulation or obtain the missing
+  matching inputs. Explain any remaining gaps to the player.
   Keep saved observations, predictions and live checks separate. A simulation
   does not replace integration evidence. Only the supported independent forest
   iteration can use a player-approved simulation as release visual evidence.

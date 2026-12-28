@@ -1,9 +1,10 @@
-"""Build an offline interactive terrain and tree comparison. No game or Gradle process."""
+"""저장된 시험 월드의 설정 3과 4를 3D 블록으로 비교합니다. 게임을 실행하지 않습니다."""
 from __future__ import annotations
 
 import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 import hashlib
 import io
 import json
@@ -19,7 +20,7 @@ ROOT = HERE.parents[1]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT)]
 from biome_review import contract, simulation
 from build_evidence import input_fingerprint, source_fingerprint
-from tools.realism.preview import climate as weather, forest as trees, relief as terrain, wide
+from tools.realism.preview import block_view, climate as weather, forest as trees, profile_blocks, relief as terrain, wide
 
 OUT = ROOT / simulation.BASE
 PREVIEW = HERE / "preview"
@@ -69,7 +70,7 @@ def render_html(blocks, forest, relief, climate=None):
 def write_once(path, data):
     if path.exists():
         if path.read_bytes() != data:
-            raise ValueError(f"Existing review has different contents: {path}")
+            raise ValueError(f"이미 저장한 비교 자료가 바뀌었습니다. {path}")
         return
     path.parent.mkdir(exist_ok=True, parents=True)
     with path.open("xb") as stream:
@@ -104,7 +105,7 @@ def stage_key(name, files, blocks=None):
                           *(Path(identity["files"][k]["path"]) for k in ("baseline", "forest", "blocks"))))
         return digest(stream.getvalue() + encoded(model_inputs).encode() + input_fingerprint(ROOT, tuple(paths)).encode())
     else:
-        paths = [script, PREVIEW / "reliefReplay.java", terrain.KERNEL, terrain.SIGHTS,
+        paths = [script, PREVIEW / "reliefReplay.java", terrain.KERNEL, terrain.STRATA, terrain.SIGHTS,
                  terrain.WORLD / "HeightConverter.java", terrain.WORLD / "OceanDepthProfile.java"]
         for source in (terrain.SURVEY, terrain.FILL):
             paths.extend((source / "plan.json", source / "run.json"))
@@ -264,11 +265,87 @@ def experiment_record(source, tools, extra, stamps, html):
                 toolsFingerprint=tools, inputs=stamps, reference=extra, htmlSha256=contract.digest(html))
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+def probe_summary(run, source):
+    """Shortlist only. The extractor verifies the selected pair against the actual saves."""
+    phases = []
+    for prefix, phase in (("fresh-", "fresh"), ("", "restart")):
+        stamp = json.loads((run / (prefix + "validation-evidence.json")).read_bytes())
+        if (stamp["sourceFingerprint"] != source or stamp["success"] is not True
+                or stamp["processExit"] != 0 or stamp["probeStatus"] != "success"):
+            return None
+        data = json.loads((run / "world" / f"surface-{phase}.json").read_bytes())
+        if (data["success"] is not True or data["phase"] != phase or data["naturalProfile"] not in profile_blocks.DEFAULT_PAIR
+                or data["geologyPoints"] != list(profile_blocks.SITES.values())):
+            return None
+        phases.append(data)
+    fresh, restart = phases
+    manifest = json.loads((run / "input-manifest.json").read_bytes())
+    if not all(fresh[k] == restart[k] == manifest[k] for k in ("naturalProfile", "seed", "scale")):
+        return None
+    # The profile changes the preset hash. Keep every other mod, model and setting.
+    del manifest["naturalProfile"], manifest["sha256"][profile_blocks.PRESET]
+    key = encoded([manifest, fresh["order"], restart["order"]])
+    return restart["naturalProfile"], key, datetime.fromisoformat(stamp["finished"]).timestamp()
+
+
+def latest_pair():
+    """Use the current profile and its immediate predecessor, never an unrelated experiment."""
+    source = source_fingerprint(ROOT)
+    previous, current = profile_blocks.DEFAULT_PAIR
+    runs = {previous: {}, current: {}}
+    for path in (ROOT / "build/structure-density").glob("*/fresh-validation-evidence.json"):
+        try:
+            candidate = probe_summary(path.parent, source)
+        except (OSError, ValueError, KeyError, TypeError):
+            continue  # An unfinished or unrelated diagnostic is not a candidate.
+        if candidate:
+            profile, key, finished = candidate
+            row = (finished, path.parent)
+            runs[profile][key] = max(row, runs[profile].get(key, row))
+    common = runs[previous].keys() & runs[current].keys()
+    if not common:
+        raise ValueError("현재 코드로 같은 곳을 조사한 설정 4와 5의 새 월드·재시작 검사 결과가 없습니다.")
+    key = max(common, key=lambda k: (runs[current][k], runs[previous][k]))
+    return runs[previous][key][1], runs[current][key][1]
+
+
+def compare_blocks(pair):
+    before, after = pair or latest_pair()
+    blocks = profile_blocks.collect(before, after)
+    page = block_view.render_html(blocks).encode("utf-8")
+    record = dict(kind="profile-block-preview", schema=1, sourceFingerprint=blocks["sourceFingerprint"],
+                  profiles=blocks["profiles"], seed=blocks["seed"], scale=blocks["scale"],
+                  inputs=blocks["inputs"], htmlSha256=digest(page))
+    raw = encoded(record).encode("utf-8")
+    folder = OUT / "reviews" / digest(raw)[:20]
+    html = folder / "review.html"
+    write_once(html, page)
+    write_once(folder / "experiment.json", raw)
+    old, new = blocks["profiles"]
+    print(f"설정 {old} {before.name} → 설정 {new} {after.name} · 저장한 블록 비교 실험")
+    print("3D 블록 화면", html.relative_to(ROOT))
+    return 0
+
+
+def main(argv=None, *, prog=None):
+    parser = argparse.ArgumentParser(prog=prog, description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--pair", nargs=2, type=Path, metavar=("BEFORE", "AFTER"),
+                      help="설정 4와 5 또는 3과 4의 서버 시험 폴더를 순서대로 지정합니다.")
+    mode.add_argument("--climate", action="store_true", help="기존 기후·숲 실험을 실행합니다.")
     parser.add_argument("--refresh", choices=(*STAGES, "climate"), action="append", default=[],
-                        help="Force one step of the terrain, climate or forest simulation. May be repeated.")
+                        help="기후·숲 실험에서 지정한 단계를 다시 계산합니다. 여러 번 쓸 수 있습니다.")
     args = parser.parse_args(argv)
+    if args.pair and args.refresh:
+        parser.error("--refresh는 기후·숲 실험에서만 쓸 수 있습니다.")
+    if not args.climate and not args.refresh:
+        try:
+            return compare_blocks(args.pair)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            reason = str(exc)
+            if not isinstance(exc, ValueError) or reason.partition(":")[0].isascii():
+                reason = "저장된 시험 자료를 읽을 수 없거나 현재 코드와 다릅니다."
+            parser.exit(2, f"{reason}\n검사를 마친 두 시험 폴더를 --pair 설정4폴더 설정5폴더로 지정하세요.\n")
     start = time.perf_counter()
     required = [OUT / name for name in ("vegetation-base.json", "canopy.json", "independent.json")]
     required.extend(folder / name for folder in (terrain.SURVEY, terrain.FILL) for name in ("plan.json", "run.json"))

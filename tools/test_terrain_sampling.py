@@ -30,9 +30,10 @@ final class WorldPipeline {
     static volatile boolean wetlandFixture;
     static volatile boolean coldPlateau;
     private long seed;
-    WorldPipeline(long seed, PipelineModels models, int profile) { this.seed = seed; }
+    private int profile;
+    WorldPipeline(long seed, PipelineModels models, int profile) { setSeed(seed, profile); }
     WorldPipeline riverInputs() { return this; }
-    void setSeed(long seed, int profile) { this.seed = seed; }
+    void setSeed(long seed, int profile) { this.seed = seed; this.profile = profile; }
     void enableDecoderDiskCache() {}
     void close() {}
     long getTotalComputedWindowCount() { return calls.get(); }
@@ -70,6 +71,13 @@ final class WorldPipeline {
         return (float)(Math.sin(z*.031)*450+Math.cos(x*.047)*280
                 + (requestZ % 7) * .13 + (requestX % 11) * .17
                 + h * .019 + w * .021 + seed * 10);
+    }
+    float[][] surface(int i,int j,int ei,int ej,boolean climate,boolean trace) {
+        float[][] fields=get(i,j,ei,ej,climate);
+        if (profile < 4 || !climate || !trace) return fields;
+        float[] packed = new float[(ei-i)*(ej-j)];
+        for(int z=i;z<ei;z++) for(int x=j;x<ej;x++) packed[(z-i)*(ej-j)+x-j]=0x100000 | ((x & 15)<<4) | (z & 15);
+        return new float[][]{fields[0],fields[1],packed};
     }
     float[][] get(int i,int j,int ei,int ej,boolean climate) {
         calls.incrementAndGet();
@@ -115,7 +123,7 @@ def _check_river_pipeline(java_home, run):
     src = ROOT / "common/src/main/java" / PACKAGE
     with tempfile.TemporaryDirectory(prefix="td-river-order-") as work:
         sources = sorted((src / "infinitetensor").glob("*.java"))
-        for name in ("WorldPipeline", "RealisticTerrain", "RealisticTerrainClimate", "MountainRelief", "EDMScheduler", "GaussianNoisePatch", "PortableRng",
+        for name in ("WorldPipeline", "RealisticTerrain", "RegionalStrata", "RealisticTerrainClimate", "MountainRelief", "EDMScheduler", "GaussianNoisePatch", "PortableRng",
                      "LaplacianUtils", "ExactLaplacianCrop", "BroadEcologyClimate"):
             sources.append(src / "pipeline" / (name + ".java"))
         for name in ("org/slf4j/Logger.java", "org/slf4j/LoggerFactory.java",
@@ -134,10 +142,11 @@ def _check_river_pipeline(java_home, run):
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("--java-home",type=Path,default=Path("C:/Program Files/Java/jdk-21"))
+    parser.add_argument("--work-dir", type=Path, default=ROOT/"build/chunk-performance/provider-tests")
     parser.add_argument("--gson", type=Path, help="Also test the explorer HTTP routes with the game's Gson JAR")
     parser.add_argument("--benchmark",action="store_true",help="Also compare warmed provider lookup with recent-tile cache disabled/enabled in separate JVMs")
     args=parser.parse_args()
-    target=ROOT/"build/chunk-performance/provider-tests"
+    target=args.work_dir
     generated=target/"fixture-src"
     receipt=target/"validation.txt"
     target.mkdir(parents=True,exist_ok=True)
@@ -153,7 +162,7 @@ def main():
     sources=[]
     for name,text in STUBS.items():
         path=generated/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_text(text,encoding="utf-8");sources.append(path)
-    for name in ("LocalTerrainProvider","InferenceExecutor","DirectionalTileFocus","ExactTerrainSampling","ElevationDetail","EcologyData","EcologyDataCache","FastNoiseLite","LaplacianUtils",
+    for name in ("LocalTerrainProvider","RealisticTerrain","RegionalStrata","InferenceExecutor","DirectionalTileFocus","ExactTerrainSampling","ElevationDetail","EcologyData","EcologyDataCache","FastNoiseLite","LaplacianUtils",
                  "BiomeClassifier","TerralithBiomeClassifier","MacroBiomeContext","BroadEcologyClimate","EcologyClassifier","WetlandEcology","WetlandTerrain",
                  "ShoreClassifier","ShoreContext","EcologyShowcaseProfile","FreshwaterPlanOutline"):
         sources.append(ROOT/"common/src/main/java"/PACKAGE/"pipeline"/(name+".java"))

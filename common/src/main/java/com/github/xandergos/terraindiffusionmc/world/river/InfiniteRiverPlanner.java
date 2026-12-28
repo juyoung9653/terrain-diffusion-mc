@@ -39,13 +39,13 @@ public final class InfiniteRiverPlanner {
         if (scale < 1 || scale > 6 || spacing != 16 && spacing != 32 && spacing != 64
                 || size <= 0 || size > 8192 || size % spacing != 0
                 || originX % spacing != 0 || originZ % spacing != 0 || terrain.resolution() <= 0
-                || version < SurfaceRiverTiles.FIRST_INFINITE || version > SurfaceRiverTiles.LAKES)
+                || version < SurfaceRiverTiles.FIRST_INFINITE || version > SurfaceRiverTiles.DELTAS)
             throw new IllegalArgumentException("Expected a grid-aligned native region and scale 1..6");
         return new InfiniteRiverPlanner(originX, originZ, size, spacing, scale, terrain, version, seed).build();
     }
 
     private final Terrain terrain;
-    private final boolean improved, naturalBed, gentleShore, shapedChannel, refinedChannel, variedBanks;
+    private final boolean improved, naturalBed, gentleShore, shapedChannel, refinedChannel, variedBanks, bendBars;
     private final long seed;
     private final int ox, oz, size, step, scale, res, n, margin, flood, flats, horizon;
     private final int[] height, level, down, main, age, contributors, dx, dz, neighbours;
@@ -60,6 +60,7 @@ public final class InfiniteRiverPlanner {
         this.shapedChannel = version >= 7;
         this.refinedChannel = version >= 8;
         this.variedBanks = version >= 9;
+        this.bendBars = version >= SurfaceRiverTiles.DELTAS;
         this.seed = seed;
         this.ox = x - HALO;
         this.oz = z - HALO;
@@ -583,6 +584,6 @@ public final class InfiniteRiverPlanner {
         }
         return SurfaceRiverPlan.region((ox + HALO) * scale, (oz + HALO) * scale, size * scale,
                 scale, segments, paths, longest, longestCurve, hydraulics, naturalBed, gentleShore, shapedChannel,
-                refinedChannel, variedBanks, seed);
+                refinedChannel, variedBanks, bendBars, seed);
     }
 }

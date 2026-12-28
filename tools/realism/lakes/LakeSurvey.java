@@ -35,7 +35,7 @@ public final class LakeSurvey implements InfiniteRiverPlanner.Terrain {
         for (int i = 0; i < tiles.length; i++) tiles[i] = store.get(tx + i % 6, tz + i / 6);
         int scale = store.settings.scale();
         long start = System.nanoTime();
-        var map = SurfaceLakes.plan(left, top, CORE, scale, this);
+        var map = SurfaceLakes.plan(left, top, CORE, scale, this, store.version >= DELTAS);
         double millis = (System.nanoTime() - start) * 1e-6;
         int wet = 0, land = 0;
         for (int z = top; z < top + CORE; z++) for (int x = left; x < left + CORE; x++) {
@@ -57,8 +57,8 @@ public final class LakeSurvey implements InfiniteRiverPlanner.Terrain {
 
     public static void main(String[] args) throws IOException {
         var probe = new LakeSurvey(Path.of(args[0]), new Settings(Long.parseLong(args[1]),
-                Integer.parseInt(args[2]), Integer.parseInt(args[3]), Integer.parseInt(args[4]), 3));
-        for (int i = 5; i < args.length; i+=2) probe.scan(Integer.parseInt(args[i]), Integer.parseInt(args[i+1]));
+                Integer.parseInt(args[2]), Integer.parseInt(args[3]), Integer.parseInt(args[4]), Integer.parseInt(args[5])));
+        for (int i = 6; i < args.length; i+=2) probe.scan(Integer.parseInt(args[i]), Integer.parseInt(args[i+1]));
         if (probe.store.generated != 0) throw new AssertionError();
     }
 }

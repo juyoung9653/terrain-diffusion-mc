@@ -60,7 +60,7 @@ public record AtmosphereSync(int x, int z, int scale, AtmosphereMath.Air air, lo
         var connection = (ICommonPacketListener) player.connection;
         if (level.dimension() != Level.OVERWORLD || !connection.hasChannel(TYPE)) return;
         var source = TerrainDiffusionBiomeSources.find(level.getChunkSource().getGenerator().getBiomeSource());
-        if (source == null || source.naturalTerrainProfile() != 3 || !source.ecologyShowcase().isEmpty()) return;
+        if (source == null || source.naturalTerrainProfile() < 3 || !source.ecologyShowcase().isEmpty()) return;
         int x = player.getBlockX(), z = player.getBlockZ(), scale = WorldScaleManager.getCurrentScale();
         int y = height(level, x, z, Integer.MIN_VALUE);
         if (y == Integer.MIN_VALUE) return;

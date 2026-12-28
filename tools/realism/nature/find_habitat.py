@@ -25,7 +25,7 @@ def predict(stands=False):
             if hashlib.sha256(path.read_bytes()).hexdigest() != hashes[path.name]:
                 raise ValueError(path)
         params.extend([SURVEY / (grid["name"] + "-3.f32"), *(str(grid[k]) for k in ("x", "z", "size"))])
-    pipeline = ("FastNoiseLite BroadEcologyClimate RealisticTerrain BiomeClassifier EcologyClassifier "
+    pipeline = ("FastNoiseLite BroadEcologyClimate RealisticTerrain RegionalStrata BiomeClassifier EcologyClassifier "
                 "ShoreContext ShoreClassifier WetlandEcology WetlandTerrain MacroBiomeContext ElevationDetail "
                 "TerralithBiomeClassifier").split()
     with tempfile.TemporaryDirectory(dir=HERE) as temp:

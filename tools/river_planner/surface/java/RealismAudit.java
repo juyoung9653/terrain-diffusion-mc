@@ -6,6 +6,7 @@ import com.github.xandergos.terraindiffusionmc.world.river.RiverGeometry.Column;
 import com.github.xandergos.terraindiffusionmc.world.river.SurfaceLakes.Lake;
 import com.github.xandergos.terraindiffusionmc.world.river.SurfaceRiverCurrents;
 import com.github.xandergos.terraindiffusionmc.world.river.SurfaceRiverService;
+import com.github.xandergos.terraindiffusionmc.world.river.WorldSurfaceRiverState;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.level.ServerLevel;
@@ -31,7 +32,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
 
-/** Version 10 only. The planner determines where to look, never what the game actually placed. */
+/** Versions 10 and 11. The planner determines where to look, never what the game actually placed. */
 final class RealismAudit {
     private record Water(int x, int z, int bed, int water) {}
     private record Bank(int x, int z, int low, int high, int outerX, int outerZ) {}
@@ -94,12 +95,14 @@ final class RealismAudit {
             throw new AssertionError("No still-water lake centred at " + Arrays.toString(requested));
         for (int i = 0; i < geology.length; i += 2) {
             audit.geologyPoints.add(List.of(geology[i],geology[i+1]));
-            audit.extra.add(new ChunkPos(geology[i] >> 4,geology[i+1] >> 4));
+            // Match the explicit sampling window and traversal order across independent profiles.
+            for (int dz=-1; dz<=1; dz++) for (int dx=-1; dx<=1; dx++)
+                audit.extra.add(new ChunkPos((geology[i] >> 4) + dx, (geology[i+1] >> 4) + dz));
         }
         audit.extra.removeAll(rivers);
         audit.all.addAll(rivers);
         audit.all.addAll(audit.extra);
-        System.out.println("[TD-SURFACE] v10 lake=" + audit.lake + " wet=" + audit.wet.size()
+        System.out.println("[TD-SURFACE] lake=" + audit.lake + " wet=" + audit.wet.size()
                 + " banks=" + audit.banks.size() + " extra chunks=" + audit.extra);
         return audit;
     }
@@ -164,6 +167,36 @@ final class RealismAudit {
         // This is a block census after 100 actual ticking ticks, not feature placement telemetry.
         var geology = all.stream().map(c -> scan(chunk(level,c.x,c.z))).toList();
         report.put("geology",geology);
+        if (WorldSurfaceRiverState.version(level) >= 11) {
+            var counts = new TreeMap<String,Integer>();
+            int plants = 0, unsupported = 0;
+            for (var c : all) {
+                var chunk = chunk(level,c.x,c.z);
+                var pos = new BlockPos.MutableBlockPos();
+                for (int z=c.getMinBlockZ(); z<=c.getMaxBlockZ(); z++)
+                    for (int x=c.getMinBlockX(); x<=c.getMaxBlockX(); x++) {
+                        int ground = chunk.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z);
+                        for (int y=Math.max(chunk.getMinBuildHeight(),ground-4);
+                             y<=Math.min(ground+3,chunk.getMaxBuildHeight()-1); y++) {
+                            var state = chunk.getBlockState(pos.set(x,y,z));
+                            if (state.isAir()) continue;
+                            counts.merge(name(state),1,Integer::sum);
+                            // Only plants whose survival checks are confined to this column.
+                            if (state.getBlock() instanceof net.minecraft.world.level.block.SaplingBlock
+                                    || state.is(net.minecraft.world.level.block.Blocks.FERN)
+                                    || state.is(net.minecraft.world.level.block.Blocks.LARGE_FERN)
+                                    || state.is(net.minecraft.world.level.block.Blocks.MOSS_CARPET)
+                                    || state.is(net.minecraft.world.level.block.Blocks.LILY_PAD)) {
+                                plants++;
+                                if (!state.canSurvive(level,pos)) unsupported++;
+                            }
+                        }
+                    }
+            }
+            report.put("surfaceCensus", Map.of("columns",all.size()*256, "blocks",counts,
+                    "plants",plants, "unsupported",unsupported));
+            if (unsupported > 0) throw new AssertionError("Unsupported ground cover: " + unsupported);
+        }
         if (lake == null) return;
         Observation last = measure(level);
         report.put("lakeFinal",last);

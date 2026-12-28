@@ -31,7 +31,8 @@ NEIGHBOURS = ((1, 0), (-1, 0), (0, 1), (0, -1))
 
 def expected_beds(seed, positions):
     src = p.ROOT / "common/src/main/java/com/github/xandergos/terraindiffusionmc"
-    files = [src / "pipeline/RealisticTerrain.java", src / "world/geology/GeologyModel.java",
+    files = [src / "pipeline/RealisticTerrain.java", src / "pipeline/RegionalStrata.java",
+             src / "world/geology/GeologyModel.java",
              src / "world/geology/RockColumn.java", HERE / "BedProbe.java"]
     hashes = {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in files}
     homes = [Path(os.environ.get("JAVA_HOME", "")),

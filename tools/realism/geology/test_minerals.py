@@ -87,7 +87,8 @@ def model():
     with tempfile.TemporaryDirectory(prefix='td-minerals-', dir=HERE) as output:
         files = [SOURCE / f'world/geology/{s}.java' for s in ('GeologyModel', 'RockColumn', 'OreAffinity')]
         subprocess.run([javac, '--release', '21', '-encoding', 'UTF-8', '-d', output, *files,
-                        SOURCE / 'pipeline/RealisticTerrain.java', HERE / 'MineralTest.java'], check=True)
+                        SOURCE / 'pipeline/RealisticTerrain.java', SOURCE / 'pipeline/RegionalStrata.java',
+                        HERE / 'MineralTest.java'], check=True)
         subprocess.run([Path(javac).with_name('java'), '-ea', '-cp', output,
                         'com.github.xandergos.terraindiffusionmc.world.geology.MineralTest'], check=True)
 

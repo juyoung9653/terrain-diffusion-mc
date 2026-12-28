@@ -31,14 +31,9 @@ final class WeatheredSurface {
                 || state.is(Blocks.COARSE_DIRT) || state.is(Blocks.PODZOL);
     }
 
+    /** Only a natural soil palette can grow a soil mantle. Stone, moraine and sand retain their own caps. */
     static boolean shape(WorldGenLevel level, BlockPos top, NaturalEcology.SurfaceSample surface,
-                         int scale, List<StructureProtection> structures) {
-        return shape(level, top, surface, scale, structures, false);
-    }
-
-    /** Only the natural soil palette pass opts in. Existing stone, moraine and sand use the original path. */
-    static boolean shape(WorldGenLevel level, BlockPos top, NaturalEcology.SurfaceSample surface,
-                         int scale, List<StructureProtection> structures, boolean independentSoil) {
+                         int scale, List<StructureProtection> structures, boolean independentSoil, int naturalProfile) {
         var s = surface.climate();
         if (surface.terrainBiomeId() != 0 || s.biomeId() == 0 || s.wetness() > .15f
                 || s.marineInfluence() > .15f || top.getY() <= 63
@@ -53,13 +48,19 @@ final class WeatheredSurface {
         int x = top.getX(), y = top.getY(), z = top.getZ();
         long seed = level.getSeed();
         int nx = Math.floorDiv(x, scale), nz = Math.floorDiv(z, scale);
-        float hardness = independentSoil ? CliffProfile.bedStrength(seed, nx, nz, surface.elevation())
+        boolean traced = naturalProfile >= 4, regional = naturalProfile == 5;
+        float metres = WorldPipelineModelConfig.nativeResolution() / scale;
+        RockColumn beds = regional ? new RockColumn(seed, x, z, scale, metres, level.getMinBuildHeight(), true) : null;
+        float hardness = regional ? beds.regionalStrength(y)
+                : independentSoil ? CliffProfile.bedStrength(seed, nx, nz, surface.elevation())
                 : RealisticTerrain.rockHardness(seed, nx, nz, surface.elevation());
         float patch = broadPatch(seed ^ 0x534150524F4CL, x, z, 7 + 3 * scale);
         CliffProfile relief = surface.cliff();
         int soilDepth = Hillslope.soilDepth(s, hardness, patch);
         if (independentSoil) soilDepth = relief.weatheredDepth(s.slope(), s.temperature(), s.moisture(),
                 hardness, patch, soilDepth);
+        var profile = traced && independentSoil ? SlopeDeposits.soil(s, surface.trace(), soilDepth, hardness, patch) : null;
+        if (profile != null) soilDepth = profile.depth();
         boolean face = independentSoil ? soilDepth == 0 : relief.exposed(s.slope(), hardness, patch);
         boolean talus = relief.talus(patch);
         // The climate palette may just have suggested stone for an originally soil-covered
@@ -67,8 +68,14 @@ final class WeatheredSurface {
         boolean thinSoil = independentSoil && skin.is(Blocks.STONE) && !face && !talus
                 && CliffProfile.retainsSoil(s.biomeId(), s.slope(), s.temperature(), s.moisture(), patch);
         if ((sand || s.moisture() < .30f) && !face && !talus) return false;
-        boolean erratic = !talus && !face && s.temperature() <= -5 && s.slope() < .43f && s.treeCover() < .26f;
-        int debris = talus || erratic ? surface.hillslope().debrisHeight(s, seed, x, z, erratic) : 0;
+        boolean erratic = !talus && !face && s.slope() < .43f && s.treeCover() < .26f
+                && (traced ? SlopeDeposits.iceTrail(surface.trace()) : s.temperature() <= -5);
+        float sorting = traced && talus ? SlopeDeposits.sorting(relief, surface.trace(), hardness) : 0;
+        var stone = talus || erratic ? surface.hillslope().debris(s, seed, x, z, erratic, traced ? sorting : -1)
+                : Hillslope.Boulder.NONE;
+        int debris = stone.height();
+        var origin = traced && erratic && debris > 0 ? NaturalEcology.iceOrigin(stone, x, z, scale, metres) : null;
+        if (traced && erratic && origin == null) debris = 0;
         if (talus || debris > 0) {
             BlockState support = level.getBlockState(top.below());
             if (!soil(support) && !rock(support)) return false;
@@ -78,32 +85,57 @@ final class WeatheredSurface {
                         || intersectsStructureEnvelope(structures, pos)) return false;
             }
         }
-        float metres = WorldPipelineModelConfig.nativeResolution() / scale;
-        RockColumn beds = new RockColumn(seed, x, z, scale, metres, level.getMinBuildHeight());
+        if (beds == null) beds = new RockColumn(seed, x, z, scale, metres, level.getMinBuildHeight());
         int depth = face || talus || bare || debris > 0 ? 0 : soilDepth;
         if (thinSoil && debris == 0) depth = 1;
         boolean changed = false;
         if (thinSoil && depth == 1) changed = level.setBlock(top, Blocks.COARSE_DIRT.defaultBlockState(), 2);
+        if (profile != null && depth > 0 && !thinSoil && profile.top() != SlopeDeposits.Layer.KEEP) {
+            BlockState support = level.getBlockState(top.below());
+            Block cap = profile.top() == SlopeDeposits.Layer.GRAVEL && (soil(support) || rock(support))
+                    ? Blocks.GRAVEL : Blocks.COARSE_DIRT;
+            if (!skin.is(cap)) changed |= level.setBlock(top, cap.defaultBlockState(), 2);
+        }
         // Join the solid beds beneath this cap. Keep ore, custom blocks, fluids and voids intact.
-        for (int i = 1; i <= Math.max(3, depth); i++) {
+        // The floor rule lays four dirt blocks below turf. On a stripped wall
+        // follow that uninterrupted cap to its base, leaving deeper dirt veins alone.
+        boolean stripCap = regional && face && depth == 0 && !sand;
+        for (int i = 1; i <= Math.max(stripCap ? 4 : 3, depth); i++) {
             BlockPos pos = top.below(i);
             BlockState current = level.getBlockState(pos);
             if (!(soil(current) || rock(current) || sand && current.is(Blocks.SAND))
                     || intersectsStructureEnvelope(structures, pos)) break;
-            Block target = i >= depth ? exposedRock(beds, y - i).getBlock()
-                    : i == depth - 1 && patch < .40f ? Blocks.COARSE_DIRT : Blocks.DIRT;
+            if (stripCap && !current.is(Blocks.DIRT)) {
+                if (i == 4) break;
+                stripCap = false;
+            }
+            Block target = Blocks.DIRT;
+            if (i >= depth) target = exposedRock(beds, y - i).getBlock();
+            else if (i == depth - 1) {
+                if (profile == null) target = patch < .40f ? Blocks.COARSE_DIRT : Blocks.DIRT;
+                else target = switch (profile.base()) {
+                    case CLAY -> Blocks.CLAY;
+                    case COARSE -> Blocks.COARSE_DIRT;
+                    default -> Blocks.DIRT;
+                };
+            }
             if (!current.is(target)) changed |= level.setBlock(pos, target.defaultBlockState(), 2);
         }
         if (depth == 0 && (face || talus || debris > 0 || !skin.is(Blocks.GRAVEL))) {
             Block fragment = exposedRock(beds, y).getBlock();
-            if (erratic && debris > 0) fragment = fragment == Blocks.GRANITE ? Blocks.DIORITE : Blocks.GRANITE;
+            if (origin != null) {
+                var source = new RockColumn(seed, origin.x(), origin.z(), scale, metres, level.getMinBuildHeight(), regional);
+                fragment = exposedRock(source, origin.y()).getBlock();
+            } else if (!traced && erratic && debris > 0)
+                fragment = fragment == Blocks.GRANITE ? Blocks.DIORITE : Blocks.GRANITE;
             if (talus) {
                 var source = new RockColumn(seed, x + relief.sourceX(), z + relief.sourceZ(), scale,
-                        metres, level.getMinBuildHeight());
+                        metres, level.getMinBuildHeight(), regional);
                 fragment = exposedRock(source, relief.sourceY()).getBlock();
             }
             // Gravity sorts fines onto the apron; larger angular blocks inherit the upslope unit.
-            Block rind = talus && debris == 0 && relief.fall() < .42f + .2f * patch ? Blocks.GRAVEL : fragment;
+            boolean fine = traced ? sorting < .28f + .38f * patch : relief.fall() < .42f + .2f * patch;
+            Block rind = talus && debris == 0 && fine ? Blocks.GRAVEL : fragment;
             if (talus && s.temperature() > 3 && s.moisture() > .9f && patch > .78f)
                 rind = Blocks.MOSSY_COBBLESTONE;
             if (!skin.is(rind)) changed |= level.setBlock(top, rind.defaultBlockState(), 2);

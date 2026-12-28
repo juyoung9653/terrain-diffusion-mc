@@ -5,7 +5,12 @@ import com.github.xandergos.terraindiffusionmc.pipeline.RealisticTerrain;
 /** Local relief on the unmodified terrain, independent of chunk decoration order.
  * Grades use metres per horizontal metre. The source position is relative to this column. */
 public record CliffProfile(float fall, float rise, float step, int sourceX, int sourceZ, int sourceY,
-                           float shoulder) {
+                           float shoulder, float runout) {
+    public CliffProfile(float fall, float rise, float step, int sourceX, int sourceZ, int sourceY,
+                        float shoulder) {
+        this(fall, rise, step, sourceX, sourceZ, sourceY, shoulder, 0);
+    }
+
     public CliffProfile(float fall, float rise, float step, int sourceX, int sourceZ, int sourceY) {
         this(fall, rise, step, sourceX, sourceZ, sourceY, fall);
     }
@@ -14,6 +19,10 @@ public record CliffProfile(float fall, float rise, float step, int sourceX, int 
     private static final float WALL_GRADE = .95f;
 
     static CliffProfile at(short[][] heights, int x, int z, float metresPerBlock, int scale) {
+        return at(heights, x, z, metresPerBlock, scale, false);
+    }
+
+    static CliffProfile at(short[][] heights, int x, int z, float metresPerBlock, int scale, boolean traced) {
         int centre = heights[z][x];
         float fall = 0, rise = 0, step = 0, shoulder = 0;
         int sx = 0, sz = 0, sy = 0;
@@ -42,7 +51,22 @@ public record CliffProfile(float fall, float rise, float step, int sourceX, int 
                 sy = 62 + (int) Math.floor(end / metresPerBlock);
             }
         }
-        return new CliffProfile(fall, rise, step, sx, sz, sy, shoulder);
+        // Trace the selected ray back to the first rock step only on possible aprons.
+        // A fixed end-to-end span alone cannot distinguish the foot from the fringe.
+        float runout = 0;
+        if (traced && rise > .76f && rise - fall > .36f && fall < .72f && step < .88f) {
+            int dx = Integer.signum(sx), dz = Integer.signum(sz);
+            float run = metresPerBlock * (dz == 0 || dx == 0 ? 1 : 1.414214f);
+            int previous = centre;
+            int length = Math.max(Math.abs(sx), Math.abs(sz));
+            for (int i = 1; i <= length; i++) {
+                int next = heights[z + i * dz][x + i * dx];
+                if (next - previous >= .76f * run) break;
+                runout = Math.min(1f, i * (run / metresPerBlock) / span);
+                previous = next;
+            }
+        }
+        return new CliffProfile(fall, rise, step, sx, sz, sy, shoulder, runout);
     }
 
     boolean exposed(float slope, float hardness, float patch) {

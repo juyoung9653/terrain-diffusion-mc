@@ -107,7 +107,7 @@ public final class BiomeVisualReview {
                     .invoke(null, level.getChunkSource().getGenerator().getBiomeSource());
             if (source == null) throw new IllegalStateException("missing TD overworld biome source");
             actualProfile = (int) source.getClass().getMethod("naturalTerrainProfile").invoke(source);
-            if ((actualProfile != 1 && actualProfile != 3) || actualProfile != document.get("previewProfile").getAsInt())
+            if ((actualProfile != 1 && (actualProfile < 3 || actualProfile > 5)) || actualProfile != document.get("previewProfile").getAsInt())
                 throw new IllegalStateException("unexpected active TD biome profile " + actualProfile);
             if (document.has("undergroundSites"))
                 independent = independentAudit(server, level, document, source);
@@ -166,7 +166,7 @@ public final class BiomeVisualReview {
                 sites.add(captureSite(server, level, selected, runId, plan.windows, plan.playerPhotos, clipDir,
                         playerTrials.get(selected.id), reviewRoot.resolve("player-" + sites.size()), anchorsOnly));
             }
-            if (actualProfile == 3 && Boolean.getBoolean("td.weather.trace") && plan.playerPhotos
+            if (actualProfile >= 3 && Boolean.getBoolean("td.weather.trace") && plan.playerPhotos
                     && selection.gaps.isEmpty() && sites.stream().allMatch(s -> "captured".equals(s.get("status")))) {
                 long start = System.nanoTime();
                 var biomes = new java.util.TreeMap<String, Integer>();

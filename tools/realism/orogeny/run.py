@@ -29,7 +29,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="td-orogeny-") as work:
         for name in ("world_pipeline_config.json", "pipeline_data.json"):
             shutil.copyfile(args.models / name, Path(work) / name)
-        sources = ["WorldPipelineModelConfig", "RealisticTerrain", "RealisticTerrainClimate",
+        sources = ["WorldPipelineModelConfig", "RealisticTerrain", "RegionalStrata", "RealisticTerrainClimate",
                    "SyntheticMapFactory", "ExternalConditioningMap", "FastNoiseLite"]
         cp = os.pathsep.join([str(gson.resolve()), work])
         subprocess.run([java / "javac", "--release", "21", "-encoding", "UTF-8", "-cp", cp, "-d", work,

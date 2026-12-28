@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>지형 비교 · Terrain Diffusion</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f3ed;color:#18332c;font:15px/1.55 "Malgun Gothic",sans-serif;word-break:keep-all;font-variant-numeric:tabular-nums}
+main{max-width:1160px;margin:auto;padding:24px 30px 36px}h1,h2,p{margin:0}h1{font-size:clamp(25px,3vw,34px);letter-spacing:-1.6px}h2{font-size:17px}small,.muted,footer{color:#576d62;font-size:13px}header,.row,nav,.tools,.legend,aside{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header,.row,.tools{justify-content:space-between}
+button{cursor:pointer;appearance:none;border:1px solid #bccac0;padding:8px 14px;background:#fffdf9;color:inherit;font:inherit;font-weight:600;border-radius:10px}
+button:hover{border-color:#146355}button[aria-pressed=true]{color:white;background:#174f46;border-color:#174f46}button:focus-visible,canvas:focus-visible{outline:3px solid #cd7639}button:disabled{cursor:default;color:#8c9d92;background:#eceee9}button[hidden],nav[hidden]{display:none}
+#tabs{border-radius:12px;border:1px solid #c8d2c9;background:#fff;padding:4px;gap:4px}#tabs button{border:0}
+#note{margin:10px 0 18px;color:#4f645b;max-width:88ch;font-size:14px}.tools{margin-bottom:15px}label{display:flex;align-items:center;font-weight:bold;gap:5px}input{accent-color:#176454;width:18px;height:18px}
+.sheet{border:1px solid #d1dbd1;border-radius:18px;background:#fffefb;padding:16px 20px;box-shadow:0 7px 22px #28423008}
+#summary{font-size:17px;font-weight:bold}.legend{gap:6px 13px;font-size:13px}.legend span{display:inline-flex;align-items:center;gap:5px}.dot{display:inline-block;width:12px;height:12px;border-radius:3px}
+#maps{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;max-width:920px;margin:12px auto}
+figure{margin:0;min-width:0}figcaption{display:flex;align-items:baseline;justify-content:space-between;gap:6px;margin:0 0 6px;font-weight:bold}figcaption span{font-weight:500;font-size:13px}
+.map{display:block;width:100%;aspect-ratio:1;background:#f1f4ee;border-radius:8px;cursor:crosshair;touch-action:manipulation}
+#pick{font-size:14px;overflow-wrap:anywhere;padding:8px 12px;background:#f0f4ee;border-radius:8px;margin:0 0 10px}
+#profile{height:135px;display:block;width:100%;cursor:crosshair}.section{font-size:13px;color:#55685e}footer{margin-top:14px;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}
+@media(max-width:760px){main{padding:15px 10px}.sheet{padding:12px 10px}#maps{gap:7px}figcaption{display:block;font-size:14px}figcaption span{display:block;font-size:12px}nav{gap:5px}button{padding:7px 10px;font-size:14px}.tools{gap:9px}#summary{font-size:15px}#note{font-size:13px}}
+</style>
+<main>
+<header><h1>같은 자리, 달라진 지형</h1><nav id="tabs" aria-label="자료 선택"><button data-id="terrain">지형 보정</button><button data-id="blocks">저장 블록</button></nav></header>
+<p id="note"></p>
+<div class="tools">
+<nav id="sites" aria-label="장소"><button data-id="peaks">설산</button><button data-id="coast">해안</button><button data-id="winter">겨울 숲</button><button data-id="basin">호수 분지</button></nav>
+<nav id="modes" aria-label="표시 항목"><button data-id="material">지표 재료</button><button data-id="canopy">잎 덮임</button><button data-id="ground">지표 높이</button></nav>
+<label><input type="checkbox" id="highlight" checked>오른쪽 지도에 변화 표시</label>
+</div>
+<section class="sheet">
+<div class="row"><div id="summary" aria-live="polite"></div><div class="legend" id="legend"></div></div>
+<div id="maps">
+<figure><figcaption><b id="leftName"></b><span id="leftCount"></span></figcaption><canvas id="left" class="map" tabindex="0" aria-label="이전 지형, 방향키로 한 칸씩 이동"></canvas></figure>
+<figure><figcaption><b id="rightName"></b><span id="rightCount"></span></figcaption><canvas id="right" class="map" tabindex="0" aria-label="현재 지형, 방향키로 한 칸씩 이동"></canvas></figure>
+</div>
+<div id="pick"></div>
+<div class="row section"><b id="cut"></b><div class="legend"><span><i class="dot" style="background:#c7732a"></i>설정 3</span><span><i class="dot" style="background:#087b71"></i>설정 4</span></div></div>
+<canvas id="profile" aria-label="동서 방향 지표 높이 단면"></canvas>
+<div class="row muted"><span>지도에서 칸을 누르면 두 지도의 단면이 함께 이동합니다. 방향키로 한 칸씩 옮길 수 있습니다.</span><span id="extent"></span></div>
+</section>
+<footer><span id="meta"></span><span>북쪽이 위입니다. 지도 색은 비교용이며 게임 텍스처와 셰이더는 표시하지 않습니다.</span></footer>
+</main>
+<script type="application/json" id="data">__PAYLOAD__</script>
+<script>
+'use strict';
+const $=id=>document.getElementById(id), data=JSON.parse($('data').textContent), num=n=>n.toLocaleString('ko-KR');
+let tab='terrain',place='winter',mode='ground',site,n,x,z,lo,hi,frames;
+const changed=(i)=>site.before[mode][i]!==site.after[mode][i];
+const fmt=d=>d>0?'+'+d:String(d);
+const colors=['#204e68','#5a9596','#adc7a5','#dac895','#957558','#f9f3dc'];
+const names={grass_block:'잔디 블록',dirt:'흙',coarse_dirt:'거친 흙',stone:'돌',sand:'모래',gravel:'자갈',andesite:'안산암',mud:'진흙',snow:'눈',snow_block:'눈 블록',ice:'얼음',water:'물',podzol:'회백토',moss_block:'이끼 블록',rooted_dirt:'뿌리내린 흙',calcite:'방해석',clay:'점토',granite:'화강암',diorite:'섬록암',packed_ice:'꽁꽁 언 얼음',grass:'잔디',deepslate:'심층암',air:'공기'};
+function material(id){const k=id.replace(/^minecraft:/,'');return names[k]||k}
+function paint(id){
+ const k=id.split(':').pop();
+ if(/snow|calcite/.test(k))return '#f7f7ed';
+ if(/ice|water/.test(k))return '#5e9fbf';
+ if(/grass|moss/.test(k))return '#7d9e52';
+ if(/sand/.test(k))return '#dfbb78';
+ if(/gravel/.test(k))return '#9e908b';
+ if(/dirt|mud|podzol|clay/.test(k))return '#855a3e';
+ if(/stone|rock|slate|andesite|granite|diorite/.test(k))return '#72808b';
+ return '#b399ae'
+}
+function swatch(color,name){
+ const a=document.createElement('span'), b=document.createElement('i'); b.className='dot';b.style.background=color;a.append(b,document.createTextNode(name));$('legend').append(a)
+}
+function context(c,w,h){
+ const factor=Math.min(window.devicePixelRatio||1,2);
+ c.width=Math.round(w*factor);c.height=Math.round(h*factor);
+ const g=c.getContext('2d');g.setTransform(factor,0,0,factor,0,0);return g
+}
+function texture(part,after){
+ const a=document.createElement('canvas');a.width=a.height=n;
+ const g=a.getContext('2d'),Y=part.ground;
+ for(let i=0;i<n*n;i++){
+  const u=i%n,v=Math.floor(i/n);
+  if(mode==='ground'){
+   const t=(Y[i]-lo)/(hi-lo)*4.9999, p=Math.floor(t);
+   const dx=Y[i+(u<n-1?1:0)]-Y[i-(u>0?1:0)],dz=Y[i+(v<n-1?n:0)]-Y[i-(v>0?n:0)];
+   const light=Math.max(-48,Math.min(45,(dx+dz)*6));
+   const channels=[1,3,5].map(k=>{
+    const start=parseInt(colors[p].slice(k,k+2),16),end=parseInt(colors[p+1].slice(k,k+2),16);
+    return Math.round(start+(end-start)*(t-p)+light)
+   });
+   g.fillStyle='rgb('+channels.join(',')+')';
+  }else if(mode==='material')g.fillStyle=paint(part.material[i]);
+  else g.fillStyle=part.canopy[i]?'#28614c':'#d9dfc9';
+  if(after&&$('highlight').checked&&changed(i)){
+   const up=mode==='material'||site.after[mode][i]>site.before[mode][i];
+   g.fillStyle=up?'#f68929':'#773ace';
+  }
+  g.fillRect(u,v,1,1)
+ }
+ return a
+}
+function drawMap(canvas,frame){
+ const w=canvas.clientWidth;if(!w)return;
+ const g=context(canvas,w,w);g.imageSmoothingEnabled=false;g.drawImage(frame,0,0,w,w);
+ const X=(x+.5)*w/n,Z=(z+.5)*w/n;
+ for(const [color,line] of [['#152825a0',3],['white',1]]){
+  g.strokeStyle=color;g.lineWidth=line;g.beginPath();g.moveTo(0,Z);g.lineTo(w,Z);g.stroke();
+  g.beginPath();g.arc(X,Z,Math.max(5,w/n*.63),0,Math.PI*2);g.stroke()
+ }
+}
+function section(){
+ const c=$('profile'),w=c.clientWidth,h=c.clientHeight,g=context(c,w,h),start=z*n;
+ const a=site.before.ground.slice(start,start+n),b=site.after.ground.slice(start,start+n);
+ const low=Math.min(...a,...b)-1,high=Math.max(...a,...b)+1;
+ const X=i=>42+(w-57)*(i+.5)/n, Y=y=>h-13-(h-28)*(y-low)/(high-low);
+ g.font='12px sans-serif';g.textAlign='right';g.fillStyle='#59695f';g.strokeStyle='#d5dfd8';
+ for(const v of [low,Math.round((high+low)/2),high]){
+  g.fillText('Y '+v,38,Y(v)+4);g.beginPath();g.moveTo(42,Y(v));g.lineTo(w-15,Y(v));g.stroke()
+ }
+ for(const [ys,col,line] of [[a,'#c7732a',4],[b,'#087b71',1.8]]){
+  g.strokeStyle=col;g.lineWidth=line;g.beginPath();
+  ys.forEach((v,i)=>{g.lineTo(X(i-.5),Y(v));g.lineTo(X(i+.5),Y(v))});g.stroke()
+ }
+ g.strokeStyle='#273b33';g.lineWidth=1;g.setLineDash([3,2]);g.beginPath();g.moveTo(X(x),4);g.lineTo(X(x),h-3);g.stroke();
+ $('cut').textContent='서쪽 → 동쪽 단면  ·  Z '+(site.z0+z);
+}
+function display(){
+ const i=z*n+x, a=site.before,b=site.after;
+ drawMap($('left'),frames[0]);drawMap($('right'),frames[1]);section();
+ let text='X '+(site.x0+x)+'   Z '+(site.z0+z)+'　·　지표 Y '+a.ground[i]+' → '+b.ground[i]+' ('+fmt(b.ground[i]-a.ground[i])+')';
+ if(tab==='blocks')text+='　·　'+material(a.material[i])+' → '+material(b.material[i])+'　·　잎 '+(a.canopy[i]?'있음':'없음')+' → '+(b.canopy[i]?'있음':'없음');
+ $('pick').textContent=text
+}
+function refresh(reset=false){
+ const saved=tab==='blocks';
+ site=data[tab][place];n=site.size;
+ const a=site.before,b=site.after;
+ const low=arr=>arr.reduce((a,b)=>Math.min(a,b)), high=arr=>arr.reduce((a,b)=>Math.max(a,b));
+ lo=Math.min(low(a.ground),low(b.ground));hi=Math.max(high(a.ground),high(b.ground),lo+1);
+ const diffs=a[mode].map((v,i)=>+changed(i)),count=diffs.reduce((s,v)=>s+v,0);
+ if(reset){
+  let best=0;z=x=Math.floor(n/2);
+  for(let row=0;row<n;row++){
+   let cols=[];for(let col=0;col<n;col++)if(diffs[row*n+col])cols.push(col);
+   if(cols.length>best){best=cols.length;z=row;x=cols[Math.floor(best/2)]}
+  }
+ }
+ $('note').textContent=saved?'이전 기후를 쓴 독립형 설정 3 초안의 RPG 월드와 추가 모드 10개를 쓴 설정 4 시험 서버에서 저장한 블록입니다. 시드와 배율, 좌표는 같습니다. 기후와 모드도 달라서 이번 변경만의 효과로 볼 수 없습니다. 잎 덮임은 위에서 봤을 때 잎이 있는 칸을 셉니다.':'같은 산맥과 기후 자료에 두 설정의 지표 보정을 적용했습니다. 물과 식생을 더하기 전이며 바닷속은 바닥 높이로 표시합니다. 두 지도의 높이 색 기준은 같습니다.';
+ $('extent').textContent=n+' × '+n+'칸';$('modes').hidden=!saved;
+ $('leftName').textContent=saved?'설정 3 · RPG 초안':'설정 3 · 이전';
+ $('rightName').textContent=saved?'설정 4 · 시험 서버':'설정 4 · 현재';
+ const label={ground:'높이',material:'재료',canopy:'잎 덮임'}[mode];
+ $('summary').textContent=label+' 변화　'+num(count)+' / '+num(n*n)+'칸 ('+(100*count/n/n).toFixed(1)+'%)';
+ $('legend').replaceChildren();
+ if($('highlight').checked){
+  $('legend').append(document.createTextNode('오른쪽 지도'));
+  if(mode!=='material')swatch('#773ace',mode==='ground'?'낮아짐':'잎 사라짐');
+  swatch('#f68929',mode==='ground'?'높아짐':mode==='canopy'?'잎 생김':'재료가 바뀐 칸')
+ }else if(mode==='ground'){
+  swatch(colors[0],'낮음 Y '+lo);swatch(colors[3],'중간 Y '+Math.round(lo+.6*(hi-lo)));swatch(colors[5],'높음 Y '+hi)
+ }else if(mode==='canopy'){
+  swatch('#28614c','잎 있음');swatch('#d9dfc9','잎 없음')
+ }else{
+  const keys=new Map();for(const id of a.material.concat(b.material))keys.set(id,1+(keys.get(id)||0));
+  for(const [id] of [...keys].sort((a,b)=>b[1]-a[1]).slice(0,5))swatch(paint(id),material(id))
+ }
+ const info=d=>{
+  if(mode==='ground')return 'Y '+low(d.ground)+' ~ '+high(d.ground);
+  if(mode==='canopy')return '잎 '+num(d.canopy.reduce((s,i)=>s+Number(i),0))+'칸';
+  return '재료 '+new Set(d.material).size+'종'
+ };
+ $('leftCount').textContent=info(a);$('rightCount').textContent=info(b);
+ for(const [id,active] of [['tabs',tab],['sites',place],['modes',mode]]){
+  for(const btn of $(id).children){
+   btn.setAttribute('aria-pressed',String(btn.dataset.id===active));
+   if(id==='sites')btn.disabled=!data[tab][btn.dataset.id]
+  }
+ }
+ frames=[texture(a,false),texture(b,true)];display()
+}
+function actions(id,fn){for(const btn of $(id).children)btn.onclick=()=>{fn(btn.dataset.id);refresh(true)}}
+actions('tabs',v=>{tab=v;mode=v==='terrain'?'ground':'material';if(!data[v][place])place=Object.keys(data[v])[0]});
+actions('sites',v=>place=v);
+actions('modes',v=>mode=v);
+$('highlight').onchange=()=>refresh();
+const clamp=i=>Math.min(n-1,Math.max(0,i));
+for(const c of [$('left'),$('right')]){
+ c.onclick=e=>{x=clamp(Math.floor(e.offsetX*n/c.clientWidth));z=clamp(Math.floor(e.offsetY*n/c.clientHeight));display()};
+ c.onkeydown=e=>{
+  if(!e.key.startsWith('Arrow'))return;e.preventDefault();
+  x=clamp(x+(e.key==='ArrowRight')-(e.key==='ArrowLeft'));z=clamp(z+(e.key==='ArrowDown')-(e.key==='ArrowUp'));display()
+ }
+}
+$('profile').onclick=e=>{x=clamp(Math.floor((e.offsetX-42)*n/($('profile').clientWidth-57)));display()};
+$('tabs').hidden=!Object.keys(data.blocks).length;
+$('meta').textContent='시드 '+data.seed+'　·　배율 1';
+window.addEventListener('resize',display);
+refresh(true)
+</script>
+</html>

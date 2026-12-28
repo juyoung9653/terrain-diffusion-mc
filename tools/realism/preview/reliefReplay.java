@@ -22,6 +22,8 @@ final class ReliefReplay {
         var out = new DataOutputStream(new BufferedOutputStream(System.out));
         long seed = in.readLong();
         int halo = in.readInt();
+        int profile = in.readInt();
+        if (profile < 3 || profile > 5) throw new IOException("unsupported terrain profile");
         if (halo != RealisticTerrain.HALO) throw new IOException("capture halo differs from terrain kernel");
         var settings = new RealisticTerrain.Settings(in.readFloat(), in.readFloat(), in.readFloat(),
                 in.readFloat(), in.readFloat(), in.readFloat());
@@ -30,7 +32,7 @@ final class ReliefReplay {
             int x = in.readInt(), z = in.readInt(), w = in.readInt(), h = in.readInt();
             int n = (w + 2 * halo) * (h + 2 * halo);
             var input = new RealisticTerrain.Input(seed, x, z, w, h, 30,
-                    plane(in, n), plane(in, n), plane(in, n));
+                    plane(in, n), plane(in, n), plane(in, n), profile >= 4, profile == 5);
             float[] raw = input.original();
             long start = System.nanoTime();
             float[] current = input.apply(settings);

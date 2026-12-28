@@ -3,7 +3,7 @@
     "minecraft:overworld": {
       "generator": {
         "biome_source": {
-          "biome_profile": 3,
+          "biome_profile": 5,
           "natural_biomes": true,
           "terralith": false,
           "type": "terrain-diffusion-mc:terrain_diffusion"

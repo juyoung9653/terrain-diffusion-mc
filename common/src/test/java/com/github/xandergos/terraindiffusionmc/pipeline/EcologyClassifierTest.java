@@ -4,7 +4,18 @@ import java.util.HashSet;
 import java.util.Set;
 
 public final class EcologyClassifierTest {
+    private static EcologyClassifier.Sample aspect(float sun, float temperature, float rain, float slope) {
+        return EcologyClassifier.select(11, 17, 800, slope, temperature, rain, 800,
+                Float.POSITIVE_INFINITY, 0, slope, 0, 0, .1f, true, sun).sample();
+    }
+
     public static void main(String[] args) {
+        float[] slope = {0, 16, 0, 0, 0, 0, 0, -16, 0};
+        float sun = EcologyClassifier.sunExposure(slope, 4, 3, 30);
+        require(sun > .7f && sun < .9f, "south slope");
+        require(aspect(sun,20,680,.3f).treeCover() < aspect(-sun,20,680,.3f).treeCover(), "summer water stress");
+        require(aspect(sun,-7,950,.3f).treeCover() > aspect(-sun,-7,950,.3f).treeCover(), "cold slopes");
+        require(aspect(sun,10,640,0).equals(aspect(-sun,10,640,0)), "flat control");
         Set<Integer> reached = new HashSet<>();
         int transitions = 0;
         for (float t = -10; t <= 35; t += 1) {

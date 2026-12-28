@@ -30,7 +30,8 @@ if __name__ == "__main__":
     java = java_bin()
     with tempfile.TemporaryDirectory(prefix="td-realism-") as classes:
         subprocess.run([java / "javac", "--release", "21", "-encoding", "UTF-8", "-d", classes,
-                        PIPELINE / "RealisticTerrain.java", PIPELINE / "RealisticTerrainClimate.java", PIPELINE / "MountainRelief.java",
+                        PIPELINE / "RealisticTerrain.java", PIPELINE / "RegionalStrata.java",
+                        PIPELINE / "RealisticTerrainClimate.java", PIPELINE / "MountainRelief.java",
                         PIPELINE / "CudaMemoryPlan.java", HERE / "CudaMemoryPlanTest.java",
                         HERE / "RealisticTerrainTest.java"], check=True)
         subprocess.run([java / "java", "-ea", "-cp", classes,

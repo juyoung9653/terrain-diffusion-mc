@@ -19,8 +19,12 @@ public final class IndependentCaves {
     private final EnumMap<Habitat, Holder<Biome>> biomes = new EnumMap<>(Habitat.class);
     private static final ThreadLocal<CaveEcology> ECOLOGY = ThreadLocal.withInitial(
             () -> new CaveEcology(WorldPipelineModelConfig.nativeResolution()));
+    private static final ThreadLocal<CaveEcology> REGIONAL = ThreadLocal.withInitial(
+            () -> new CaveEcology(WorldPipelineModelConfig.nativeResolution(), true));
+    private final ThreadLocal<CaveEcology> ecology;
 
-    public IndependentCaves(HolderGetter<Biome> lookup) {
+    public IndependentCaves(HolderGetter<Biome> lookup, boolean regionalStrata) {
+        ecology = regionalStrata ? REGIONAL : ECOLOGY;
         for (Habitat h : Habitat.values()) {
             ResourceKey<Biome> key = switch (h) {
                 case LUSH -> Biomes.LUSH_CAVES;
@@ -48,7 +52,7 @@ public final class IndependentCaves {
 
     public Holder<Biome> select(long seed, int x, int y, int z, int scale, int minY, int groundY,
                                 float temperature, float moisture, float slope, short metres) {
-        var kind = ECOLOGY.get().select(seed, x, y, z, scale, minY, groundY, temperature, moisture, slope, metres);
+        var kind = ecology.get().select(seed, x, y, z, scale, minY, groundY, temperature, moisture, slope, metres);
         return kind == null ? null : biomes.get(kind);
     }
 }

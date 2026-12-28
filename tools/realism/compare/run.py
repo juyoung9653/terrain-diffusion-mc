@@ -1,4 +1,4 @@
-"""Compare offline by default. Explicit photo subcommands prepare or run game clients."""
+"""저장된 시험 월드의 설정 3과 4를 3D 블록으로 비교합니다. 촬영은 별도 명령으로 실행합니다."""
 import argparse
 import gzip
 import json
@@ -106,7 +106,7 @@ def freeze(args, folder):
     sites = read(args.sites)
     common = layout(sites, args.radius)
     cave_sites = getattr(args, 'independent_biomes', None)
-    profiles = (3,) if cave_sites else PROFILES
+    profiles = (getattr(args, "independent_profile", 5),) if cave_sites else PROFILES
     required = {p: required_biomes(args, p, len(sites)) for p in profiles}
     data = inputs(args.td_jar.resolve(), args.world)
     common.update({k: data[k] for k in ('sourceFingerprint', 'artifactSha256', 'seed', 'scale')})
@@ -237,10 +237,14 @@ def execute(args, folder, data):
         check_result(target, data, profile, path)
 
 
-def main():
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if not argv or argv[0] == 'simulate':
+        from realism import review
+        return review.main(argv[1:], prog=f'{Path(sys.argv[0]).name} simulate')
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest='action')
-    actions.add_parser('simulate', help='compare local terrain and trees without launching Minecraft (default)')
+    actions.add_parser('simulate', help='3D 블록 비교(기본값). 시험 폴더는 --pair, 기후·숲 실험은 --climate')
     for action in ('plan', 'prepare', 'run', 'verify'):
         sub = actions.add_parser(action)
         sub.add_argument('name')
@@ -250,21 +254,19 @@ def main():
             sub.add_argument('--world', default='새로운 세계 (5)')
             sub.add_argument('--radius', type=int, default=8)
             sub.add_argument('--independent-companion', type=Path, help='verified standalone structure family JAR')
+            sub.add_argument('--independent-profile', type=int, choices=(3, 4, 5), default=5)
             sub.add_argument('--independent-biomes', type=Path, metavar='CAVES_JSON',
-                             help='freeze a profile 3 capture without Terralith and check six cave sites')
+                             help='freeze a standalone capture without Terralith and check six cave sites')
             sub.add_argument('--required-biome', action='append', default=[], metavar='ID',
                              help='biome required in both captures, repeatable')
-            for p in PROFILES:
+            for p in (*PROFILES, 4, 5):
                 sub.add_argument(f'--required-biome-{p}', action='append', default=[], metavar='ID',
                                  help=f'additional biome required for profile {p}, repeatable')
         elif action in ('prepare', 'run'):
-            sub.add_argument('profile', type=int, choices=PROFILES)
+            sub.add_argument('profile', type=int, choices=(*PROFILES, 4, 5))
             if action == 'run':
                 sub.add_argument('--timeout', type=int, default=2400)
-    args = parser.parse_args()
-    if args.action in (None, 'simulate'):
-        from realism import review
-        return review.main([])
+    args = parser.parse_args(argv)
     folder = WORK / client.launch.safe_name(args.name)
     if args.action == 'plan':
         return freeze(args, folder)
@@ -278,9 +280,10 @@ def main():
         candidate = Path(companion['path'])
         require(sha(candidate) == companion['staged']['sha256'], 'Standalone structure family pack changed')
         base['independent'] = {'caves': str(caves.resolve()), 'sha256': sha(caves), 'companion': companion}
-        profiles = (3,)
-        require(getattr(args, 'profile', 3) == 3 and read(plan_path(folder, 3))['undergroundSites'] == read(caves),
-                'Independent capture needs profile 3 and unchanged cave sites')
+        profiles = tuple(map(int, snapshot['planHashes']))
+        require(profiles in ((3,), (4,), (5,)) and getattr(args, 'profile', profiles[0]) == profiles[0]
+                and read(plan_path(folder, profiles[0]))['undergroundSites'] == read(caves),
+                'Independent capture needs the planned profile and unchanged cave sites')
     require(base == data, 'Source, build, capture tools or world changed')
     for p in profiles:
         path = plan_path(folder, p)
@@ -288,7 +291,8 @@ def main():
     if args.action != 'verify':
         return execute(args, folder, data)
     if independent:
-        result = check_result(fixture(args.name, 3), data, 3, plan_path(folder, 3))
+        p = profiles[0]
+        result = check_result(fixture(args.name, p), data, p, plan_path(folder, p))
         print('Verified independent capture', len(result['sites']), 'sites,',
               len(result['independentBiomes']['undergroundSites']), 'cave samples')
         return

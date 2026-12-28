@@ -21,6 +21,100 @@ class PreviewTest(unittest.TestCase):
         self.enterContext(patch.object(review, "ROOT", self.folder))
         self.enterContext(contextlib.redirect_stdout(io.StringIO()))
 
+    def probe(self, name, profile, day, source="current", seed=123):
+        run = self.folder / "build/structure-density" / name
+        (run / "world").mkdir(parents=True)
+        manifest = dict(naturalProfile=profile, seed=seed, scale=1, mods=["sample.jar"],
+                        sha256={review.profile_blocks.PRESET: f"preset-{profile}", "models/example": "shared"})
+        (run / "input-manifest.json").write_bytes(json.dumps(manifest).encode())
+        stamp = dict(success=True, processExit=0, probeStatus="success", sourceFingerprint=source,
+                     finished=f"2026-12-{day:02}T12:00:00+00:00")
+        for prefix, phase in (("fresh-", "fresh"), ("", "restart")):
+            data = dict(success=True, phase=phase, naturalProfile=profile, seed=seed, scale=1,
+                        geologyPoints=list(review.profile_blocks.SITES.values()), order=[phase])
+            (run / (prefix + "validation-evidence.json")).write_bytes(json.dumps(stamp).encode())
+            (run / "world" / f"surface-{phase}.json").write_bytes(json.dumps(data).encode())
+        return run
+
+    def test_latest_matching_pair_only_checks_direct_complete_current_probes(self):
+        self.enterContext(patch.object(review, "source_fingerprint", return_value="current"))
+        self.probe("old-4", 4, 1)
+        self.probe("old-5", 5, 3)
+        expected = self.probe("new-4", 4, 2), self.probe("new-5", 5, 4)
+        self.probe("different-seed", 5, 5, seed=999)
+        self.probe("nested/run", 5, 6)
+        self.probe("stale-4", 4, 7, source="old")
+        self.probe("stale-5", 5, 8, source="old")
+        for name, file, changes in (
+                ("failed", "fresh-validation-evidence.json", dict(processExit=1)),
+                ("partial", "validation-evidence.json", dict(success=False)),
+                ("mixed", "fresh-validation-evidence.json", dict(sourceFingerprint="old")),
+                ("wrong-sites", "world/surface-fresh.json", dict(geologyPoints=[])),
+                ("wrong-order", "world/surface-restart.json", dict(order=[]))):
+            path = self.probe(name, 5, 9) / file
+            path.write_bytes(json.dumps(json.loads(path.read_bytes()) | changes).encode())
+        (self.probe("unfinished", 5, 10) / "world/surface-restart.json").write_bytes(b"{")
+        self.assertEqual(review.latest_pair(), expected)
+
+    def test_newer_unmatched_mod_or_model_does_not_hide_a_pair_or_skip_final_validation(self):
+        self.enterContext(patch.object(review, "source_fingerprint", return_value="current"))
+        self.probe("earlier", 5, 1)
+        pair = self.probe("control", 4, 2), self.probe("candidate", 5, 3)
+        mods = self.probe("other-mod", 5, 4) / "input-manifest.json"
+        mods.write_bytes(json.dumps(json.loads(mods.read_bytes()) | dict(mods=["different.jar"])).encode())
+        model = self.probe("other-model", 4, 5) / "input-manifest.json"
+        changed = json.loads(model.read_bytes())
+        changed["sha256"]["models/example"] = "different"
+        model.write_bytes(json.dumps(changed).encode())
+        with patch.object(review.profile_blocks, "collect", side_effect=ValueError("검사 실패")) as collect:
+            with self.assertRaisesRegex(ValueError, "검사 실패"):
+                review.compare_blocks(None)
+            collect.assert_called_once_with(*pair)
+
+    def test_same_3d_experiment_for_default_and_pair_without_approval(self):
+        self.enterContext(patch.object(review, "source_fingerprint", return_value="current"))
+        pair = self.probe("control", 4, 1), self.probe("candidate", 5, 2)
+        view = dict(ground=[60]*4, material=[0]*4, plants=[0, 61, 1])
+        scene = dict(seed="123", scale=1, profiles=[4, 5], sourceFingerprint="current",
+                     inputs=dict(old={"run":"control"}, new={"run":"candidate"}),
+                     palette=["minecraft:stone", "minecraft:fern"],
+                     sites=dict(peaks=dict(x0=2, z0=3, size=2, old=view, new=view)))
+        with patch.object(review.profile_blocks, "collect", return_value=scene) as collect, \
+                patch.object(review, "inputs", side_effect=AssertionError("unexpected climate simulation")):
+            self.assertEqual(review.main([]), 0)
+            collect.assert_called_once_with(*pair)
+            page, = self.folder.glob("reviews/*/review.html")
+            self.assertIn("minecraft:fern", page.read_text(encoding="utf-8"))
+            stamp = json.loads((page.parent / "experiment.json").read_bytes())
+            self.assertEqual(stamp["htmlSha256"], review.digest(page.read_bytes()))
+            self.assertFalse(page.with_suffix(".json").exists())
+            with patch.object(review, "latest_pair", side_effect=AssertionError("explicit pair")):
+                self.assertEqual(review.main(["--pair", *map(str, pair)]), 0)
+            self.assertEqual([page], list(self.folder.glob("reviews/*/review.html")))
+            with patch.object(review.block_view, "render_html", return_value="updated viewer"):
+                self.assertEqual(review.main([]), 0)
+            self.assertEqual(len(list(self.folder.glob("reviews/*/review.html"))), 2)
+
+    def test_expired_pair_is_not_a_preview_of_the_new_cliffs(self):
+        self.enterContext(patch.object(review, "source_fingerprint", return_value="current"))
+        self.probe("legacy-3", 3, 1)
+        self.probe("legacy-4", 4, 2)
+        with self.assertRaisesRegex(ValueError, "설정 4와 5"):
+            review.latest_pair()
+
+    def test_missing_or_rejected_probes_do_not_fall_back(self):
+        self.enterContext(patch.object(review, "source_fingerprint", return_value="current"))
+        self.enterContext(patch.object(review, "inputs", side_effect=AssertionError("unexpected climate simulation")))
+        collect = self.enterContext(patch.object(review.profile_blocks, "collect", side_effect=ValueError("검사 실패")))
+        for args in ([], ["--pair", "a", "b"], ["--pair", "a", "b", "--refresh", "forest"],
+                     ["--pair", "a", "b", "--climate"]):
+            with contextlib.redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit) as exc:
+                review.main(args)
+            self.assertEqual(exc.exception.code, 2)
+            self.assertIn("--pair", error.getvalue())
+        collect.assert_called_once_with(Path("a"), Path("b"))
+        self.assertFalse((self.folder / "reviews").exists())
+
     def test_rebuild_only_changed_stage_or_corrupt_output(self):
         inputs = dict.fromkeys(review.STAGES, 1)
         calls = []
@@ -164,7 +258,9 @@ class PreviewTest(unittest.TestCase):
         self.enterContext(patch.object(review, "inputs", return_value=({}, dict(
             blocks=blocks, forest=trees, relief=terrain), {})))
         with patch.object(review.simulation, "prepare", side_effect=AssertionError("Not eligible")):
-            self.assertEqual(review.main([]), 0)
+            self.assertEqual(review.main(["--climate"]), 0)
+            self.assertEqual(review.main(["--refresh", "forest"]), 0)
+            review.inputs.assert_called_with(["forest"], regional=False)
         page, = self.folder.glob("reviews/*/review.html")
         self.assertIn("목표 미달", page.read_text(encoding="utf-8"))
         self.assertFalse(page.with_suffix(".json").exists())

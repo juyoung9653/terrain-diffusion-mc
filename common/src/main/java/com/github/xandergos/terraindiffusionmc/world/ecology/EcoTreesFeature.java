@@ -80,13 +80,15 @@ public final class EcoTreesFeature extends Feature<NoneFeatureConfiguration> {
                         origin.getX(), origin.getZ(), scale) : null;
         if (source.naturalTerrainProfile() >= 2 && source.ecologyShowcase().isEmpty())
             chance *= CanopyPolicy.alpineFactor(sample, surface.elevation(), stand != null);
+        float recovery = independent && source.naturalTerrainProfile() >= 4 && source.ecologyShowcase().isEmpty()
+                ? ForestFloor.treeRecovery(surface.trace().slide(), age) : 1;
         float attempt = context.random().nextFloat();
         if (stand != null) {
             chance = CanopyPolicy.shelteredChance(chance, stand.treeChance(chance),
-                    stand.survival(), stand.winter(), stand.wind(), stand.clearing());
-            if (attempt >= chance && attempt < chance + stand.scrubChance())
+                    stand.survival(), stand.winter(), stand.wind(), stand.clearing()) * recovery;
+            if (attempt >= chance && attempt < chance + stand.scrubChance() * recovery)
                 return ForestLayers.acaciaScrub(level, origin);
-        }
+        } else chance *= recovery;
         if (attempt >= chance) return false;
 
         Registry<ConfiguredFeature<?, ?>> registry = level.registryAccess().registryOrThrow(Registries.CONFIGURED_FEATURE);

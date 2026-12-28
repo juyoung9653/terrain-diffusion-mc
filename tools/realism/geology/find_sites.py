@@ -39,7 +39,7 @@ def main():
 
     sources = [BASE / (name + ".java") for name in (
         "world/geology/GeologyModel", "world/geology/RockColumn", "world/geology/CaveEcology",
-        "pipeline/RealisticTerrain", "pipeline/BroadEcologyClimate")]
+        "pipeline/RealisticTerrain", "pipeline/RegionalStrata", "pipeline/BroadEcologyClimate")]
     with tempfile.TemporaryDirectory(dir=HERE) as classes:
         subprocess.run([JDK / "javac.exe", "-encoding", "UTF-8", "--release", "21", "-d", classes,
                         *sources, HERE / "GeologySites.java"], check=True)

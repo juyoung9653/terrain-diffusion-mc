@@ -202,6 +202,35 @@ public final class SurfaceRiverAtlasTest {
                 assert atlas.knownLakes().size() == 1;
             }
         }
+        var newSettings = new SurfaceRiverTiles.Settings(SETTINGS.seed(), 1, 1, 30, 4);
+        for (boolean fresh : new boolean[]{true, false}) {
+            var tiles = new SurfaceRiverTiles(root.resolve("deltas"), newSettings, source, fresh);
+            try (var atlas = new SurfaceRiverAtlas(tiles, HEIGHT)) {
+                assert atlas.version() == 11;
+                var core = atlas.request(atlas.key(-1, 0)).get(30, TimeUnit.SECONDS);
+                assert core.column(-1, 0).waterY() == 68;
+                assert fresh || tiles.generated == 0;
+            }
+        }
+        // Same river format, different terrain. A profile 5 world must not open profile 4 tiles.
+        var cliffs = new SurfaceRiverTiles.Settings(SETTINGS.seed(), 1, 1, 30, 5);
+        Path cliffDirectory = root.resolve("cliffs");
+        for (boolean fresh : new boolean[]{true, false}) {
+            var tiles = new SurfaceRiverTiles(cliffDirectory, cliffs, source, fresh);
+            try (var atlas = new SurfaceRiverAtlas(tiles, HEIGHT)) {
+                assert atlas.version() == 11;
+                var core = atlas.request(atlas.key(-1, 0)).get(30, TimeUnit.SECONDS);
+                assert core.column(-1, 0).waterY() == 68;
+                assert fresh || tiles.generated == 0;
+            }
+            try {
+                new SurfaceRiverTiles(fresh ? root.resolve("deltas") : cliffDirectory,
+                        fresh ? cliffs : newSettings, source, false);
+                throw new AssertionError("Different terrain profiles accepted the same river cache");
+            } catch (IOException expected) {
+                assert expected.getMessage().contains("Mismatched infinite river data");
+            }
+        }
         // An existing profile-3 marker keeps its old drainage algorithm.
         var saved = root.resolve("p3-before-lakes");
         new SurfaceRiverTiles(saved, settings, source, true);

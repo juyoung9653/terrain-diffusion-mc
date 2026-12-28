@@ -19,12 +19,12 @@ PRESET = 'data/terrain-diffusion-mc/worldgen/world_preset/terrain_diffusion.json
 EXPECTED = dict(type='terrain-diffusion-mc:terrain_diffusion', natural_biomes=True, biome_profile=3, terralith=False)
 
 
-def validate_preset(doc):
+def validate_preset(doc, profile=5):
     generator = doc['dimensions']['minecraft:overworld']['generator']
     biome = generator['biome_source']
     if (generator['settings'] != EXPECTED['type'] or generator['type'] != 'minecraft:noise'
-            or biome != EXPECTED or biome['natural_biomes'] is not True or biome['terralith'] is not False):
-        raise ValueError('Missing independent TD profile 3 preset')
+            or profile not in (3, 4, 5) or biome != dict(EXPECTED, biome_profile=profile) or biome['natural_biomes'] is not True or biome['terralith'] is not False):
+        raise ValueError(f'Missing independent TD profile {profile} preset')
 
 
 def exclusions(source, candidate):
@@ -86,24 +86,24 @@ def level_edits(raw, fields):
     return edits
 
 
-def verify_level(raw, fields):
+def verify_level(raw, fields, profile=3):
     enabled = read_packs(raw, fields, 'Enabled')
     disabled = read_packs(raw, fields, 'Disabled')
     if (enabled.count(PACK.encode()) != 1 or PACK.encode() in disabled
             or any(b'terralith' in i.lower() or i == OLD_PACK.encode() for i in enabled)
             or fields.get(SOURCE + ('type',), (None,))[-1] != EXPECTED['type']
-            or fields.get(SOURCE + ('biome_profile',), (None,))[-1] != 3
+            or fields.get(SOURCE + ('biome_profile',), (None,))[-1] != profile or profile not in (3, 4, 5)
             or fields.get(SOURCE + ('natural_biomes',), (None,))[-1] != 1
             or fields.get(SOURCE + ('terralith',), (0,))[-1] != 0):
         raise ValueError('Independent pack or saved biome source did not survive the launch')
-    return dict(enabled_pack=PACK, terralith=False, natural_biomes=True, biome_profile=3)
+    return dict(enabled_pack=PACK, terralith=False, natural_biomes=True, biome_profile=profile)
 
 
 def verify_exclusions(target, manifest):
     setup = manifest['td_surface_rivers']
     info = setup['independent_biomes']
     jar, removed = info['jar'], info['removed']
-    if (setup.get('biome_profile') != 3 or Path(jar).parent != Path('mods')
+    if (setup.get('biome_profile') not in (3, 4, 5) or Path(jar).parent != Path('mods')
             or not Path(jar).name.lower().startswith('terralith_') or not jar.lower().endswith('.jar')
             or set(removed) != {jar, ZIP} or manifest['source_files'].get(jar) != removed[jar]
             or any(k in manifest['files'] or os.path.lexists(target / k) for k in removed)

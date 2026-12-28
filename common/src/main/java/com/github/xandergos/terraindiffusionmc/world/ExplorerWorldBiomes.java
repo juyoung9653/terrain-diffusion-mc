@@ -45,7 +45,7 @@ public final class ExplorerWorldBiomes implements ExplorerServer.WorldBiomes {
         this.world = world;
         this.biomeSource = source;
         this.terrain = terrain;
-        markerScale = terrain.naturalTerrainProfile() == 3 ? WorldScaleManager.getCurrentScale() : 0;
+        markerScale = terrain.naturalTerrainProfile() >= 3 ? WorldScaleManager.getCurrentScale() : 0;
         sampler = world.getChunkSource().randomState().sampler();
         regionDirectory = world.getServer().getWorldPath(LevelResource.ROOT).resolve("region");
     }

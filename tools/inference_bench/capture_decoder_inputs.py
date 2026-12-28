@@ -105,7 +105,7 @@ def main()->int:
         generated=output/"src/com/github/xandergos/terraindiffusionmc/pipeline/WorldPipeline.java"
         pipeline_sha=inject_pipeline(generated)
         for name in ("PipelineModels.java", "CudaMemoryPlan.java", "OnnxModel.java", "SyntheticMapFactory.java", "ExternalConditioningMap.java",
-                     "RealisticTerrain.java", "RealisticTerrainClimate.java", "MountainRelief.java"):
+                     "RealisticTerrain.java", "RegionalStrata.java", "RealisticTerrainClimate.java", "MountainRelief.java"):
             shutil.copy2(SOURCE.with_name(name), generated.with_name(name))
         shutil.copy2(RUNNER,output/"src/com/github/xandergos/terraindiffusionmc/pipeline/DecoderInputCapture.java")
         for stub in STUBS.rglob("*.java"):

@@ -46,7 +46,7 @@ public final class SurfaceRiverPlan {
     private final Map<Segment, List<PathPoint>> paths;
     private final double longest, centerline;
     private final int originX, originZ, size, scale;
-    private final boolean naturalBed, gentleShore, shapedChannel, refinedChannel, variedBanks;
+    private final boolean naturalBed, gentleShore, shapedChannel, refinedChannel, variedBanks, bendBars;
     private final long seed;
 
     /** Right is positive for both offset and bend. A positive product marks the inside bar. */
@@ -105,14 +105,14 @@ public final class SurfaceRiverPlan {
     private SurfaceRiverPlan(int originX, int originZ, int size, List<Segment> segments,
                              Map<Long, List<Reach>> chunks, double longest, int scale,
                              Map<Segment, List<PathPoint>> paths, double centerline) {
-        this(originX, originZ, size, segments, chunks, longest, scale, paths, centerline, false, false, false, false, false, 0);
+        this(originX, originZ, size, segments, chunks, longest, scale, paths, centerline, false, false, false, false, false, false, 0);
     }
 
     private SurfaceRiverPlan(int originX, int originZ, int size, List<Segment> segments,
                              Map<Long, List<Reach>> chunks, double longest, int scale,
                              Map<Segment, List<PathPoint>> paths, double centerline,
                              boolean naturalBed, boolean gentleShore, boolean shapedChannel, boolean refinedChannel,
-                             boolean variedBanks, long seed) {
+                             boolean variedBanks, boolean bendBars, long seed) {
         this.originX = originX;
         this.originZ = originZ;
         this.size = size;
@@ -127,6 +127,7 @@ public final class SurfaceRiverPlan {
         this.shapedChannel = shapedChannel;
         this.refinedChannel = refinedChannel;
         this.variedBanks = variedBanks;
+        this.bendBars = bendBars;
         this.seed = seed;
     }
 
@@ -458,6 +459,14 @@ public final class SurfaceRiverPlan {
             Map<Segment, List<PathPoint>> paths, double gridLength, double curveLength,
             Map<Segment, ReachHydraulics> hydraulics, boolean naturalBed, boolean gentleShore,
             boolean shapedChannel, boolean refinedChannel, boolean variedBanks, long seed) {
+        return region(x, z, span, scale, segments, paths, gridLength, curveLength,
+                hydraulics, naturalBed, gentleShore, shapedChannel, refinedChannel, variedBanks, false, seed);
+    }
+
+    static SurfaceRiverPlan region(int x, int z, int span, int scale, List<Segment> segments,
+            Map<Segment, List<PathPoint>> paths, double gridLength, double curveLength,
+            Map<Segment, ReachHydraulics> hydraulics, boolean naturalBed, boolean gentleShore,
+            boolean shapedChannel, boolean refinedChannel, boolean variedBanks, boolean bendBars, long seed) {
         Map<Long, List<Reach>> bins = new HashMap<>();
         Map<Integer, Direction> outgoing = new HashMap<>();
         if (!hydraulics.isEmpty()) {
@@ -502,7 +511,7 @@ public final class SurfaceRiverPlan {
                         bankExtent(naturalBed, gentleShore), edgeMargin(scale, naturalBed, gentleShore, shapedChannel));
         }
         return new SurfaceRiverPlan(x, z, span - 1, segments, bins, gridLength, scale, paths, curveLength,
-                naturalBed, gentleShore, shapedChannel, refinedChannel, variedBanks, seed);
+                naturalBed, gentleShore, shapedChannel, refinedChannel, variedBanks, bendBars, seed);
     }
 
     private static SurfaceRiverChannel.Junction depositionWedge(List<PathPoint> a, List<PathPoint> b,
@@ -534,6 +543,15 @@ public final class SurfaceRiverPlan {
 
     private Sample inactive(int original) {
         return new Sample(new Column(false, original, DRY, original, 0, original - 3), 0, 0, 0, 0, 0, scale);
+    }
+
+    // Use identical limits for bank sealing and actual carving. On tight turns tame
+    // outward flares and let the point bar occupy part of the inner shoulder.
+    private double bankWidth(double width, double relief, List<PathPoint> path, int i, double cross) {
+        double shift = SurfaceRiverChannel.inlandWidth(width, scale, relief);
+        if (!bendBars || i <= 1 || i >= path.size() - 1) return shift;
+        double inside = bend(path, i) * Math.signum(cross);
+        return SurfaceRiverChannel.bendWidth(width, scale, shift, inside);
     }
 
     private static double bend(List<PathPoint> path, int i) {
@@ -659,7 +677,7 @@ public final class SurfaceRiverPlan {
                         double mouth = mouthWidth(reach, i, t, cross, nx, nz);
                         if (variedBanks && !rocky && gradeY >= SEA + 1.5 && mouth == 0) {
                             if (Double.isNaN(relief)) relief = SurfaceRiverChannel.rockRelief(seed, nx, nz, scale);
-                            w += SurfaceRiverChannel.inlandWidth(w, scale, relief);
+                            w += bankWidth(w, relief, reach.path, i, cross);
                         }
                         w += edge + mouth;
                         if (shapedChannel) {
@@ -720,7 +738,7 @@ public final class SurfaceRiverPlan {
                         double mouth = gentleShore ? mouthWidth(reach, i, t, cross, x, z) : 0;
                         if (variedBanks && !rocky && level >= SEA + 1.5 && mouth == 0) {
                             if (Double.isNaN(relief)) relief = SurfaceRiverChannel.rockRelief(seed, x, z, scale);
-                            shift = SurfaceRiverChannel.inlandWidth(w, scale, relief);
+                            shift = bankWidth(w, relief, reach.path, i, cross);
                             w += shift;
                         }
                         w += edge + mouth;

@@ -82,6 +82,13 @@ final class SurfaceRiverChannel {
         return -relief * Math.min(.18 * width, 1.25 * Math.sqrt(scale));
     }
 
+    static double bendWidth(double width, int scale, double shift, double inside) {
+        double strength = smooth(.12, .90, Math.abs(inside));
+        double bound = Math.min(.18 * width, 1.25 * Math.sqrt(scale));
+        return Math.max(-bound, shift * (1 - .60 * strength)
+                - bound * .65 * strength * Math.max(0, inside));
+    }
+
     static SurfaceRiverShore.Bank inlandBank(long seed, int x, int z, int scale, double distance, double span,
                                              double shift, double shape, double inside, double relief,
                                              double slope, double gradeY, int original) {

@@ -19,11 +19,12 @@ class ComparisonTest(unittest.TestCase):
         self.site = self.plan['explicitSites'][0]
 
     def test_default_offline_review_never_launches_a_client(self):
-        for argv in (['compare'], ['compare', 'simulate']):
+        for mode in ([], ['simulate'], ['simulate', '--pair', 'old', 'new'], ['simulate', '--climate']):
+            argv = ['compare', *mode]
             with patch.object(sys, 'argv', argv), patch('realism.review.main', return_value=0) as offline, \
                     patch.object(cmp, 'execute', side_effect=AssertionError('unexpected game launch')):
                 self.assertEqual(cmp.main(), 0)
-                offline.assert_called_once_with([])
+                offline.assert_called_once_with(mode[1:], prog='compare simulate')
 
     def test_plan(self):
         for profile in (1, 3):

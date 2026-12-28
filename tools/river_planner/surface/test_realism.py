@@ -1,4 +1,4 @@
-"""Synthetic receipt failures only. No game, region writes or model calls."""
+"""Synthetic fixture and receipt checks. No game, region writes or model calls."""
 from copy import deepcopy
 import json
 from pathlib import Path
@@ -32,6 +32,49 @@ def receipt():
 
 
 class RealismTest(unittest.TestCase):
+    def test_dedicated_independent_preset(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / 'source'
+            for name in ('config/terrain-diffusion-mc.properties', 'config/terrain-diffusion-structures.json',
+                         'mods/example.jar', 'mods/Terralith_test.jar',
+                         *('terrain-diffusion-models/' + f for f in (
+                             'base_model.onnx', 'coarse_model.onnx', 'decoder_model.onnx',
+                             'pipeline_data.json', 'world_pipeline_config.json'))):
+                file = source / name
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_bytes(name.encode())
+            original = Path('world/datapacks/td-probe-world-preset') / run.PRESET
+            pair = []
+            for profile in (3, 4, 5):
+                folder = Path(tmp) / str(profile)
+                run.prepare(source, folder, 95137, 1, True, ['example.jar'], profile)
+                settings = run.probe_preset(folder, profile, 1)
+                self.assertFalse((folder / original).exists())
+                self.assertIn('level-type=terrain-diffusion-mc:td_surface_probe',
+                              (folder / 'server.properties').read_text().splitlines())
+                self.assertEqual(settings['dimensions']['minecraft:overworld']['generator']
+                                 ['biome_source'].pop('biome_profile'), profile)
+                meta = json.loads((folder / 'input-manifest.json').read_bytes())
+                self.assertEqual((meta.pop('naturalProfile'), meta['seed'], meta['mods']),
+                                 (profile, 95137, ['example.jar']))
+                self.assertEqual(meta['sha256'].pop(run.PROBE_PRESET), run._sha256(folder / run.PROBE_PRESET))
+                pair.append((settings, meta))
+                with self.assertRaises(ValueError):
+                    run.probe_preset(folder, 4 if profile == 3 else 3, 1)
+                (folder / 'server.properties').write_text('level-type=terrain-diffusion-mc:terrain_diffusion\n')
+                with self.assertRaises(ValueError):
+                    run.probe_preset(folder, profile, 1)
+            self.assertEqual(pair[0], pair[1])
+            self.assertEqual(pair[1], pair[2])
+            for profile, infinite, mods in ((1, False, []), (1, True, []), (2, True, []),
+                                            (3, True, ['Terralith_test.jar'])):
+                folder = Path(tmp) / f'legacy-{profile}-{infinite}'
+                run.prepare(source, folder, 95137, 2, infinite, mods, profile)
+                self.assertTrue((folder / original).is_file())
+                self.assertFalse((folder / run.PROBE_PRESET).exists())
+                self.assertIn('level-type=terrain-diffusion-mc:terrain_diffusion',
+                              (folder / 'server.properties').read_text().splitlines())
+
     def test_still_water_is_not_a_current(self):
         d = receipt()
         self.assertEqual(validate(d)['sources'],2)

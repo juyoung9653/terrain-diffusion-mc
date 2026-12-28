@@ -13,6 +13,7 @@ public final class CaveEcology {
     public enum Habitat { STONE, ICE, EVAPORITE, SULFUR, FUNGAL, AQUIFER, LUSH, DRIPSTONE, DEEP_DARK }
 
     private final float resolution;
+    private final boolean regionalStrata;
     // One 4x4 quart footprint, private to a sampling thread. Minecraft revisits
     // these columns at every altitude. Never retain a source, tile or world.
     private final Site[] sites = new Site[16];
@@ -20,7 +21,12 @@ public final class CaveEcology {
     private long seed;
     private int scale, minY;
 
-    public CaveEcology(float resolution) { this.resolution = resolution; }
+    public CaveEcology(float resolution) { this(resolution, false); }
+
+    public CaveEcology(float resolution, boolean regionalStrata) {
+        this.resolution = resolution;
+        this.regionalStrata = regionalStrata;
+    }
 
     public Habitat select(long seed, int x, int y, int z, int scale, int minY, int groundY,
                           float temperature, float moisture, float slope, short metres) {
@@ -39,7 +45,8 @@ public final class CaveEcology {
             float rain = moisture * (500 + 20 * Math.max(0, temperature));
             float depth = RealisticTerrain.waterTableDepthMeters(seed, Math.floorDiv(x, scale),
                     Math.floorDiv(z, scale), metres, slope, temperature, rain);
-            var beds = groundY > SEA_LEVEL ? new RockColumn(seed, x, z, scale, resolution / scale, minY) : null;
+            var beds = groundY > SEA_LEVEL
+                    ? new RockColumn(seed, x, z, scale, resolution / scale, minY, regionalStrata) : null;
             s = sites[i] = new Site(x, z, groundY, metres, temperature, moisture, slope, depth, beds,
                     model.caveSite(x, z, groundY, depth));
         }

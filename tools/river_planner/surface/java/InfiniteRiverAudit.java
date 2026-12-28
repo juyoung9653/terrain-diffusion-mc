@@ -44,7 +44,7 @@ final class InfiniteRiverAudit {
         if (!level.getServer().getWorldData().worldGenOptions().generateStructures())
             throw new AssertionError("structures disabled");
         int size = SurfaceRiverService.tileSize(level);
-        boolean modern = Integer.valueOf(10).equals(report.get("version"));
+        boolean modern = ((Number) report.get("version")).intValue() >= 10;
         int[] w = Arrays.stream(window.split(",")).mapToInt(Integer::parseInt).toArray();
         var order = new ArrayList<Tile>();
         for (int z = 0; z < w[3]; z++) for (int x = 0; x < w[2]; x++) order.add(new Tile(w[0]+x, w[1]+z));

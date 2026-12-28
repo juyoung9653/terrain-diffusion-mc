@@ -83,6 +83,7 @@ public final class UndergroundGeneration {
         int minY = chunk.getMinBuildHeight();
         if (minY > -64 || minY == -64 && !realistic) return;
         var terrainSource = TerrainDiffusionBiomeSources.find(generator.getBiomeSource());
+        boolean regional = realistic && terrainSource.independentBiomes() && terrainSource.naturalTerrainProfile() == 5;
         int scale = terrainSource.underground() ? terrainSource.boundUndergroundScale() : WorldScaleManager.getCurrentScale();
         GeologyModel geology = realistic ? GeologyModel.realistic(region.getSeed(), minY, scale)
                 : new GeologyModel(region.getSeed(), minY, scale, terrainSource.undergroundProfileVersion());
@@ -110,7 +111,7 @@ public final class UndergroundGeneration {
                 if (tile == null || tile.ecology == null) throw new IllegalStateException("Missing groundwater climate tile");
             }
             RockColumn beds = realistic && ground > GeologyModel.SEA_LEVEL
-                    ? new RockColumn(region.getSeed(), worldX, worldZ, scale, resolution, minY) : null;
+                    ? new RockColumn(region.getSeed(), worldX, worldZ, scale, resolution, minY, regional) : null;
             var column = realistic ? climateColumn(geology, tile, originX, originZ, region.getSeed(), scale, worldX, worldZ, ground, beds, lakes)
                     : geology.column(worldX, worldZ, ground);
             List<BoundingBox> columnPieces = protectedPieces.isEmpty() ? List.of() : protectedPieces.stream()
@@ -169,9 +170,11 @@ public final class UndergroundGeneration {
 
     /** Predict markers in unvisited terrain. No lake plan is loaded for a search. */
     public static GeologyModel.Column climateColumn(GeologyModel geology, LocalTerrainProvider.HeightmapData tile,
-                                                     int originX, int originZ, long seed, int scale, int x, int z, int ground) {
+                                                     int originX, int originZ, long seed, int scale, int x, int z,
+                                                     int ground, boolean regional) {
         RockColumn beds = ground > GeologyModel.SEA_LEVEL
-                ? new RockColumn(seed, x, z, scale, WorldPipelineModelConfig.nativeResolution() / scale, geology.floor()) : null;
+                ? new RockColumn(seed, x, z, scale, WorldPipelineModelConfig.nativeResolution() / scale,
+                        geology.floor(), regional) : null;
         return climateColumn(geology, tile, originX, originZ, seed, scale, x, z, ground, beds, SurfaceLakes.EMPTY);
     }
 

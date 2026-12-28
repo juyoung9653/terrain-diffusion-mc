@@ -25,7 +25,7 @@ ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT))
 from tools.realism.preview import relief, wide
 
-PIPELINE = ("FastNoiseLite BroadEcologyClimate RealisticTerrain BiomeClassifier EcologyClassifier "
+PIPELINE = ("FastNoiseLite BroadEcologyClimate RealisticTerrain RegionalStrata BiomeClassifier EcologyClassifier "
             "ShoreContext ShoreClassifier WetlandEcology WetlandTerrain MacroBiomeContext ElevationDetail "
             "TerralithBiomeClassifier").split()
 ECOLOGY = ("CliffProfile", "Hillslope", "GlacialSurface", "FeatureEcologyMath")

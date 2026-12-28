@@ -93,10 +93,12 @@ def prepare(stream, data):
                 heightsSha256=digest(json.dumps(tiles.hashes, sort_keys=True).encode()))
 
 
-def rules_files():
+def rules_files(*, archived=False):
     pipeline = ("FastNoiseLite BroadEcologyClimate RealisticTerrain BiomeClassifier EcologyClassifier "
                 "ShoreContext ShoreClassifier WetlandEcology WetlandTerrain MacroBiomeContext ElevationDetail "
                 "TerralithBiomeClassifier").split()
+    if not archived:
+        pipeline.append("RegionalStrata")
     rules = "FeatureEcologyMath CanopyPolicy StandClimate Hillslope Habitat".split()
     return [*(COMMON / "pipeline" / (name + ".java") for name in pipeline),
             *(COMMON / "world/ecology" / (name + ".java") for name in rules),
@@ -147,7 +149,7 @@ def climate_reference(path, data, blocks_sha, inputs):
     with zipfile.ZipFile(archive) as sources:
         for name in review["changedFiles"]:
             files[name] = digest(sources.read(name))
-        frozen_rules = digest(b"".join(sources.read(p.relative_to(ROOT).as_posix()) for p in rules_files()))
+        frozen_rules = digest(b"".join(sources.read(p.relative_to(ROOT).as_posix()) for p in rules_files(archived=True)))
     if digest(json.dumps(files, sort_keys=True).encode()) != stamp or frozen_rules != old["inputs"]["rulesSha256"]:
         raise ValueError("Frozen source fingerprint or tree rules do not match the review")
     for site in ("winter", "basin"):

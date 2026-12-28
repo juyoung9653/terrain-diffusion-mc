@@ -78,7 +78,7 @@ public final class HorizonPreview {
     public static void load(LevelEvent.Load event) {
         if (ENABLED && event.getLevel() instanceof ServerLevel level && level.dimension() == Level.OVERWORLD) {
             var source = TerrainDiffusionBiomeSources.find(level.getChunkSource().getGenerator().getBiomeSource());
-            if (source != null && source.naturalTerrainProfile() == 3)
+            if (source != null && source.naturalTerrainProfile() >= 3)
                 session = new Session(level, source.independentBiomes());
         }
     }

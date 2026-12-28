@@ -209,25 +209,58 @@ public final class EcologyClassifier {
                             float regionalTemperature, float regionalRainfall, float regionalElevation,
                             float waterDistance, float openWater, float relief, float valleyPotential,
                             float marineTerrainPotential, float alpineRelief, boolean independent) {
+        return select(x, z, elevation, slope, regionalTemperature, regionalRainfall, regionalElevation,
+                waterDistance, openWater, relief, valleyPotential, marineTerrainPotential, alpineRelief, independent, 0);
+    }
+
+    /** South-facing slopes receive more sun, consistent with snowRetention's north-facing shade.
+     * Centre differences use only the existing elevation halo, with spacing in physical metres. */
+    public static float sunExposure(float[] padded, int i, int stride, float spacing) {
+        float south = padded[i - stride] - padded[i + stride];
+        float east = padded[i - 1] - padded[i + 1];
+        float incidence = south / (float) Math.sqrt(4 * spacing * spacing + east * east + south * south);
+        return Float.isFinite(incidence) ? clamp(incidence * 1.65f, -1, 1) : 0;
+    }
+
+    public static Selection select(int x, int z, float elevation, float slope,
+                            float regionalTemperature, float regionalRainfall, float regionalElevation,
+                            float waterDistance, float openWater, float relief, float valleyPotential,
+                            float marineTerrainPotential, float alpineRelief, boolean independent, float sun) {
         float temperature = independent
                 ? independentTemperature(elevation, regionalTemperature, regionalRainfall, regionalElevation)
                 : localTemperature(elevation, regionalTemperature, regionalElevation);
+        // A small annual heat gain benefits cold stands. On warm slopes the increased
+        // evaporative demand instead reduces root-zone moisture. Keep the drainage model
+        // and regional climate observations unchanged, especially at water margins.
+        float exposure = independent ? sun * smooth(20, 110, elevation) * smooth(.03f, .24f, slope)
+                * (1 - smooth(.02f, .35f, valleyPotential)) : 0;
+        float drying = .22f * exposure * smooth(-3, 14, temperature);
         return classify(x, z, elevation, slope, regionalTemperature, regionalRainfall, regionalElevation,
                 waterDistance, openWater, relief, valleyPotential, marineTerrainPotential, alpineRelief,
-                independent, temperature);
+                independent, temperature + 1.6f * exposure, drying);
     }
 
     static Selection classify(int x, int z, float elevation, float slope,
                               float regionalTemperature, float regionalRainfall, float regionalElevation,
                               float waterDistance, float openWater, float relief, float valleyPotential,
                               float marineTerrainPotential, float alpineRelief, boolean independent, float temperature) {
+        return classify(x, z, elevation, slope, regionalTemperature, regionalRainfall, regionalElevation,
+                waterDistance, openWater, relief, valleyPotential, marineTerrainPotential, alpineRelief,
+                independent, temperature, 0);
+    }
+
+    private static Selection classify(int x, int z, float elevation, float slope,
+                              float regionalTemperature, float regionalRainfall, float regionalElevation,
+                              float waterDistance, float openWater, float relief, float valleyPotential,
+                              float marineTerrainPotential, float alpineRelief, boolean independent, float temperature,
+                              float drying) {
         float regionalMoisture = regionalMoisture(regionalTemperature, regionalRainfall);
         // Relative relief changes soil retention, not rainfall or regional biome identity.
         // Multiplicative bounds preserve deserts and wet forests; no neighbouring tile is queried.
         float drainage = .08f * smooth(30, 450, elevation - regionalElevation)
                 + .06f * smooth(.15f, 1.0f, slope);
         float shelter = .06f * smooth(30, 400, regionalElevation - elevation);
-        float moisture = clamp(regionalMoisture * (1 + shelter - drainage), 0, 2);
+        float moisture = clamp(regionalMoisture * (1 + shelter - drainage - drying), 0, 2);
         if (elevation < 0) {
             if (independent) return terrain(ShoreClassifier.ocean(elevation, temperature), temperature, moisture, slope);
             short water = TerralithBiomeClassifier.selectSurface(x, z, (short) 41,

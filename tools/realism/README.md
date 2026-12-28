@@ -4,11 +4,37 @@
 
 ## 새 월드에서 선택하기
 
-새 월드의 데이터 팩에서 **Terrain Diffusion · 자연 지형 (독립형)** 을 켜고 월드 유형은 **Terrain Diffusion**을 고른다. 새 설정은 `natural_biomes=true`, `biome_profile=3`, `terralith=false`다. 저장할 때 기본값인 `terralith=false`는 생략될 수 있다. TD 지표 강을 쓸 때는 Streams를 끈다.
+새 월드의 데이터 팩에서 **Terrain Diffusion · 자연 지형 (독립형)** 을 켜고 월드 유형은 **Terrain Diffusion**을 고른다. 새 설정은 `natural_biomes=true`, `biome_profile=5`, `terralith=false`다. 저장할 때 기본값인 `terralith=false`는 생략될 수 있다. TD 지표 강을 쓸 때는 Streams를 끈다.
 
 - 독립형은 자체 육지 23종, 마인크래프트 바다·해안 12종, 자체 동굴 6종과 마인크래프트 동굴 3종을 쓴다. 다른 모드의 식물과 구조물은 해당 바이옴에 계속 생길 수 있다.
 - 기존 월드의 Terralith와 [지표 팩](../../README.md#terralith-compatibility-1211)은 그대로 둔다. 이전 방식으로 새 월드를 만들 때는 기존 지표 팩 위에 **Terrain Diffusion · 현실 지형 (기존 Terralith용)** 을 둔다. 두 설정은 같은 월드 유형을 바꾸므로 함께 켜지 않는다.
 - 이 PC의 RPG 구성은 새 인스턴스에서만 Terralith와 `config/td-rpg-worldgen/terrain-diffusion-terralith-1.21.1.zip`을 제외하고 별도 구조물 목록을 쓴다. 원본 목록에는 Terralith 구조물 다섯 개가 필수로 지정돼 있다. 다른 모드도 쓰는 Lithostitched는 유지한다.
+
+### 독립형 설정 5
+
+지역에 따라 한 종류의 암반이 넓게 이어지기도 하고, 다른 암석층이 휘거나 얇아져 사라지기도 한다. 가파른 바위 비탈에서는 약한 층이 더 깎이고 단단한 층은 턱처럼 남는다. 좁은 절벽에서 표면 아래 네 번째 칸에 흙 한 겹이 남던 현상도 줄였다. 위에서부터 흙이 계속 이어진 경우에만 네 번째 칸까지 암석으로 바꾼다.
+
+기존 월드는 설정 1~4를 유지한다. 설정 3은 강 버전 10, 설정 4와 5는 강 버전 11을 쓴다. 같은 강 버전이라도 지형 설정 번호로 구분한다. 저장된 번호를 고치거나 다른 월드의 강 자료를 섞지 않는다.
+
+### 설정 4부터 이어지는 지형과 식생
+
+- 산에서 흘러내린 물과 돌이 골짜기 아래로 퍼지고, 얕은 해안에서는 파도 방향에 따라 모래가 이동한다. 빙하가 깎은 골짜기와 상류 암석을 따라 큰 바위를 배치한다. 모든 만에 석호나 모래톱이 생기지는 않는다.
+- 침식, 퇴적, 굵은 입자의 비율, 산사태, 빙하의 흔적과 유입 방향을 한 칸당 4바이트로 모아 표토와 식생이 함께 쓴다. 물이 모여드는 호숫가에는 얕은 자갈·모래 지대를 만든다. 강 굽이에서는 물길 안쪽의 퇴적과 폭 변화를 조정한다.
+- 햇빛이 드는 비탈은 따뜻해지고 더운 곳일수록 쉽게 마른다. 산비탈 방향은 나무와 숲 바닥 식물에 함께 반영한다. 같은 청크에서 이미 생긴 나뭇잎과 공터, 숲의 나이와 습도를 보고 고사리·묘목·고사목 등을 놓는다. 물가에서는 물 깊이와 강의 흐름도 확인한다.
+- 월드를 만들 때의 근사 계산이다. 다른 모드가 놓는 식물은 직접 바꾸지 않는다. 구조물용 지형 재생은 이 설정의 침식 기록을 복원하지 않으므로 실제 생성 검사를 사용한다.
+
+### 이전 설정 3 → 4 전용 보조 지도
+
+새 설정 5는 [3D 블록 시뮬레이션](#독립형을-빠르게-확인하기)으로 확인한다. 아래 `landforms.py`는 설정 3과 4에서 강·습지·장식을 더하기 전의 높이와 단면을 비교한다. 출력 폴더는 새 경로를 지정한다. 예전 저장 블록까지 추가하면 두 월드의 모드와 기후 차이도 함께 나타난다.
+
+```powershell
+python -X utf8 -B tools/realism/preview/relief.py --profile 4 --output "$out/relief.json"
+python -X utf8 -B tools/realism/preview/landforms.py --relief "$out/relief.json" --output "$out/terrain.html"
+# 서버 검사 인자 --geology -4757 -1982 --geology -6824 11720 --geology -7448 -2680 --geology 1624 168
+# 서버 생성 및 재시작 완료 뒤 선택 사항
+python -X utf8 -B tools/realism/evidence/landform_blocks.py "$probe" --output "$out/blocks.json"
+python -X utf8 -B tools/realism/preview/landforms.py --relief "$out/relief.json" --blocks "$out/blocks.json" --output "$out/map.html"
+```
 
 ### 가져온 원리와 적용 범위
 
@@ -38,7 +64,7 @@
 
 ## 호수와 물길
 
-현실 지형 설정 3으로 새로 만든 무한 지표 강 월드에 적용한다. 새 형식은 10이다. 저장된 강 자료가 있는 월드는 기존 버전의 규칙을 유지한다. 이전 월드의 강 자료를 지우면 이미 생성된 청크와 새 청크가 어긋날 수 있다.
+현실 지형 설정 3~5의 새 무한 지표 강 월드에 적용한다. 저장된 강 자료가 있는 월드는 기존 버전의 규칙을 유지한다. 이전 월드의 강 자료를 지우면 이미 생성된 청크와 새 청크가 어긋날 수 있다.
 
 [낮은 고개부터 차례로 찾는 방법](https://arxiv.org/abs/1511.04463)을 참고했다. 지형 원본에서 낮은 지점을 찾고 사방과 대각선으로 번져 가며 바깥으로 물이 넘을 높이를 찾는다. 지형 원본의 한 칸은 기본 모델에서 30m다. 한 분지당 반경 192칸, 방문 49,152칸까지 살펴본다. 범위 끝에서 계속 높아지는 사면은 물넘이로 쓰지 않는다. 가장 낮은 곳과 수면이 같은 블록 높이인 웅덩이도 제외한다.
 
@@ -59,7 +85,7 @@
 
 ## 지역 기후와 높이
 
-독립형 설정 3의 육지에서는 지역 기온과 그 기온을 계산한 평균 해발고도를 한 쌍으로 쓴다. 주변보다 높은 지점은 더 차갑게, 낮은 지점은 더 따뜻하게 계산한다. 해발고도 전체를 한 번 더 빼지 않는다. 바다는 수심에 따라 기온을 내리지 않는다. 배율과 관계없이 지형 원본의 미터 단위로 계산한다.
+독립형 설정 3~5의 육지에서는 지역 기온과 그 기온을 계산한 평균 해발고도를 한 쌍으로 쓴다. 주변보다 높은 지점은 더 차갑게, 낮은 지점은 더 따뜻하게 계산한다. 해발고도 전체를 한 번 더 빼지 않는다. 바다는 수심에 따라 기온을 내리지 않는다. 배율과 관계없이 지형 원본의 미터 단위로 계산한다.
 
 지역 강수량과 기온으로 습한 정도를 추정한다. 지점과 주변의 고도 차 1km당 기온 차는 약 5.5~7℃다. 따뜻하고 습하면 차이가 작고, 건조하거나 매우 추우면 커진다. [캐스케이드 산맥 기온 관측 연구](https://agupubs.onlinelibrary.wiley.com/doi/10.1029/2009JD013493)와 [산림 한계선의 생육기 온도 연구](https://onlinelibrary.wiley.com/doi/full/10.1111/j.1365-2699.2003.01043.x)를 참고했다. 이 수치는 게임의 연평균 기후에 맞춘 근삿값이다. 계절별 기온이나 생육 기간은 별도로 계산하지 않는다.
 
@@ -101,10 +127,34 @@ python -B tools/realism/lab.py build/experiment/live --replay build/experiment/i
 
 ## 독립형을 빠르게 확인하기
 
-**기본 검토는 오프라인 시뮬레이션이다.** 아래 명령 하나로 네 곳을 비교한다. 게임을 열거나 사진을 찍지 않는다. 결과 경로에 있는 `review.html`은 인터넷이 없어도 열린다. 스페이스로 전후를 전환하고 방향키로 장소를 바꾼다. 드래그로 돌리고 마우스 오른쪽 버튼을 누른 채로 옮긴다. 휠로 확대한다. 3D를 쓸 수 없는 브라우저는 위에서 본 지도를 보여 준다.
+**지형·블록·식물은 3D 블록 시뮬레이션으로 먼저 확인한다.** 아래 명령으로 설산, 해안, 겨울 숲, 분지의 같은 위치를 비교한다. 게임을 열거나 사진을 찍지 않는다. 출력된 `review.html`은 인터넷이 없어도 열린다.
 
 ```powershell
 python -X utf8 -B tools/realism/compare/run.py
+```
+
+기본 비교는 **설정 4 → 5**다. 해안 절벽의 ‘지표 블록’ 화면에서 시작한다. **해안 서쪽**, **해안 동쪽**, **겨울 숲 절벽** 버튼으로 가까이 간다. 왼쪽 버튼을 누르고 끌면 회전하고 오른쪽 버튼으로 끌면 이동한다. 휠로 확대하고 스페이스로 같은 시점에서 전후를 바꾼다. 옆면을 가리키면 그 높이의 재료가 표시된다.
+
+두 시험 월드가 모두 완성한 청크에서 지표·물·눈·식물을 읽는다. 이웃 지면보다 높아 드러난 절벽 옆면은 높이별 실제 블록을 쓰고 공기는 비워 둔다. 물과 얼음을 숨기면 가려진 곳도 볼 수 있다. 옆면 재료의 차이는 양쪽이 함께 드러난 깊이까지만 센다. 바깥쪽 회녹색 면은 표본을 자른 경계다. 지하 동굴 전체와 게임의 텍스처·조명·셰이더는 재현하지 않는다.
+
+기본 명령은 `build/structure-density` 아래에서 현재 코드로 처음 생성하고 다시 열어 검사한 두 월드를 찾는다. **이전 설정 3 → 4**를 비교하거나 설정 4 → 5의 시험 폴더를 직접 고를 때는 아래 순서로 지정한다. 두 경우 모두 같은 코드로 만들고 설정 번호를 제외한 시드, 배율, 모드, 모델과 검사 순서를 맞춘다.
+
+```powershell
+python -X utf8 -B tools/realism/compare/run.py simulate --pair "$before" "$after"
+```
+
+각 폴더는 독립형 시험 서버의 입력 목록과 두 차례의 성공 기록, 저장된 월드를 포함한다. 자료가 없으면 [시험 서버 실행 절차](../river_planner/surface/README.md#전용-서버-검사)에 따라 별도 폴더에서 각각 `--infinite --biome-profile 4`와 `--infinite --biome-profile 5`를 쓴다. 두 실행에 같은 모드와 `--window 3 -2 3 4`를 지정하고 아래 네 지점을 순서대로 넣는다. 플레이어의 월드는 사용하지 않는다.
+
+```text
+--geology -4757 -1982 --geology -6824 11720 --geology -7448 -2680 --geology 1624 168
+```
+
+### 이전 기후·숲 실험
+
+지형 입력에 다른 규칙을 적용한 예측을 보려면 아래 명령을 쓴다. 각 화면의 입력과 한계는 다음과 같다.
+
+```powershell
+python -X utf8 -B tools/realism/compare/run.py simulate --climate
 ```
 
 | 보기 | 비교할 수 있는 내용 | 한계 |
@@ -119,7 +169,7 @@ python -X utf8 -B tools/realism/compare/run.py
 
 기존 숲 범위를 켜면 예전 외부 숲이 차지했던 칸이 보인다. 잎이 덮은 비율은 그 안에서 계산한다. 차이 강조는 화면 전체를 대상으로 한다. 지형에서는 높아진 곳과 낮아진 곳을, 숲에서는 잎이 새로 덮거나 사라진 곳을 구분한다. 같은 모형의 전후 수치를 비교한다. 저장된 값과 예상값은 따로 본다.
 
-### 입력과 계산 범위
+### 기후·숲 실험의 입력과 계산 범위
 
 이 PC의 시드 `8984794872968810960`, 배율 1, 30m 자료를 쓴다. 두 시험 월드 `build/chunk-profile/r11c-p3`, `ind-v2-p3`의 저장된 청크와 강 입력, `build/realism/completion/candidate` 및 `build/realism/independent/relief-input`의 지형 자료가 필요하다. 보정 전 보고서 `independent.json`, `canopy.json`, `vegetation-base.json`은 `build/realism/independent`에 있다. Python, NumPy, JDK 21과 이 PC의 로컬 게임 자료에서 읽은 나무 크기 범위를 사용한다. 이미 만든 HTML을 볼 때는 이 준비가 필요 없다.
 
@@ -138,7 +188,7 @@ python -X utf8 -B tools/realism/compare/run.py
 3. 사진 위치가 정해진 독립형 검사에서는 카메라 지점만 미리 읽는다. 촬영 시 100틱, 항공과 사선 두 구도, 맑은 정오, 화면 준비 확인은 유지한다. 월드 로딩 실패 화면에 멈춘 촬영 사본은 원인을 남기고 종료한다. 일반 조사와 구조물 성능 측정에는 이 단축 절차를 적용하지 않는다.
 4. 촬영이 끝나면 최종 저장 파일에서 실제 동굴 여섯 곳과 완성된 청크의 바이옴을 확인한다. 높이와 유출량은 두 실행에서 함께 생성된 지형 자료만 비교한다. 게임을 다시 시작하지 않는다.
 
-아래 명령은 이전 Terralith 조합에서 독립형으로 바꾸는 비교용이다. `$source`는 원본 인스턴스의 `minecraft` 폴더, `$td`는 새로 빌드한 모드 파일, `$previous`는 이전 촬영 폴더, `$out`은 새 결과 폴더, `$name`은 사용하지 않은 실행 이름이다.
+독립형 촬영의 기본값은 **설정 5**다. `$source`는 원본 인스턴스의 `minecraft` 폴더, `$td`는 새로 빌드한 모드 파일, `$out`은 새 결과 폴더, `$name`은 사용하지 않은 실행 이름이다.
 
 ```powershell
 $family = "td-structure-family-order-1.0.jar"
@@ -146,10 +196,12 @@ $sites = "tools/realism/fixtures/independent"
 $compare = "tools/realism/compare/run.py"
 python -X utf8 -B tools/structure_placement/independent_families.py "$source/mods/$family" "$out/$family"
 python -X utf8 -B $compare plan $name --td-jar $td --independent-companion "$out/$family" --independent-biomes "$sites/caves.json" --sites "$sites/sights.json" --radius 10 --required-biome terrain-diffusion-mc:ecology/glacial_highlands
-python -X utf8 -B $compare prepare $name 3
-python -X utf8 -B $compare run $name 3 --timeout 4200
-python -X utf8 -B tools/realism/evidence/independent.py $previous "build/chunk-profile/$name-p3" --output "$out/independent.json"
+python -X utf8 -B $compare prepare $name 5
+python -X utf8 -B $compare run $name 5 --timeout 4200
+python -X utf8 -B $compare verify $name
 ```
+
+이전 설정은 `plan`에 `--independent-profile 3` 또는 `--independent-profile 4`를 붙이고 `prepare`와 `run`에도 같은 번호를 쓴다. 높이가 동일했던 설정 3의 촬영 자료만 이전 폴더(`$previous`)와 `python -X utf8 -B tools/realism/evidence/independent.py $previous "build/chunk-profile/$name-p3" --output "$out/independent.json"`으로 대조한다.
 
 ## 변경 범위별 검사
 
@@ -168,13 +220,13 @@ python -B tools/realism/evidence/test_scan.py
 python -B tools/realism/evidence/test_lake_extent.py
 ```
 
-실제 강과 마을은 `tools/river_planner/surface/run.py`의 `--infinite --biome-profile 3`으로 새 월드 생성과 재시작을 모두 검사한다. 촬영은 `tools/chunk_profile/run.py prepare`에 `--realism-preview --without-streams --td-surface-rivers`를 추가한다. 이 옵션은 이 PC의 지정된 모드 조합을 대상으로 한다. 독립형 숲의 외관은 [시뮬레이션으로 먼저 확인한다](../../README.md#offline-simulation-review). [게임 사진 검토 절차](../../README.md#player-photo-review)는 촬영이 필요할 때 적용한다.
+실제 강과 마을은 `tools/river_planner/surface/run.py`의 `--infinite --biome-profile 5`로 새 월드 생성과 재시작을 모두 검사한다. 촬영은 `tools/chunk_profile/run.py prepare`에 `--realism-preview --without-streams --td-surface-rivers`를 추가한다. 이 옵션은 이 PC의 지정된 모드 조합을 대상으로 한다. 독립형 숲의 외관은 [시뮬레이션으로 먼저 확인한다](../../README.md#offline-simulation-review). [게임 사진 검토 절차](../../README.md#player-photo-review)는 촬영이 필요할 때 적용한다.
 
 ### 기존 일곱 곳 촬영 자료 확인하기
 
 게임이 정상 종료되고 지형이 저장된 뒤에만 확인한다. `fixtures/completion/criteria.json`과 `sights.json`에 정한 시드와 구도를 사용한다. 첫 다섯 곳은 이전 시안과 같은 위치다. 추가 두 곳은 추운 숲과 골짜기 호수다. 촬영은 모두 맑은 정오에 마친다.
 
-설정 3의 촬영이 모두 끝나면 앞서 다녀온 지역에서 비와 눈을 각각 검사한다. 게임 화면에만 잠깐 비 오는 새벽을 적용하고 `LevelRenderer.tickRain`을 별도로 호출한다. 서버에 폭풍이나 눈을 만들지 않는다. `receipt.json`에서 다음을 확인한다.
+설정 3~5는 촬영이 모두 끝나면 앞서 다녀온 지역에서 비와 눈을 각각 검사한다. 게임 화면에만 잠깐 비 오는 새벽을 적용하고 `LevelRenderer.tickRain`을 별도로 호출한다. 서버에 폭풍이나 눈을 만들지 않는다. `receipt.json`에서 다음을 확인한다.
 
 - `weatherAudit.trials`에서 각 지점의 예상 강수와 지역 판정, `physicsRainSubmitted`와 `physicsSnowSubmitted`를 대조한다. 32×32칸 안에서 생성 요청이 들어온 입자만 센다. 0건은 미관측이다.
 - Iris가 받은 강수 종류와 강도, 습도는 별도로 확인한다. `terrainFogCanceled`는 기본 안개가 취소된 횟수다. 셰이더가 그린 최종 안개는 사진에서 확인한다.
@@ -215,7 +267,7 @@ python -B tools/realism/relief_metrics.py build/range-study --output build/range
 
 설정 1과 3을 함께 계산하면 `paired`에 같은 땅의 높이차도 기록한다. 두 지형 모두에서 물 위로 드러난 칸이 70% 이상인 96×96 구역을 고르고, 그중 공통 육지만으로 위와 같은 방식으로 높이차를 구한다. 각 구역은 같은 비중이다. `beforeMeanP90Range`와 `afterMeanP90Range`는 기존과 새 지형의 평균 높이차이고, `ratio`는 새 값을 기존 값으로 나눈 배율이다. 비교할 땅이 부족하거나 기존 값이 0이면 배율을 비워 둔다.
 
-지형 윤곽은 [넓은 산맥 보기](#독립형을-빠르게-확인하기)에서 비교한다. 게임 화면의 효과는 필요할 때 [같은 구도로 촬영한 사진과 실제 저장 단면](compare/README.md)으로 확인한다.
+지형 윤곽은 [넓은 산맥 보기](#이전-기후숲-실험)에서 비교한다. 게임 화면의 효과는 필요할 때 [같은 구도로 촬영한 사진과 실제 저장 단면](compare/README.md)으로 확인한다.
 
 ### 같은 산지를 다시 조사하기
 

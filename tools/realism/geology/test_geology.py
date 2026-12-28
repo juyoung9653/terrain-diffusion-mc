@@ -17,7 +17,8 @@ def main():
         subprocess.run([prefix + "javac", "--release", "21", "-encoding", "UTF-8", "-d", output,
                         source / "world/geology/GeologyModel.java", source / "world/geology/SpringOutlet.java",
                         source / "world/geology/RockColumn.java", source / "world/geology/CaveEcology.java",
-                        source / "pipeline/RealisticTerrain.java", Path(__file__).with_name("GeologyTest.java"),
+                        source / "pipeline/RealisticTerrain.java", source / "pipeline/RegionalStrata.java",
+                        Path(__file__).with_name("GeologyTest.java"),
                         Path(__file__).with_name("CaveEcologyTest.java")],
                        check=True)
         subprocess.run([prefix + "java", "-ea", "-cp", output, "GeologyTest"], check=True)

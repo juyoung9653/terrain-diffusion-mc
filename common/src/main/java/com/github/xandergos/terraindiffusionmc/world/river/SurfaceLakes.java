@@ -26,20 +26,21 @@ public final class SurfaceLakes {
                        int stageMeters, int sillMeters, int catchment, double storage,
                        double runoff, double rain, double evaporation, double recharge, double outflow) {}
 
-    public static final SurfaceLakes EMPTY = new SurfaceLakes(0, 0, 0, 1, new short[0], List.of());
+    public static final SurfaceLakes EMPTY = new SurfaceLakes(0, 0, 0, 1, new short[0], null, List.of());
     private final int left, top, pitch, scale, chunkSide;
     private final short[] map;
     private final short[] backwater;
-    private final byte[] moisture;
+    private final byte[] moisture, deltas;
     private final BitSet chunks;
     private final List<Lake> lakes;
 
-    private SurfaceLakes(int x, int z, int side, int scale, short[] map, List<Lake> lakes) {
+    private SurfaceLakes(int x, int z, int side, int scale, short[] map, byte[] deltas, List<Lake> lakes) {
         this.scale = scale;
         left = x;
         top = z;
         pitch = side + 2 * INNER;
         this.map = map;
+        this.deltas = deltas;
         this.moisture = new byte[map.length];
         this.backwater = new short[map.length];
         this.lakes = List.copyOf(lakes);
@@ -69,7 +70,20 @@ public final class SurfaceLakes {
     }
 
     List<Lake> lakes() { return lakes; }
-    long bytes() { return (long) map.length * 5 + chunks.size() / 8L; }
+    long bytes() { return (long) map.length * (deltas == null ? 5 : 6) + chunks.size() / 8L; }
+
+    int delta(int x, int z) {
+        if (deltas == null) return 0;
+        int i = Math.floorDiv(x, scale) - left + INNER, j = Math.floorDiv(z, scale) - top + INNER;
+        return i < 0 || i >= pitch || j < 0 || j >= pitch ? 0 : deltas[j * pitch + i];
+    }
+
+    int deltaBed(int x, int z, int bed, int level) {
+        int load = delta(x, z);
+        if (load < 40 || level - bed > 4 * scale) return bed;
+        // A submerged shelf, never a dam or a change to the spill elevation.
+        return Math.min(level - 1, bed + Math.max(1, scale * load / 90));
+    }
 
     int backwater(int x, int z) {
         if (backwater.length == 0) return 0;
@@ -117,10 +131,15 @@ public final class SurfaceLakes {
     }
 
     static SurfaceLakes plan(int x, int z, int side, int scale, InfiniteRiverPlanner.Terrain terrain) {
+        return plan(x, z, side, scale, terrain, false);
+    }
+
+    static SurfaceLakes plan(int x, int z, int side, int scale, InfiniteRiverPlanner.Terrain terrain,
+                             boolean deltas) {
         if (side < 16 || side > 1024 || side % 16 != 0 || (x | z) % 16 != 0
                 || scale < 1 || scale > 6 || terrain.resolution() <= 0 || HALO > InfiniteRiverPlanner.HALO)
             throw new IllegalArgumentException("Invalid native lake window");
-        return new Fill(x, z, side, scale, terrain).run();
+        return new Fill(x, z, side, scale, terrain).run(deltas);
     }
 
     private static final class Fill {
@@ -149,7 +168,7 @@ public final class SurfaceLakes {
             parent = new byte[elevation.length];
         }
 
-        SurfaceLakes run() {
+        SurfaceLakes run(boolean deltas) {
             for (int j = 0, i = 0; j < n; j++) for (int k = 0; k < n; k++, i++)
                 elevation[i] = (short) terrain.meters(left + k, top + j);
             int pad = HALO - SEARCH;
@@ -168,11 +187,58 @@ public final class SurfaceLakes {
                 return x < 0 || z < 0 || x >= side || z >= side
                         || levels[(z + INNER) * pitch + x + INNER] != l.stageMeters;
             });
+            byte[] fans = deltas ? tributaryFans() : null;
             // Merge submerged minima before quantization. Distinct saddles can project
             // to the same water block, but only the highest pool is visible at its pit.
             for (int k = 0; k < levels.length; k++)
                 if (levels[k] > 0) levels[k] = (short) (SEA + levels[k] * scale / resolution);
-            return new SurfaceLakes(left + HALO, top + HALO, side, scale, levels, basins);
+            return new SurfaceLakes(left + HALO, top + HALO, side, scale, levels, fans, basins);
+        }
+
+        // Each dry pixel has a unique downstream path. Follow it backwards only
+        // at true inlets, so tributaries never share contributors. The catchment
+        // uses the native halo, while the projected fan fits within INNER.
+        private byte[] tributaryFans() {
+            byte[] fans = new byte[levels.length];
+            int first = HALO - INNER;
+            for (int row = 1; row < pitch - 1; row++) for (int col = 1; col < pitch - 1; col++) {
+                int k = row * pitch + col, stage = levels[k];
+                if (stage == 0) continue;
+                int mouth = (row + first) * n + col + first;
+                for (int d : offsets) {
+                    int inlet = mouth + d;
+                    if (elevation[inlet] < stage || receiver(inlet) != mouth) continue;
+                    int head = 0, tail = 1;
+                    runoffQueue[0] = inlet;
+                    double supply = 0;
+                    for (int step = 0; step < 12 && head < tail; step++) {
+                        int end = tail;
+                        while (head < end) {
+                            int i = runoffQueue[head++];
+                            supply += Math.max(0, moisture(i) - .43);
+                            for (int offset : offsets) {
+                                int j = i + offset;
+                                if (elevation[j] >= elevation[i] && receiver(j) == i) runoffQueue[tail++] = j;
+                            }
+                        }
+                    }
+                    if (supply < 12 || head < 14) continue;
+                    int dx = mouth % n - inlet % n, dz = mouth / n - inlet / n;
+                    int length = 3 + Math.min(4, (int) Math.sqrt(supply / 5));
+                    double inv = dx * dz == 0 ? 1 : .70710678118;
+                    for (int v = -length; v <= length; v++) for (int u = -length; u <= length; u++) {
+                        double down = (dx * u + dz * v) * inv;
+                        double across = Math.abs(dx * v - dz * u) * inv;
+                        if (down < 0 || down >= length || across > .65 + down * .55) continue;
+                        int x = col + u, z = row + v;
+                        if (x < 0 || x >= pitch || z < 0 || z >= pitch || levels[z * pitch + x] != stage) continue;
+                        int pos = z * pitch + x;
+                        int amount = (int) (100 - 78 * down / length - 18 * across / (.65 + down * .55));
+                        fans[pos] = (byte) Math.max(fans[pos], amount);
+                    }
+                }
+            }
+            return fans;
         }
 
         private int x(int i) { return left + i % n; }

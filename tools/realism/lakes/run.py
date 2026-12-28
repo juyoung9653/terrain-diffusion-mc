@@ -22,8 +22,8 @@ SOURCES = ('DrainagePlanner RiverGeometry SurfaceRiverPlan SurfaceRiverHydraulic
 def survey(root):
     magic, version, seed, scale, profile, resolution, natural, *dims = struct.unpack(
         '>iiq10i', gzip.decompress((root / 'infinite.bin.gz').read_bytes()))
-    if magic != 0x54445349 or version not in (9, 10) or natural != 3 or dims != [256, 32, 512, 1024, 0, 0]:
-        raise ValueError('Expected a complete profile-3 river marker (9 or 10)')
+    if magic != 0x54445349 or (version, natural) not in ((9, 3), (10, 3), (11, 4), (11, 5)) or dims != [256, 32, 512, 1024, 0, 0]:
+        raise ValueError('Expected a complete profile-3/4/5 river marker (9, 10 or 11)')
     tiles = {tuple(map(int, f.parent.name.split('_'))) for f in root.glob('*/*/input.bin.gz')}
     cores = [(x * 256, z * 256) for x, z in sorted(tiles) if not (x % 2 or z % 2)
              and all((x + i, z + j) in tiles for i in range(-2, 4) for j in range(-2, 4))]
@@ -35,7 +35,7 @@ def survey(root):
                         *(RIVER / (name + '.java') for name in SOURCES), HERE / 'LakeSurvey.java'], check=True)
         cmd = [jdk / 'java', '-Xmx512m', '-ea', '-cp', out,
                'com.github.xandergos.terraindiffusionmc.world.river.LakeSurvey', root, str(seed), str(scale),
-               str(profile), str(resolution)]
+               str(profile), str(resolution), str(natural)]
         rows = []
         for i in range(0, len(cores), 256):
             args = [str(v) for pair in cores[i:i+256] for v in pair]

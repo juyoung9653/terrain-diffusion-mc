@@ -47,7 +47,7 @@ def main(checks=("NatureTest", "RegionalWeatherTest"), game_sources=(), artifact
         raise RuntimeError("미검증. JDK 21이 필요합니다.")
     pipeline = ["FastNoiseLite", "TerralithBiomeClassifier", "ShoreClassifier",
                 "EcologyClassifier", "WetlandEcology"]
-    ecology = ["FeatureEcologyMath", "CanopyPolicy", "Habitat", "Hillslope", "StandClimate"]
+    ecology = ["FeatureEcologyMath", "CanopyPolicy", "Habitat", "Hillslope", "StandClimate", "ForestFloor"]
     tests = ROOT / "common" / PACKAGE.replace("src/main", "src/test") / "world/ecology"
     extras = [name for name in checks if name not in ("NatureTest", "RegionalWeatherTest")]
     if extras:
@@ -58,6 +58,7 @@ def main(checks=("NatureTest", "RegionalWeatherTest"), game_sources=(), artifact
                         "-proc:none", *options, *(ROOT / name for name in game_sources),
                         *(COMMON / "pipeline" / (name + ".java") for name in pipeline),
                         COMMON / "pipeline/RealisticTerrain.java",
+                        COMMON / "pipeline/RegionalStrata.java",
                         *(COMMON / "world/ecology" / (name + ".java") for name in ecology),
                         COMMON / "world/RegionalHabitats.java",
                         ROOT / "neoforge" / PACKAGE / "client/AtmosphereMath.java",

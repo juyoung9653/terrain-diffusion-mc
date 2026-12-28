@@ -27,6 +27,114 @@ public final class RealisticTerrainTest {
         return new Input(SEED, x, z, w, h, 30, bed, temperature, rain);
     }
 
+    private static Input landforms(Input in) {
+        return landforms(in, false);
+    }
+
+    private static Input landforms(Input in, boolean regionalStrata) {
+        return new Input(in.seed(), in.x0(), in.z0(), in.width(), in.height(), in.metersPerPixel(),
+                in.elevation(), in.temperature(), in.precipitation(), true, regionalStrata);
+    }
+
+    private static void movementTest() {
+        for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
+            var vector = TerrainTrace.decode(direction(dx, dz) << 20);
+            assert Math.signum(vector.upstreamX()) == dx && Math.signum(vector.upstreamZ()) == dz;
+        }
+        // A narrow gully empties onto a level plain. Its load spreads ahead
+        // of the slope break and the finer material runs farther.
+        Surface gully = (x, z) -> x < 0 ? 260 - x * 22 + Math.min(75, Math.abs(z) * 34) : 260;
+        Input canyon = landforms(region(-12, -8, 25, 17, gully, 12, 1800));
+        float[] trace = new float[25 * 17];
+        float[] carved = canyon.apply(STREAM, trace);
+        int toe = 8 * 25 + 12;
+        var coarse = TerrainTrace.decode((int) trace[toe]);
+        var fine = TerrainTrace.decode((int) trace[toe + 2]);
+        assert carved[toe + 2] > 260 && carved[toe + 3 + 50] > 260;
+        assert coarse.sediment() > 0 && fine.sediment() > 0 && coarse.coarse() > fine.coarse();
+        assert fine.upstreamX() < 0 && TerrainTrace.decode((int) trace[toe - 3]).erosion() > 0;
+        assert canyon.apply(CUT)[toe - 3] < region(-12, -8, 25, 17, gully, 12, 1800).apply(CUT)[toe - 3];
+        assert Arrays.equals(canyon.apply(OFF), canyon.original());
+        assert Arrays.equals(canyon.apply(STREAM), carved);
+        Surface hill = (x, z) -> 300 + Math.max(0, 10 - (float) Math.hypot(x, z)) * 56;
+        Input mound = landforms(region(-32, -32, 65, 65, hill, 10, 1400));
+        conservation(mound, STREAM);
+        conservation(mound, SLIDE);
+        float[] debris = new float[65 * 65];
+        mound.apply(SLIDE, debris);
+        assert TerrainTrace.decode((int) debris[32 * 65 + 32]).slide() > 0;
+        // A cold catchment can send a short tongue below the local snowline.
+        Input ice = landforms(region(-10, -10, 21, 21, (x, z) -> 1200 + Math.abs(x) * 22 + 5 * z, -10, 1200));
+        for (int z = 0; z <= 10 + HALO; z++)
+            Arrays.fill(ice.temperature(), (10 + HALO - z) * (21 + 2 * HALO),
+                    (11 + HALO - z) * (21 + 2 * HALO), 3.1f);
+        float[] glacial = new float[441];
+        float[] floor = ice.apply(ICE, glacial);
+        var tongue = TerrainTrace.decode((int) glacial[220]);
+        assert floor[220] < 1200 && tongue.glacier() > .2f && tongue.upstreamZ() > 0;
+        assert floor[10] == ice.original()[10] : "ice crossed warm lowland";
+        Surface beach = (x, z) -> x <= 0 ? 16 : x < 4 ? -1 : -20;
+        Input shore = landforms(region(-3, -10, 14, 21, beach, 15, 990));
+        float[] sand = new float[14 * 21];
+        float[] shelf = shore.apply(WAVE, sand);
+        int line = 14 * 10 + 3;
+        assert shelf[line] < 16 && shelf[line + 1] < 0 && shelf[line + 2] > 0 && shelf[line + 3] < 0;
+        var bar = TerrainTrace.decode((int) sand[line + 2]);
+        assert bar.upstreamX() < 0 && bar.upstreamZ() != 0 && bar.coarse() < .25f;
+        assert shelf[line + 9] == -20;
+    }
+
+    private static void traceSeams(boolean regionalStrata) {
+        Surface hills = (x, z) -> (float) (16 + x * 4 + 109 * Math.sin(z * .13) + 57 * Math.cos(.53 * x + z * .19));
+        Input full = landforms(region(-71, -51, 132, 119, hills, -6, 1300), regionalStrata);
+        float[] expectedTrace = new float[132 * 119];
+        float[] expected = full.apply(Settings.DEFAULT, expectedTrace);
+        assert Arrays.equals(expected, full.apply(Settings.DEFAULT));
+        for (int r = 0; r < full.height(); r += 17) for (int c = 0; c < full.width(); c += 13) {
+            int width = Math.min(13, full.width() - c);
+            Input piece = landforms(region(full.x0() + c, full.z0() + r, width, 17, hills, -6, 1300), regionalStrata);
+            float[] trace = new float[17 * width];
+            float[] part = piece.apply(Settings.DEFAULT, trace);
+            for (int k = 0; k < part.length; k++) {
+                int index = (r + k / width) * full.width() + c + k % width;
+                assert Float.isFinite(part[k]) && part[k] == expected[index] : "terrain seam at " + index;
+                assert trace[k] == expectedTrace[index] : "trace seam at " + index;
+            }
+        }
+    }
+
+    private static void differentialWeathering() {
+        // Same steep face, across several provinces. With all other processes
+        // off, only exposed rock strength can bias the surface up or down.
+        Input ramp = region(-43, -700, 108, 1400, (x, z) -> 1800 + 42 * x, 18, 0);
+        Input regional = landforms(ramp, true);
+        float[] before = ramp.original(), after = regional.apply(LEDGE);
+        boolean resistant = false, weak = false;
+        for (int i = 0; i < after.length; i++) {
+            if (before[i] < 90) continue;
+            int x = ramp.x0() + i % ramp.width(), z = ramp.z0() + i / ramp.width();
+            RegionalStrata beds = RegionalStrata.at(SEED, x, z);
+            float local = beds.relief(before[i]), strength = beds.strength(before[i]);
+            if (strength > .65f && local > .06f) {
+                assert after[i] > before[i] + 5 : "resistant ledge missing";
+                resistant = true;
+            }
+            if (strength < .35f && local < -.06f) {
+                assert after[i] < before[i] - 5 : "weak bed did not retreat";
+                weak = true;
+            }
+            if (i % ramp.width() > 0) assert after[i] > after[i - 1] : "inverted slope";
+        }
+        assert resistant && weak;
+        assert Arrays.equals(before, regional.apply(OFF));
+        Input plain = region(-35, -5, 85, 21, (x, z) -> x < 0 ? -15 : x * 10, 15, 1100);
+        assert Arrays.equals(landforms(plain).apply(Settings.DEFAULT), landforms(plain, true).apply(Settings.DEFAULT))
+                : "gentle land or coast changed";
+        Result old = landforms(ramp).applyWithBudget(Settings.DEFAULT), current = regional.applyWithBudget(Settings.DEFAULT);
+        assert old.depositedCubicMeters() == current.depositedCubicMeters();
+        assert old.exportedCubicMeters() == current.exportedCubicMeters();
+    }
+
     private static void seamTest() throws Exception {
         Surface hills = (x, z) -> (float) (200 + 15 * x + 300 * Math.sin(z * .12) + 64 * Math.cos(.42 * x + z * .24));
         Input full = region(-71, -51, 132, 119, hills, -6, 1300);
@@ -180,6 +288,10 @@ public final class RealisticTerrainTest {
     public static void main(String[] args) throws Exception {
         seamTest();
         transportTest();
+        movementTest();
+        traceSeams(false);
+        traceSeams(true);
+        differentialWeathering();
         climateTest();
         regionalReliefTest();
         rangeTest();
