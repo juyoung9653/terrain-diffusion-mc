@@ -24,7 +24,9 @@ import java.util.TreeMap;
 import java.util.Collections;
 import java.util.Set;
 import java.util.WeakHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -265,6 +267,24 @@ public final class OnnxModel implements AutoCloseable {
     }
 
     OnnxModel(Path modelFilePath, String name, boolean preoptimizedGpuGraph, boolean offload, long arenaMiB) {
+        this(modelFilePath, name, preoptimizedGpuGraph, offload, arenaMiB, null);
+    }
+
+    /** Source bytes and their cache key always come from the same read. */
+    static final class Source {
+        private final Path path;
+        private final byte[] bytes;
+        private final String digest;
+
+        Source(Path path) throws IOException {
+            this.path = path;
+            bytes = Files.readAllBytes(path);
+            digest = sha256Hex(bytes);
+        }
+    }
+
+    OnnxModel(Path modelFilePath, String name, boolean preoptimizedGpuGraph, boolean offload,
+              long arenaMiB, Future<Source> pending) {
         this.offload = offload;
         this.cudaArenaMiB = arenaMiB;
         this.name = name;
@@ -272,8 +292,10 @@ public final class OnnxModel implements AutoCloseable {
         try {
             long start = System.currentTimeMillis();
             this.env = OrtEnvironment.getEnvironment(OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR);
-            byte[] sourceModelBytes = Files.readAllBytes(modelFilePath);
-            sourceDigest = sha256Hex(sourceModelBytes);
+            Source source = pending == null ? new Source(modelFilePath) : pending.get();
+            if (!modelFilePath.equals(source.path)) throw new IOException("Mismatched ONNX source path");
+            byte[] sourceModelBytes = source.bytes;
+            sourceDigest = source.digest;
             OptimizedModelLoadResult initialOptimizedModelLoadResult;
             if (preoptimizedGpuGraph) {
                 if (!"gpu".equals(TerrainDiffusionConfig.inferenceDevice())) {
@@ -295,8 +317,11 @@ public final class OnnxModel implements AutoCloseable {
                 }
             }
         } catch (Exception e) {
+            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
             close();
-            throw new RuntimeException("Failed to load ONNX model: " + modelFilePath, e);
+            Throwable cause = e instanceof ExecutionException ? e.getCause() : e;
+            if (cause instanceof Error error) throw error;
+            throw new RuntimeException("Failed to load ONNX model: " + modelFilePath, cause);
         } catch (Error failure) {
             close();
             throw failure;

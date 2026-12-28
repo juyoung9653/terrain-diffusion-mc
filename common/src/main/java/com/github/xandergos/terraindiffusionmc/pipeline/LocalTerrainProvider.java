@@ -13,6 +13,7 @@ import java.util.Map;
 import java.util.Comparator;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicLong;
@@ -1219,10 +1220,7 @@ public final class LocalTerrainProvider {
                     float[] smooth = cropFlat(elevation, 1, 1, side, side, side + 2, side + 2);
                     elevation = addElevationNoise(smooth, elevation, z, x, side, side, NATIVE_RESOLUTION);
                 }
-                for (int k = 0; k < elevation.length; k++) {
-                    if (!Float.isFinite(elevation[k])) throw new IllegalStateException("Invalid river elevation");
-                    meters[k] = (short) Math.clamp((int) Math.floor(elevation[k]), Short.MIN_VALUE, Short.MAX_VALUE);
-                }
+                copyRiverHeights(elevation, meters);
                 return river.getBroadEcologyClimate(z, x, endZ, endX, 1);
             }).get();
         } catch (InterruptedException interrupted) {
@@ -1231,6 +1229,30 @@ public final class LocalTerrainProvider {
         } catch (java.util.concurrent.ExecutionException failure) {
             throw new IllegalStateException("Could not sample river tile at " + x + ", " + z, failure.getCause());
         }
+    }
+
+    static void copyRiverHeights(float[] elevation, short[] meters) {
+        if (meters.length != elevation.length) throw new IllegalArgumentException("Invalid river tile size");
+        for (int k = 0; k < elevation.length; k++) {
+            if (!Float.isFinite(elevation[k])) throw new IllegalStateException("Invalid river elevation");
+            meters[k] = (short) Math.clamp((int) Math.floor(elevation[k]), Short.MIN_VALUE, Short.MAX_VALUE);
+        }
+    }
+
+    record PreviewRiverTile(RealisticTerrain.Input terrain, BroadEcologyClimate climate) {}
+
+    /** Profile 6 evaluates each latent independently. A scale-one preview can
+     * reuse its own model windows and shape this detached input on the atlas thread. */
+    Future<PreviewRiverTile> requestPreviewRiverTile(int x, int z, int side) {
+        if (previewOwner == null || naturalTerrainProfile != 6 || previewOwner.scale() != 1)
+            throw new IllegalStateException("Expected a scale-one profile-6 preview");
+        if (side != 256 || x % side != 0 || z % side != 0)
+            throw new IllegalArgumentException("Invalid native river input tile");
+        return scope.submit(InferenceExecutor.Priority.NORMAL, () -> {
+            int pad = ElevationDetail.atNativeResolution() ? 1 : 0;
+            return new PreviewRiverTile(pipeline.realismInput(z - pad, x - pad, z + side + pad, x + side + pad),
+                    pipeline.getBroadEcologyClimate(z, x, z + side, x + side, 1));
+        });
     }
 
     /** Planning only. Native pixels, never a scaled gameplay cache key or a world scale change. */
@@ -1284,6 +1306,38 @@ public final class LocalTerrainProvider {
         HeightmapData shaped = withEcology(new HeightmapData(toHeights(ground, h, w), null, w, h),
                 smooth, padded, BiomeClassifier.computeSlopeRatio(padded, h, w, meters), shore, i1, j1, scale, meters);
         return new HeightmapData(shaped.heightmap, null, null, null, shaped.wetlandWaterLevels, w, h);
+    }
+
+    /** Isolated profile-6 ecology and traces. No legacy biome planes or gameplay cache entries. */
+    public HeightmapData fetchPreviewEcology(int i1, int j1, int i2, int j2) {
+        if (previewOwner == null || previewOwner.scale() != 1 || naturalTerrainProfile != 6 || !independentBiomes)
+            throw new IllegalStateException("Requires an independent scale-one profile-6 preview");
+        try {
+            return submitToInferenceThread(() -> outlineScaleOne(i1, j1, i2, j2, this::previewEcologyCore));
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new CancellationException("Terrain preview interrupted");
+        } catch (Exception failure) {
+            throw new IllegalStateException("Terrain preview failed", failure);
+        }
+    }
+
+    private HeightmapData previewEcologyCore(int i, int j, int endI, int endJ) {
+        int h = endI - i, w = endJ - j;
+        int halo = MacroBiomeContext.INTERIOR_PAD + 2;
+        int si = i - halo, sj = j - halo, sh = h + 2 * halo, sw = w + 2 * halo;
+        var input = pipeline.realismInput(si, sj, si + sh, sj + sw);
+        float[] trace = new float[sh * sw];
+        float[] elevation = input.apply(RealisticTerrain.Settings.DEFAULT, trace);
+        ShoreContext shore = MacroBiomeContext.interior(elevation, halo, i, j, h, w, NATIVE_RESOLUTION, seed);
+        if (shore == null) return handle1xCore(i, j, endI, endJ);
+        float[] smooth = cropFlat(elevation, halo, halo, h, w, sh, sw);
+        float[] padded = cropFlat(elevation, halo - 1, halo - 1, h + 2, w + 2, sh, sw);
+        float[] ground = addElevationNoise(smooth, padded, i, j, h, w, NATIVE_RESOLUTION);
+        return withEcology(new HeightmapData(toHeights(ground, h, w), null, w, h),
+                smooth, padded, BiomeClassifier.computeSlopeRatio(padded, h, w, NATIVE_RESOLUTION),
+                shore, i, j, 1, NATIVE_RESOLUTION)
+                .withTraces(new float[][]{elevation, null, trace}, si, sj, sw, i, j, 1);
     }
 
     /** Original classifiers, including caves' ground and natural ecology, over a small region. */

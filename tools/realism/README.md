@@ -219,6 +219,77 @@ if ($LASTEXITCODE) { throw '바이옴 3D 화면을 만들지 못했습니다.' }
 - **그늘과 해초**　(1615, 99, 190)은 경계, (1572, 112, 156)은 안쪽 대조 지점이다. 실제 잎과 추정한 잎의 몫을 분리한다. (−6877, 59, 11701)의 돌과 (−6868, 56, 11707)의 모래 위 해초는 배치 방법과 거부 조건까지 읽어야 원인을 구분할 수 있다.
 - **얕은 물의 맹그로브**　(10151, 61, −628)에서 진흙 위 한 칸을 확인한다. 설정 5에서는 고인 물, 설정 6에서는 물을 머금은 뿌리와 그 위 줄기를 확인했다. 뿌리가 물을 머금었는지는 최종 저장 블록의 `waterlogged` 값으로 확인한다. 3D 화면은 블록 종류를 보여 준다.
 
+## 게임 없이 규칙을 바꿔 보기
+
+### 새 시드로 만들기
+
+프로젝트 루트에서 아래 명령을 실행한 뒤 출력된 주소를 같은 PC의 브라우저에서 연다. **무작위**를 누르거나 시드 번호를 입력하고 X·Z를 정한 뒤 **새 지형 만들기**를 누른다. 게임과 마인크래프트 서버를 실행하지 않고 설치된 지형 모델과 모드 코드를 사용한다. 플레이어 월드와 이전 시험 월드는 읽거나 수정하지 않는다.
+
+```powershell
+python -X utf8 -B tools/realism/sim/studio.py
+```
+
+- **빠른 보기**가 기본이다. 바다와 습지는 포함한다. 강과 호수는 체크하면 인접 유역까지 계산한다. 입력 좌표가 노란 기준점이다. 화면 왼쪽 위의 시작 좌표를 청크 경계에 맞추므로 기준점은 화면 중앙에서 최대 15칸 벗어날 수 있다.
+- **한 변의 크기**는 32·48·64·128·256·512칸에서 고른다. 한 칸은 게임의 한 블록이다. 512칸은 가로와 세로가 각각 32청크다. 마우스로 끌어 회전하고 휠로 확대한다. 오른쪽 버튼으로 끌면 화면이 이동한다. 터치 화면은 두 손가락으로 확대하거나 이동한다.
+- **지면 높이**는 강을 파고 표면 재료를 놓기 전의 높이다. **나무 1배**는 지표와 식생 예측을 함께 보여 준다. 지하 보기나 높이 막대로 단면을 내릴 수 있다. 같은 X·Z와 크기로 다시 만들면 직전 결과도 선택할 수 있다. 두 결과를 골라 스페이스로 전환하면 시점과 높이가 유지된다.
+- 나무와 풀은 심을 높이의 바이옴과 실제로 계산된 흙·물·기후를 확인한다. 화면 밖에서 뻗은 잎과 가지를 담기 위해 사방 한 청크를 더 만들고 선택한 범위만 보여 준다. 게임에서는 이웃 청크가 완성되는 순서가 달라질 수 있다. 범위를 바꿔도 주변 나무와의 간섭으로 일부 위치와 모양이 바뀔 수 있다. **식물**을 끄면 줄기와 잎, 작은 식물을 함께 숨긴다.
+- 브라우저에서는 첫 생성 후 모델을 3분간 유지한다. 다음 시드는 지형을 새로 계산한다. 다른 서버·GPU 시험을 시작하려면 **지금 모델 닫기**를 누른다. 창을 닫아도 3분 동안 추가 요청이 없으면 모델을 닫는다. 주소는 실행 후 24시간 또는 명령을 종료할 때까지 열린다. **현재 3D 화면 파일 저장**으로 받은 HTML은 계산 없이 열 수 있다.
+- 새 시드마다 별도의 지형과 유역을 만든다. 한 번의 생성 안에서만 강과 지표가 겹치는 곳의 모델 계산을 공유한다. 바닷물이 닿을 수 있는 저지대가 한 칸이라도 있으면 원래의 넓은 범위까지 계산한다. 바다, 습지와 강·호수의 수위 판정은 유지한다.
+- 이 PC의 Python과 NumPy, PrismLauncher의 JDK 21, 로컬 Gradle 저장소의 Java 라이브러리와 마인크래프트 1.21.1 나무 자료, 설치된 지형 모델이 필요하다. 기본 모델은 PrismLauncher의 `1.21.1 neoforge rpg` 인스턴스에 있다. 다른 모델 폴더는 `--models`로 지정한다. 모델은 임시 사본으로 실행한다. 별도 지형 조건 지도(`.tdcm`)가 지정된 시드는 지원하지 않는다.
+
+명령으로 한 번 생성할 때는 아래 예시를 쓴다. 시드는 64비트 정수다. `--seed` 뒤에 숫자를 생략하거나 `random`을 쓰면 새 번호를 뽑는다. 부호 없는 번호도 같은 64비트의 부호 있는 번호로 표시한다. 위치 기본값은 X 0, Z 0이다. `--size`는 32, 48, 64, 128, 256, 512 중 하나다. 기본값은 64다. `--density`는 0~2배다.
+
+```powershell
+python -X utf8 -B tools/realism/sim/run.py --seed 20261228 --at 1615 190 --out build/realism/sim/one
+python -X utf8 -B tools/realism/sim/run.py --seed random --at 1615 190 --previous build/realism/sim/one --out build/realism/sim/two
+python -X utf8 -B tools/realism/sim/studio.py --initial build/realism/sim/two
+python -X utf8 -B tools/realism/sim/run.py --seed 8984794872968810960 --at 2560 216 --size 512 --rivers --out build/realism/sim/wide
+```
+
+결과는 기본적으로 `build/realism/sim/seeds` 아래에 시드와 위치, 크기, 강·호수 여부, 나무 밀도별로 저장한다. 같은 폴더의 `index.html`과 `result.json`은 다시 실행하면 갱신한다. 두 번 만든 결과의 `terrainSha256`과 `blocksSha256`으로 각각 지면·물·바이옴 자료와 기본 밀도 화면의 블록이 같은지 대조할 수 있다. 생성 시간과 이전 비교 화면은 확인값에 포함하지 않는다.
+
+독립형 설정 6, 지하 설정 1, 배율 1을 쓴다. 모드의 지형·기후 계산과 선택한 강·호수 계획을 실행한다. 지표 재료, 지층·동굴, 식생은 모드 규칙을 적용한 예측이다. 바이옴의 세부 경계와 나무 모양, 물가의 식물, 절벽과 눈 두께는 실제와 다를 수 있다. 구조물과 외부 모드, 바닐라 동굴, 조명과 물의 틱 변화는 포함하지 않는다. 실제 블록·틱 결과나 설치 승인은 서버 검사로 확인한다.
+
+다음 명령은 저장된 강 시험과 대조할 때만 쓴다. 새 계산을 마친 뒤 같은 모델과 시드의 유역 입력, 강의 표본 위치와 수위, 물기둥을 비교한다. 유역 입력은 습지 보정 전의 자료다. `finalScene`은 완성된 청크에서 최종 화면의 지면 높이·재료와 물기둥을 확인한다. 저장본에만 물이 보이는 곳은 `savedOnly`로 따로 센다.
+
+식생은 기본 밀도 화면에서 지면 위에 있는 잎, 줄기와 가지·뿌리, 작은 식물을 나눠 센다. `vegetation`은 식물이 있는 X·Z 자리 수다. `vegetationBlocks`는 저장된 블록 수(`saved`), 예측한 블록 수(`predicted`), 같은 분류가 X·Y·Z까지 맞은 수(`samePosition`), 정확한 블록 종류까지 맞은 수(`common`)다. 잎과 줄기의 방향이나 식물의 성장 단계는 비교하지 않는다. 미완성 청크와 누락된 위치는 일치한 것으로 세지 않는다.
+
+```powershell
+python -X utf8 -B tools/realism/sim/run.py --seed 8984794872968810960 --at 2560 216 --rivers --out build/realism/sim/river
+python -X utf8 -B -m tools.realism.sim.native.compare_saved build/realism/sim/river/result.json
+```
+
+### 저장된 시험 자료로 다시 계산하기
+
+`python -X utf8 -B tools/realism/sim/run.py`를 실행한 뒤 `build/realism/sim/index.html`을 연다. 기본은 한 변 64블록인 13개 장면이다. 마우스로 끌어 회전하고 휠로 확대한다. 위쪽 버튼으로 비교할 두 결과를 차례로 고르면 스페이스로 번갈아 볼 수 있다. 단면 높이와 카메라는 유지된다. **차이 강조**는 현재 보이는 블록의 차이를 주황색으로 칠한다. 물을 끄면 강바닥이 보인다. 숲에서는 밀도와 바이옴도 바꿔 볼 수 있다.
+
+실행에는 Python과 NumPy, JDK 21, 이 PC에 저장된 시험 자료가 필요하다. 명령마다 지정한 폴더의 `index.html`과 `result.json`을 갱신한다. 다른 폴더에 이전 결과를 보관하면 같은 자리에서 이전 계산까지 비교한다.
+
+```powershell
+python -X utf8 -B tools/realism/sim/run.py --out build/realism/sim/base
+python -X utf8 -B tools/realism/sim/run.py --only water --runoff 0.8 --previous build/realism/sim/base
+python -X utf8 -B tools/realism/sim/run.py --only forest --density 0.75
+python -X utf8 -B tools/realism/sim/run.py --only terrain --erosion 0 --only geology --uniform --depth 100 --temperature -12
+```
+
+| 선택 | 바꾸는 값과 확인할 범위 |
+| --- | --- |
+| `--only water` | 강 버전 12의 물길과 호수. `--runoff`는 유출량 입력 배율 0.5~1.5다. 원본을 복사해 각 가중치를 0.6~1.4 안에서 조정한다. `--at X Z`는 저장된 유역 안의 한 곳을 추가한다. 네 기본 화면 외에는 완성 청크가 없을 수 있다. 바닥 재료는 단단한 받침을 가정한다. 호수와 원래 지반 정보가 필요한 곳은 재료 예측에서 뺀다. |
+| `--only terrain` | 설산·해안·겨울 숲·분지의 지면 높이. 설정 3 시험의 산맥 계산 직후 입력에 설정 6의 보정 코드를 적용한다. `--erosion`은 침식 배율 0~2다. |
+| `--only geology` | 지표 아래 4~24칸의 일부 암석과 두 곳의 동굴 단면. `--uniform`은 지역별 지층을 끈다. 지하수 계산에 쓰는 깊이 `--depth`와 기온 `--temperature`는 기본 30m와 12°C로 가정한다. 기본 동굴과 구조물 보호는 재현하지 않는다. |
+| `--only forest` | 겨울 숲과 분지 숲의 나무·풀·꽃과 육지 바이옴 예측. 설정 6의 지면에 같은 시드·모델의 설정 3 광역 기후를 적용한다. `--density`는 나무 시도 확률 배율 0~2다. 숲의 단면은 지표와 드러난 옆면만 담는다. |
+
+각 실험은 입력을 따로 고정한다. 침식을 바꿔도 물길과 숲이 연쇄적으로 바뀌지 않는다. `--size`는 32, 48, 64 중 하나다. 이전 실험과 비교할 때 크기와 좌표를 맞춘다. `--strict`는 물길 계획·측정 위치·물살·물기둥 대조에 차이나 누락이 있으면 결과를 쓴 뒤 종료 코드 1을 낸다. 재료·지층·동굴·식생과 바이옴 예측은 참고값이다. 물기둥 대조는 **계산상 물이 있는 곳**의 바닥부터 수면 바로 위까지 읽는다. 저장 월드에만 있는 물 전체를 찾는 검사는 아니다.
+
+기준은 `build/structure-density/p6-final-6a`의 완성 월드다. 시드 `8984794872968810960`, 배율 1, 구조물 켬, 추가 모드 10개다. 지형과 숲은 `build/realism/completion/candidate`, 지형은 `build/realism/independent/relief-input`도 쓴다. 숲은 로컬 게임 파일의 나무 크기 자료, 강은 로컬 Gradle 저장소의 Gson을 읽는다. 게임과 AI 모델은 실행하지 않는다. 다른 시드의 새 월드, 구조물·외부 모드를 껐을 때의 결과, 실제 틱 동작은 별도 서버 시험이 필요하다. 이 도구의 결과는 설치 승인 자료로 쓸 수 없다.
+
+도구 검사는 모델이나 게임을 실행하지 않아도 된다.
+
+```powershell
+python -X utf8 -B -m unittest tools.realism.sim.test_run tools.realism.sim.test_fresh tools.realism.sim.test_biome_colors tools.realism.sim.native.test_run tools.realism.sim.native.test_classes tools.realism.sim.native.test_boot tools.realism.sim.native.test_preview_rivers tools.realism.sim.native.test_compare_saved tools.realism.sim.water.test_run tools.realism.sim.geology.test_run tools.realism.sim.geology.test_fresh tools.realism.sim.forest.test_run tools.realism.sim.forest.test_fresh tools.realism.atlas.test_atlas
+node tools/realism/sim/test_seed_draw.js
+```
+
 ## 독립형을 빠르게 확인하기
 
 **지형·블록·식물은 3D 블록 시뮬레이션으로 먼저 확인한다.** 아래 명령으로 설산, 해안, 겨울 숲, 분지의 같은 위치를 비교한다. 게임을 열거나 사진을 찍지 않는다. 출력된 `review.html`은 인터넷이 없어도 열린다.

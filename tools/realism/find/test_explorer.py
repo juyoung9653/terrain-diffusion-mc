@@ -9,7 +9,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT))
-from tools.test_terrain_sampling import STUBS, PACKAGE
+from tools.test_terrain_sampling import STUBS, PACKAGE, PROVIDER_SOURCES
 
 
 def main():
@@ -28,13 +28,9 @@ def main():
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding='utf8')
             files.append(path)
-        pipeline = ('LocalTerrainProvider InferenceExecutor DirectionalTileFocus ExactTerrainSampling ElevationDetail '
-                    'EcologyData EcologyDataCache FastNoiseLite LaplacianUtils BiomeClassifier TerralithBiomeClassifier '
-                    'MacroBiomeContext BroadEcologyClimate EcologyClassifier WetlandEcology WetlandTerrain ShoreClassifier '
-                    'ShoreContext EcologyShowcaseProfile FreshwaterPlanOutline')
-        files.extend(src / 'pipeline' / (name + '.java') for name in pipeline.split())
+        files.extend(PROVIDER_SOURCES)
         files.extend((src / 'explorer').glob('*.java'))
-        files.extend([src / 'infinitetensor/FloatTensor.java', HERE / 'ExplorerMarkersTest.java',
+        files.extend([HERE / 'ExplorerMarkersTest.java',
                       ROOT / 'tools/terrain_sampling/ExplorerSeedTest.java'])
         subprocess.run([javac, '--release', '21', '-encoding', 'UTF-8', '-d', out, '-cp', gson, *files], check=True)
         for test in ('ExplorerMarkersTest', 'ExplorerSeedTest'):

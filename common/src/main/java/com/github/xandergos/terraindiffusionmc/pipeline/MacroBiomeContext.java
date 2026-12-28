@@ -50,7 +50,7 @@ final class MacroBiomeContext {
                                                    int scale, float physicalPixelSize, int i0, int j0,
                                                    int height, int width, long worldSeed, boolean inlandAlpine) {
         return buildContext(elevation, climate, nativeI0, nativeJ0, nativeH, nativeW,
-                scale, physicalPixelSize, i0, j0, height, width, worldSeed, false, inlandAlpine);
+                scale, physicalPixelSize, i0, j0, height, width, worldSeed, false, inlandAlpine, CONTEXT_PAD);
     }
 
     /** Ground requests need the same habitat geometry, without the Terralith climate planes. */
@@ -69,24 +69,41 @@ final class MacroBiomeContext {
                                 int scale, float physicalPixelSize, int i0, int j0, int height, int width,
                                 long worldSeed, boolean inlandAlpine) {
         return buildContext(elevation, null, nativeI0, nativeJ0, nativeH, nativeW,
-                scale, physicalPixelSize, i0, j0, height, width, worldSeed, true, inlandAlpine).shore();
+                scale, physicalPixelSize, i0, j0, height, width, worldSeed, true, inlandAlpine, CONTEXT_PAD).shore();
+    }
+
+    // One extra cell for native detail. The 96-cell shore rings, habitat
+    // slopes, valley and alpine samples fit within the same wetland support.
+    static final int INTERIOR_PAD = WetlandTerrain.WARPED_HALO + 1;
+
+    /** Scale-one terrain preview. Return null if a wider marine path could matter. */
+    static ShoreContext interior(float[] elevation, int halo, int i, int j, int h, int w,
+                                 float meters, long seed) {
+        int stride = w + 2 * halo;
+        float ceiling = WetlandEcology.MARINE_MAX_ELEVATION_BLOCKS * meters;
+        // Marine seeds and every visited neighbour must be marineLand. Off
+        // that mask the potential is zero, so no gradient neighbour is read.
+        for (int r = 0; r < h; r++) for (int c = 0; c < w; c++)
+            if (marineLand(elevation[(r + halo) * stride + c + halo], ceiling)) return null;
+        return buildContext(elevation, null, i - halo, j - halo, h + 2 * halo, stride,
+                1, meters, i, j, h, w, seed, true, true, INTERIOR_PAD).shore();
     }
 
     private static BiomeClassifier.TerralithContext buildContext(float[] elevation, float[] climate,
                                                    int nativeI0, int nativeJ0, int nativeH, int nativeW,
                                                    int scale, float physicalPixelSize, int i0, int j0,
                                                    int height, int width, long worldSeed, boolean terrainOnly,
-                                                   boolean inlandAlpine) {
+                                                   boolean inlandAlpine, int pad) {
         if (!terrainOnly && (climate == null || climate.length < 4 * nativeH * nativeW))
             throw new IllegalArgumentException("macro context needs four climate channels");
-        int fieldI0 = i0 - CONTEXT_PAD, fieldJ0 = j0 - CONTEXT_PAD;
-        int fieldH = height + 2 * CONTEXT_PAD, fieldW = width + 2 * CONTEXT_PAD;
+        int fieldI0 = i0 - pad, fieldJ0 = j0 - pad;
+        int fieldH = height + 2 * pad, fieldW = width + 2 * pad;
         float[] smooth = new float[fieldH * fieldW];
         for (int r = 0; r < fieldH; r++) for (int c = 0; c < fieldW; c++)
             smooth[r * fieldW + c] = sampleWorld(elevation, 0, nativeI0, nativeJ0, nativeH, nativeW,
                     scale, fieldI0 + r, fieldJ0 + c);
 
-        int[] oceanDistance = coastDistance(smooth, fieldH, fieldW, height, width);
+        int[] oceanDistance = coastDistance(smooth, fieldH, fieldW, height, width, pad);
         int[] waterArea = waterArea(smooth, fieldH, fieldW);
         int[] marineDistance = marineDistances(smooth, waterArea, fieldH, fieldW, physicalPixelSize);
         // Habitat follows a valley floor, not individual block-scale bumps.
@@ -158,7 +175,7 @@ final class MacroBiomeContext {
             int out = r * width + c;
             float base = marine[out];
             if (base <= 0 || base >= 1) continue;
-            int center = (r + CONTEXT_PAD) * fieldW + c + CONTEXT_PAD;
+            int center = (r + pad) * fieldW + c + pad;
             float dx = marinePotential(habitat, fieldW, center + 1, marineDistance,
                     physicalPixelSize) - marinePotential(habitat, fieldW, center - 1,
                     marineDistance, physicalPixelSize);
@@ -170,16 +187,15 @@ final class MacroBiomeContext {
         }
         // Shore/climate admission uses smooth terrain.  Water containment must
         // instead see the exact post-detail density floor at every scale.
-        // The existing 288-block halo leaves one cell for Sobel detail and the
-        // full warped wetland envelope plus its five-block dry-bank distance.
+        // Leave one cell for Sobel detail outside the full wetland envelope.
         boolean applyDetail = scale > 1 || ElevationDetail.atNativeResolution();
         float[] wetlandGround = applyDetail ? ElevationDetail.interior(smooth, fieldH, fieldW,
                 fieldI0, fieldJ0, physicalPixelSize, physicalPixelSize * scale, worldSeed) : smooth;
         int trim = applyDetail ? 1 : 0;
-        int wetlandPad = CONTEXT_PAD - trim, wetlandH = fieldH - 2 * trim, wetlandW = fieldW - 2 * trim;
+        int wetlandPad = pad - trim, wetlandH = fieldH - 2 * trim, wetlandW = fieldW - 2 * trim;
         return new BiomeClassifier.TerralithContext(e, slope, temp, precip, cv, coast,
                 new ShoreContext(distance, open, relief, valley, marine,
-                        inlandAlpine ? alpineRelief(smooth, fieldW, i0, j0, height, width, scale, physicalPixelSize) : null,
+                        inlandAlpine ? alpineRelief(smooth, fieldW, i0, j0, height, width, scale, physicalPixelSize, pad) : null,
                         WetlandTerrain.build(wetlandGround, wetlandH, wetlandW, physicalPixelSize,
                                 wetlandPad, height, width, worldSeed, j0, i0)));
     }
@@ -188,7 +204,7 @@ final class MacroBiomeContext {
      * narrow ravine cannot make a sheltered stand alpine. Radius and anchor spacing
      * stay fixed in model pixels across world scales, inside the existing terrain halo. */
     private static float[] alpineRelief(float[] smooth, int stride, int i0, int j0, int height, int width,
-                                        int scale, float metersPerBlock) {
+                                        int scale, float metersPerBlock, int pad) {
         int step = 8 * scale, radius = 32 * scale, diagonal = 23 * scale;
         int row0 = Math.floorDiv(i0, step), col0 = Math.floorDiv(j0, step);
         int rows = Math.floorDiv(i0 + height - 1, step) - row0 + 2;
@@ -200,8 +216,8 @@ final class MacroBiomeContext {
         float cardinalMeters = radius * metersPerBlock;
         float diagonalMeters = (float) (Math.sqrt(2) * diagonal * metersPerBlock);
         for (int r = 0; r < rows; r++) for (int c = 0; c < cols; c++) {
-            int index = ((row0 + r) * step - i0 + CONTEXT_PAD) * stride
-                    + (col0 + c) * step - j0 + CONTEXT_PAD;
+            int index = ((row0 + r) * step - i0 + pad) * stride
+                    + (col0 + c) * step - j0 + pad;
             float high = 0, second = 0;
             for (int k = 0; k < offsets.length; k++) {
                 float drop = smooth[index] - Math.max(0f, smooth[index + offsets[k]]);
@@ -456,7 +472,7 @@ final class MacroBiomeContext {
     }
 
     /** Squared Euclidean distance to an ocean cell, with row passes instead of a 49x49 scan per cell. */
-    private static int[] coastDistance(float[] elevation, int h, int w, int outH, int outW) {
+    private static int[] coastDistance(float[] elevation, int h, int w, int outH, int outW, int pad) {
         int[] horizontal = new int[h * w], result = new int[outH * outW];
         final int inf = 1_000_000;
         for (int r = 0; r < h; r++) {
@@ -467,9 +483,9 @@ final class MacroBiomeContext {
         for (int r = 0; r < outH; r++) for (int c = 0; c < outW; c++) {
             int best = inf;
             for (int dy = -COAST_BLOCKS; dy <= COAST_BLOCKS; dy++) {
-                int rr = r + CONTEXT_PAD + dy;
+                int rr = r + pad + dy;
                 if (rr >= 0 && rr < h) {
-                    int dx = horizontal[rr*w+c+CONTEXT_PAD];
+                    int dx = horizontal[rr*w+c+pad];
                     if (dx < inf) best = Math.min(best, dx * dx + dy * dy);
                 }
             }

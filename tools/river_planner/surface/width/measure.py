@@ -23,7 +23,7 @@ STAGES = ('DrainagePlanner', 'RiverGeometry', 'SurfaceRiverPlan', 'InfiniteRiver
           'SurfaceRiverTiles', 'SurfaceRiverTerrain', 'SurfaceRiverHydraulics')
 
 
-def compile_probe(work, src, jdk, version):
+def compile_probe(work, src, jdk, version, *, extra_sources=(), use_release=True):
     gson = next((ROOT / '.gradle/caches/modules-2/files-2.1/com.google.code.gson/gson').glob('2.10.1/*/gson-2.10.1.jar'))
     sources = [src / 'river' / (name + '.java') for name in STAGES]
     lakes = src / 'river' / 'SurfaceLakes.java'
@@ -51,7 +51,8 @@ def compile_probe(work, src, jdk, version):
         sources.append(mouth)
     else:
         require(version < 8, 'version 8 or newer needs SurfaceRiverMouth.java')
-    sources += [src / 'HeightConverter.java', src / 'OceanDepthProfile.java', HERE / 'WidthReview.java']
+    sources += [src / 'HeightConverter.java', src / 'OceanDepthProfile.java', HERE / 'WidthReview.java',
+                *extra_sources]
     # Keep the production height math. Replace only the global game/config accessors.
     require('return Math.max(MIN_SCALE, Math.min(MAX_SCALE, configuredScale));' in
             (src / 'WorldScaleManager.java').read_text(encoding='utf-8'), 'unexpected scale clamp')
@@ -91,7 +92,9 @@ def compile_probe(work, src, jdk, version):
         f.write_text(text, encoding='utf-8')
         sources.append(f)
     suffix = '.exe' if os.name == 'nt' else ''
-    subprocess.run([jdk / ('javac' + suffix), '--release', '21', '-proc:none', '-encoding', 'UTF-8',
+    # Parallel simulator probes avoid opening the same ct.sym archive on Windows.
+    target = ['--release', '21'] if use_release else ['-source', '21', '-target', '21']
+    subprocess.run([jdk / ('javac' + suffix), *target, '-proc:none', '-encoding', 'UTF-8',
                     '-d', work, '-classpath', gson, *sources], check=True)
     return ([jdk / ('java' + suffix), '-ea', '-Xmx320m', '-XX:ActiveProcessorCount=2', '-cp',
              os.pathsep.join(map(str, (work, gson))), 'com.github.xandergos.terraindiffusionmc.world.river.WidthReview'],

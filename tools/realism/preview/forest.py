@@ -35,7 +35,8 @@ def tree_dimensions(stream):
     # Read numeric ranges only. The Java proxy does not instantiate Minecraft features.
     with zipfile.ZipFile(CLIENT) as jar:
         trees = ("spruce", "pine", "mega_spruce", "mega_pine", "oak", "fancy_oak", "swamp_oak",
-                 "birch", "super_birch_bees_0002", "acacia", "jungle_tree", "mega_jungle_tree")
+                 "birch", "super_birch_bees_0002", "acacia", "jungle_tree", "mega_jungle_tree",
+                 "jungle_tree_no_vine", "mangrove")
         stream.write(struct.pack(">i", len(trees)))
         for name in trees:
             spec = json.loads(jar.read(f"data/minecraft/worldgen/configured_feature/{name}.json"))["config"]

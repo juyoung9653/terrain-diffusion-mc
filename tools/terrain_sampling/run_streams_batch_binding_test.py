@@ -14,7 +14,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
-from test_terrain_sampling import STUBS  # reuses the deterministic provider fixture
+from test_terrain_sampling import STUBS, PROVIDER_SOURCES
 
 EXTRA_STUBS = {
     "net/neoforged/fml/loading/FMLLoader.java": r'''package net.neoforged.fml.loading;
@@ -117,11 +117,7 @@ def main() -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
         sources.append(path)
-    for name in ("LocalTerrainProvider", "InferenceExecutor", "ExactTerrainSampling", "EcologyData",
-                 "EcologyDataCache", "FastNoiseLite", "LaplacianUtils", "BiomeClassifier",
-                 "TerralithBiomeClassifier", "MacroBiomeContext", "BroadEcologyClimate", "WetlandEcology", "WetlandTerrain", "ElevationDetail",
-                 "EcologyClassifier", "ShoreClassifier", "ShoreContext"):
-        sources.append(ROOT / "common/src/main/java" / PACKAGE / "pipeline" / (name + ".java"))
+    sources.extend(PROVIDER_SOURCES)
     sources += [
         ROOT / "neoforge/src/main/java" / PACKAGE / "compat/streams/StreamsInferenceBinding.java",
         ROOT / "neoforge/src/main/java" / PACKAGE / "compat/streams/StreamsSamplerPriority.java",

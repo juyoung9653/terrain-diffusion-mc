@@ -1,0 +1,32 @@
+<form id="create" autocomplete="off">
+  <fieldset id="inputs">
+    <div class="line">
+      <label for="seed">시드 번호</label><button id="random" type="button">무작위</button>
+    </div>
+    <input id="seed" type="text" inputmode="text" required maxlength="21" spellcheck="false" placeholder="시드 번호 또는 random">
+    <div class="twins">
+      <label>X 좌표<input type="number" id="x" step="1" min="-29999900" max="29999900" value="0" required></label>
+      <label>Z 좌표<input type="number" id="z" step="1" min="-29999900" max="29999900" value="0" required></label>
+      <label>한 변의 크기<select id="size">
+        <option value="32">32칸</option><option value="48">48칸</option><option value="64" selected>64칸</option>
+        <option value="128">128칸</option><option value="256">256칸</option><option value="512">512칸</option>
+      </select></label>
+      <label>나무 밀도<input type="number" id="density" min="0" max="2" step="any" value="1" required></label>
+    </div>
+    <label class="switch"><input type="checkbox" id="rivers"> 강과 호수까지 계산</label>
+    <p class="desc">강과 호수는 주변 유역까지 계산해 더 오래 걸립니다. 바다와 습지는 항상 포함합니다.</p>
+    <button id="generate" type="submit">새 지형 만들기</button>
+  </fieldset>
+  <p id="progress" aria-live="polite"></p>
+  <div id="warm" hidden><p class="desc">모델을 다시 쓸 수 있습니다. 3분간 새 요청이 없으면 자동으로 메모리를 비웁니다.</p>
+    <button type="button" id="release">지금 모델 닫기</button>
+  </div>
+  <a id="save" href="snapshot" download="terrain.html">현재 3D 화면 파일 저장 ↓</a>
+</form>
+<div class="facts">
+  <div class="kicker">표시 중인 시드</div><strong id="shown"></strong>
+  <div id="bounds" class="desc"></div>
+  <div id="layers"><button id="top">지표 보기</button><button id="caves">지하 보기</button></div>
+  <p class="desc">드래그로 회전하고 휠로 확대하세요. 오른쪽 버튼으로 끌면 화면이 이동합니다. 터치 화면에서는 두 손가락으로 이동하거나 확대할 수 있습니다.</p>
+</div>
+<div id="emptyintro"><b>시드와 좌표를 고르세요.</b><p class="desc">저장된 월드 없이 이 PC에서 계산합니다. 입력한 위치는 노란 점으로 표시됩니다.</p></div>

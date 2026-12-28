@@ -7,6 +7,14 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = "com/github/xandergos/terraindiffusionmc"
+# Keep the explorer and Streams fixtures on the same provider dependencies.
+PROVIDER_SOURCES = [
+    ROOT / "common/src/main/java" / PACKAGE / "pipeline" / (name + ".java")
+    for name in """LocalTerrainProvider RealisticTerrain RegionalStrata InferenceExecutor DirectionalTileFocus
+        ExactTerrainSampling ElevationDetail EcologyData EcologyDataCache FastNoiseLite LaplacianUtils
+        BiomeClassifier TerralithBiomeClassifier MacroBiomeContext BroadEcologyClimate EcologyClassifier
+        WetlandEcology WetlandTerrain ShoreClassifier ShoreContext EcologyShowcaseProfile FreshwaterPlanOutline""".split()
+] + [ROOT / "common/src/main/java" / PACKAGE / "infinitetensor/FloatTensor.java"]
 STUBS = {
 "org/slf4j/Logger.java": "package org.slf4j; public interface Logger { default boolean isDebugEnabled(){return false;} default void info(String s,Object... a){} default void debug(String s,Object... a){} default void warn(String s,Object... a){} default void error(String s,Object... a){} }",
 "org/slf4j/LoggerFactory.java": "package org.slf4j; public final class LoggerFactory { public static Logger getLogger(Class<?> c){return new Logger(){};} }",
@@ -93,6 +101,14 @@ final class WorldPipeline {
         }
         return new float[][]{elevation,cl};
     }
+    RealisticTerrain.Input realismInput(int i,int j,int ei,int ej) {
+        int pad = RealisticTerrain.HALO;
+        float[][] fields = get(i-pad,j-pad,ei+pad,ej+pad,true);
+        int n = fields[0].length;
+        return new RealisticTerrain.Input(seed,j,i,ej-j,ei-i,WorldPipelineModelConfig.nativeResolution(),
+                fields[0],java.util.Arrays.copyOf(fields[1],n),java.util.Arrays.copyOfRange(fields[1],2*n,3*n),
+                profile >= 4,profile >= 5);
+    }
     public float[] getElevationCrop(int i1,int j1,int i2,int j2,int cropI1,int cropJ1,int cropI2,int cropJ2) {
         cropCalls.incrementAndGet();
         float[][] full = get(i1,j1,i2,j2,false);
@@ -162,11 +178,7 @@ def main():
     sources=[]
     for name,text in STUBS.items():
         path=generated/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_text(text,encoding="utf-8");sources.append(path)
-    for name in ("LocalTerrainProvider","RealisticTerrain","RegionalStrata","InferenceExecutor","DirectionalTileFocus","ExactTerrainSampling","ElevationDetail","EcologyData","EcologyDataCache","FastNoiseLite","LaplacianUtils",
-                 "BiomeClassifier","TerralithBiomeClassifier","MacroBiomeContext","BroadEcologyClimate","EcologyClassifier","WetlandEcology","WetlandTerrain",
-                 "ShoreClassifier","ShoreContext","EcologyShowcaseProfile","FreshwaterPlanOutline"):
-        sources.append(ROOT/"common/src/main/java"/PACKAGE/"pipeline"/(name+".java"))
-    sources.append(ROOT/"common/src/main/java"/PACKAGE/"infinitetensor/FloatTensor.java")
+    sources.extend(PROVIDER_SOURCES)
     sources.append(ROOT/"tools/terrain_sampling/LocalTerrainProviderCacheTest.java")
     sources.append(ROOT/"tools/terrain_sampling/StreamsSamplingTest.java")
     sources.append(ROOT/"tools/terrain_sampling/StreamsMarineSamplingTest.java")

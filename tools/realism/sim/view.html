@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="ko"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>지형 실험실 · Terrain Diffusion</title>
+<style>
+/*STYLE*/
+:root{background:#edf2ee;--accent:#126550;--muted:#506961}
+body{max-width:1560px;padding-top:18px}
+h1{font-size:25px}h2{font-size:22px}
+header{margin-bottom:16px}
+aside{padding:15px}#list{max-height:none;gap:1px;margin:0}
+#list b{font-size:12px;display:flex;justify-content:space-between;padding:13px 10px 5px;color:#477268}
+#list b:first-child{padding-top:4px}
+#list b small{font-weight:normal;color:var(--muted);font-variant-numeric:tabular-nums}
+#list button{padding:8px 11px;font-weight:500}
+#list button[aria-pressed=true]{background:var(--accent);color:white;font-weight:bold}
+#list button[aria-pressed=true] span{color:#fff}
+#list button span{opacity:.86}
+.scene{background:radial-gradient(ellipse at 48% 27%, #f8fbf6 2%,#e3ece9 70%,#d9e6df)}
+canvas{height:clamp(350px,55vh,820px)}
+.segments{flex-wrap:wrap}
+#detail,.desc,#checks,details{font-size:13px;line-height:1.6;word-break:keep-all;overflow-wrap:anywhere}
+#detail{color:#49635b}
+#checks{margin:8px 0 12px;display:flex;flex-wrap:wrap;gap:6px}
+#checks span{background:#ecf2ef;color:#2a534b;padding:4px 9px;border-radius:6px}
+#checks span.warn,#notes{color:#8f4b1b;background:#fff1df}
+#notes:empty{display:none}#notes{font-size:13px;padding:10px;margin:0 0 10px}
+#status{font-size:12px;margin-bottom:6px;line-height:1.6;font-weight:600;color:#16674d}
+#cut{flex:1}.controls{gap:8px}.toggles{gap:5px}.toggles button{padding:7px 10px}
+#diff[aria-pressed=true]{background:#ab482a}
+button:disabled[aria-pressed=true]{background:#eef2ef;color:#737e79}
+#legend{display:flex;align-items:center;gap:13px;flex-wrap:wrap;font-size:12px;color:#456059;margin:8px 0}
+#legend span:before{content:"";display:inline-block;width:10px;height:10px;border-radius:3px;background:var(--color);margin-right:5px}
+#results{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}
+#results div{padding:12px;margin-top:10px;border-radius:10px;background:#f2f6f4}
+#results p{font-size:12px}
+@media(max-width:930px){.heading{flex-wrap:wrap;gap:7px}.toggles{flex-wrap:wrap}}
+@media(max-width:745px){#list b{display:none}#list button{border:1px solid var(--rule)}#list{gap:5px}aside{padding:7px}.toggles{width:100%;flex-basis:100%}.heading h2{font-size:19px}.segments{gap:1px}.segments button{font-size:12px}.scene canvas{height:43vh}.summary strong{font-size:14px}}
+</style></head><body class="/*MODE*/" data-generation="/*GENERATION*/">
+<header><div><div class="kicker">TERRAIN DIFFUSION　 /　 설정 6</div><h1>지형 실험실</h1></div>
+<div class="summary"><strong id="total"></strong><span>게임 없이 계산한 장면</span></div></header>
+<div id="notes"></div>
+<main><aside>
+<!--PANEL-->
+<nav id="list" aria-label="장소 선택"></nav>
+<p class="aside-help">장소를 고른 다음 스페이스로 두 결과를 번갈아 보세요. 회전과 확대 상태가 유지됩니다.</p>
+</aside>
+<section id="output">
+<div class="heading"><div><div id="kind" class="kicker"></div><h2 id="title"></h2></div>
+<div id="versions" class="segments" aria-label="결과 전환"></div></div>
+<div class="scene">
+<canvas id="view" tabindex="0" aria-label="3D 블록 보기. 드래그로 회전하고 휠로 확대합니다."></canvas>
+<div class="topline"><span id="xyz"></span><span id="dims"></span></div>
+<div class="nav"><button id="minus" aria-label="축소">−</button><button id="plus" aria-label="확대">+</button><button id="reset">시점 초기화</button></div>
+<div class="hint" id="hint"></div>
+</div>
+<div class="controls">
+<label for="cut">단면 높이</label><input type="range" id="cut"><output id="height" for="cut"></output>
+<div class="toggles"><button id="liquid">물</button><button id="trees">식물</button><button id="mark">기준점</button><button id="biome" hidden>바이옴</button><button id="diff">차이 강조</button></div>
+</div>
+<div id="status"></div><div id="detail"></div><div id="legend"></div>
+<div id="checks"></div>
+<details id="limits"><summary>실제 기록과의 대조 결과 및 계산 범위</summary>
+<div id="results"></div><p id="source"></p>
+<p>구조물과 외부 모드는 새로 실행하지 않습니다. 저장한 지형에는 기존 월드의 영향이 남아 있습니다. 새 월드의 전체 블록과 틱 동작은 전용 서버에서 따로 확인해야 합니다.</p>
+<p>높이 계산 화면의 지면과 내부 색은 재료를 뜻하지 않습니다. 저장 블록도 색과 작은 식물 모양을 단순화했습니다. 표본 바깥쪽과 지하 단면의 잘린 면은 실제 절벽이 아닙니다.</p>
+<p id="mods"></p></details>
+</section></main>
+<script>const DATA=/*DATA*/;</script>
+<script>/*SCRIPT*/</script>
+</body></html>

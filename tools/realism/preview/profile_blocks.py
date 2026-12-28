@@ -31,7 +31,7 @@ ICE = {'minecraft:ice', 'minecraft:frosted_ice'}
 PLANTS = {'minecraft:' + key for key in (
     'azalea', 'flowering_azalea', 'moss_carpet', 'vine', 'lily_pad', 'cactus',
     'pink_petals', 'bamboo', 'bamboo_sapling', 'mangrove_propagule', 'spore_blossom',
-    'kelp', 'kelp_plant', 'seagrass', 'tall_seagrass')}
+    'kelp', 'kelp_plant', 'seagrass', 'tall_seagrass', 'cocoa')}
 
 
 def _check_sites(data):
@@ -147,7 +147,7 @@ def _square(readers, x, z):
 def _kind(name):
     if name.endswith('_leaves'):
         return 'leaves'
-    if name.endswith(('_log', '_wood')):
+    if name.endswith(('_log', '_wood')) or name == 'minecraft:mangrove_roots':
         return 'logs'
     if name in PLANTS or is_ground_plant(name) or name.endswith('_sapling'):
         return 'plants'

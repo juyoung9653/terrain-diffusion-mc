@@ -2958,6 +2958,8 @@ for development, but has no validated-install permission.
 
 ### Offline simulation review
 
+새 시드로 바로 실험하려면 `python -X utf8 -B tools/realism/sim/studio.py`를 실행하고 이 PC에서 출력된 주소를 연다. [새 시드 실험실](tools/realism/README.md#새-시드로-만들기)에서 게임 없이 시드·좌표를 바꿔 지형을 계산하고 지표·지하·식생을 3D로 비교한다. 강·호수는 선택 사항이다. 실제 블록과 모드 연동은 별도로 확인한다.
+
 지형·블록·식물을 바꾸면 **3D 블록 시뮬레이션 링크를 먼저 전달한다.** 새 설정도 같은 방식으로 비교한다. 프로젝트 루트에서 아래 명령을 실행하고 출력된 `review.html`을 연다. 이 명령은 저장한 시험 자료를 사용하며 게임을 실행하거나 사진을 찍지 않는다.
 
 ```powershell

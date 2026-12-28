@@ -70,21 +70,21 @@ class ProfileBlocksTest(unittest.TestCase):
 
     def test_layers_above_ground_and_water_bed(self):
         names = ['air', 'stone', 'water', 'seagrass', 'ice', 'spruce_log', 'spruce_leaves',
-                 'snow', 'fern', 'moss_carpet', 'packed_ice']
+                 'snow', 'fern', 'moss_carpet', 'packed_ice', 'mangrove_roots', 'mangrove_propagule', 'cocoa']
         section = SimpleNamespace(blocks=['minecraft:' + n for n in names],
                                   block_values=[1] * 256 + [0] * 3840,
                                   snow=[4 if n == 'snow' else 0 for n in names],
                                   half=[0] * len(names))
-        for x, column in enumerate([[3, 2, 4], [5, 9], [5, 6, 7], [7], [8], [10], [2, 2]]):
+        for x, column in enumerate([[3, 2, 4], [5, 9], [5, 6, 7], [7], [8], [10], [2, 2], [11], [12], [13]]):
             for y, block in enumerate(column, start=1):
                 section.block_values[y * 256 + x] = block
         palette = {}
         view = blocks._extract({(-2, 3): Chunk({4: section})}, -32, 48, 16, palette)
         self.assertEqual(view['ground'][:7], [64, 64, 64, 64, 64, 65, 64])
         self.assertEqual(view['water'], [0, 67, palette['minecraft:ice'], 6, 66, palette['minecraft:water']])
-        self.assertEqual(view['logs'][::3], [1, 2])
+        self.assertEqual(view['logs'][::3], [1, 2, 7])
         self.assertEqual(view['leaves'][::3], [2])
-        self.assertEqual(view['plants'][::3], [0, 1, 4])
+        self.assertEqual(view['plants'][::3], [0, 1, 4, 8, 9])
         self.assertEqual(view['groundSnow'][:4], [0, 0, 0, 4])
         self.assertEqual(view['snowBlocks'][::4], [2, 3])
         self.assertEqual(view['top'][2], 67)

@@ -17,7 +17,8 @@ public final class WetlandHabitatScaleTest {
         fourBlockRippleKeepsWetlandTransitionConnected();
         broadConnectedLowlandKeepsMangroveHabitat();
         marinePathsDoNotCrossRidgesOrTinyPonds();
-        System.out.println("WetlandHabitatScaleTest: PASS cases=6 scales=1,2,4");
+        previewInteriorPreservesShoreAndWater();
+        System.out.println("WetlandHabitatScaleTest: PASS cases=7 scales=1,2,4");
     }
 
     private static void planarFilteringPreservesGradient() {
@@ -131,6 +132,48 @@ public final class WetlandHabitatScaleTest {
                     "small inland pond became mangrove habitat at scale=" + scale);
         }
     }
+
+    private static void previewInteriorPreservesShoreAndWater() {
+        int row = -49, col = -68, h = 101, w = 134;
+        int pad = MacroBiomeContext.INTERIOR_PAD + 2, stride = w + 2 * pad;
+        float[] crop = new float[(h + 2 * pad) * stride];
+        long seed = -9007199254740993L;
+        for (Height landscape : new Height[] {
+                (z, x) -> x + z * .75f < -24 ? -12 : Math.nextUp(120f),
+                (z, x) -> 260f + .01f * (x * x + z * z) + coastalRipple(x, z),
+                (z, x) -> Math.abs(x) < 70 && Math.abs(z) < 55 ? 210 : x > 70 ? 80 : -35}) {
+            Field source = field(1, landscape);
+            ShoreContext full = MacroBiomeContext.terrain(source.elevation, source.i0, source.j0,
+                    source.height, source.width, 1, 30, row, col, h, w, seed, true);
+            for (int r = 0; r < h + 2 * pad; r++)
+                System.arraycopy(source.elevation, (r + row - pad - source.i0) * source.width
+                        + col - pad - source.j0, crop, r * stride, stride);
+            ShoreContext small = MacroBiomeContext.interior(crop, pad, row, col, h, w, 30, seed);
+            check(small != null, "interior unexpectedly required a wider marine field");
+            WetlandTerrain.Context a = full.wetlandTerrain(), b = small.wetlandTerrain();
+            for (int k = 0; k < h * w; k++) {
+                int x = k % w, z = k / w;
+                bits(full.waterDistanceBlocks(k), small.waterDistanceBlocks(k), "preview distance");
+                bits(full.openWaterFraction(k), small.openWaterFraction(k), "preview open water");
+                bits(full.reliefSlope(k), small.reliefSlope(k), "preview relief");
+                bits(full.alpineRelief(k), small.alpineRelief(k), "preview alpine");
+                bits(full.valleyPotential(k), small.valleyPotential(k), "preview valley");
+                bits(full.marinePotential(k), small.marinePotential(k), "preview marine");
+                bits(a.basinConfidence(x,z), b.basinConfidence(x,z), "preview basin");
+                bits(a.drainage(x,z), b.drainage(x,z), "preview drainage");
+                bits(a.terrainSlope(x,z), b.terrainSlope(x,z), "preview slope");
+                bits(a.terrainSuitability(x,z), b.terrainSuitability(x,z), "preview terrain");
+                check(a.waterPlane(x,z) == b.waterPlane(x,z) && a.bankPlane(x,z) == b.bankPlane(x,z)
+                        && a.bankDistance(x,z) == b.bankDistance(x,z), "preview water or bank changed");
+            }
+        }
+        for (float limit : new float[]{0, 120}) {
+            crop[(pad + h - 1) * stride + pad + w - 1] = limit;
+            check(MacroBiomeContext.interior(crop, pad, row, col, h, w, 30, seed) == null,
+                    "marine endpoint in the last column must restore the full halo");
+        }
+    }
+
 
     private static float coastalRipple(float x, float z) {
         int phase = ((int) Math.floor(x / 4f) + (int) Math.floor(z / 12f)) & 1;

@@ -4,6 +4,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Future;
 
 /** Model-free harness stub. */
 public final class OnnxModel implements AutoCloseable {
@@ -31,7 +32,14 @@ public final class OnnxModel implements AutoCloseable {
         }
     }
 
-    OnnxModel(Path path, String name, boolean preoptimizedGpuGraph) {
+    record Source(Path path) {}
+
+    OnnxModel(Path path, String name, boolean preoptimizedGpuGraph, boolean offload, long arenaMiB) {
+        this(path, name);
+    }
+
+    OnnxModel(Path path, String name, boolean preoptimizedGpuGraph, boolean offload, long arenaMiB,
+              Future<Source> pending) {
         this(path, name);
     }
 

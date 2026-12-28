@@ -20,6 +20,8 @@ import java.nio.file.Path;
 public final class SyntheticMapFactory {
 
     private static final int N_CHANNELS = 5;
+    // The standalone simulator can opt into parallel setup without changing game workers.
+    private static final boolean PARALLEL_SEED = Boolean.getBoolean("td.inference.parallelSeedChannels");
     private static final float[] FREQUENCY_MULT = WorldPipelineModelConfig.frequencyMultipliers();
     private static final float BASE_FREQUENCY = 0.05f;
     private static final int[] OCTAVES = {4, 2, 4, 4, 4};
@@ -78,8 +80,10 @@ public final class SyntheticMapFactory {
             fnl.SetFractalLacunarity(LACUNARITY);
             fnl.SetFractalGain(GAIN);
             noises[ch] = fnl;
-            this.noiseQuantiles[ch] = buildNoiseQuantiles(fnl, 64, 1e-4f);
+            if (!PARALLEL_SEED) noiseQuantiles[ch] = buildNoiseQuantiles(fnl, 64, 1e-4f);
         }
+        if (PARALLEL_SEED) java.util.stream.IntStream.range(0, N_CHANNELS).parallel().forEach(
+                ch -> noiseQuantiles[ch] = buildNoiseQuantiles(noises[ch], 64, 1e-4f));
     }
 
     private static synchronized void loadDataIfNeeded() {
@@ -128,7 +132,8 @@ public final class SyntheticMapFactory {
         for (int r = 0; r < 1024; r++)
             for (int c = 0; c < 1024; c++)
                 values[k++] = fnl.GetNoise(c * 32, r * 32);
-        Arrays.sort(values);
+        if (PARALLEL_SEED) Arrays.parallelSort(values);
+        else Arrays.sort(values);
 
         float[] q = new float[nQuantiles];
         int n = values.length;

@@ -5,6 +5,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -131,18 +132,27 @@ public final class PipelineModels implements AutoCloseable {
         memory = CudaMemoryPlan.select("cpu".equals(TerrainDiffusionConfig.inferenceDevice()),
                 TerrainDiffusionConfig.offloadModels(), TerrainDiffusionConfig.gpuMemoryMiB());
         LOG.info("Terrain inference CUDA allocation plan {}", memory);
-        coarseModel = new OnnxModel(ModelAssetManager.resolveAssetPath(COARSE_FILE_NAME), "coarse",
-                false, memory.offload(), memory.coarseMiB());
+        OnnxModel coarse = null;
         OnnxModel base = null;
         try {
-            base = new OnnxModel(ModelAssetManager.resolveAssetPath(BASE_FILE_NAME), "base",
-                    false, memory.offload(), memory.baseMiB());
+            // Overlap only the source read and digest. Native sessions still open in order.
+            // Scope the future to these two stages so it cannot retain the source during inference.
+            try (var reader = Boolean.getBoolean("td.inference.prefetchBaseSource")
+                    ? Executors.newSingleThreadExecutor() : null) {
+                var pending = reader == null ? null : reader.submit(() ->
+                        new OnnxModel.Source(ModelAssetManager.resolveAssetPath(BASE_FILE_NAME)));
+                coarse = new OnnxModel(ModelAssetManager.resolveAssetPath(COARSE_FILE_NAME), "coarse",
+                        false, memory.offload(), memory.coarseMiB());
+                base = new OnnxModel(ModelAssetManager.resolveAssetPath(BASE_FILE_NAME), "base",
+                        false, memory.offload(), memory.baseMiB(), pending);
+            }
             decoderModel = new OnnxModel(ModelAssetManager.resolveDecoderAssetPath(), "decoder",
                     ModelAssetManager.decoderUsesPreoptimizedGpuGraph(), memory.offload(), memory.decoderMiB());
+            coarseModel = coarse;
             baseModel = base;
         } catch (RuntimeException | Error failure) {
             if (base != null) base.close();
-            coarseModel.close();
+            if (coarse != null) coarse.close();
             throw failure;
         }
     }
