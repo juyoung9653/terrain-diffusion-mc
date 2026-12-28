@@ -4,17 +4,21 @@
 
 ## 새 월드에서 선택하기
 
-새 월드의 데이터 팩에서 **Terrain Diffusion · 자연 지형 (독립형)** 을 켜고 월드 유형은 **Terrain Diffusion**을 고른다. 새 설정은 `natural_biomes=true`, `biome_profile=5`, `terralith=false`다. 저장할 때 기본값인 `terralith=false`는 생략될 수 있다. TD 지표 강을 쓸 때는 Streams를 끈다.
+새 월드의 데이터 팩에서 **Terrain Diffusion · 자연 지형 (독립형)** 을 켜고 월드 유형은 **Terrain Diffusion**을 고른다. 새 설정은 `natural_biomes=true`, `biome_profile=6`, `terralith=false`다. 저장할 때 기본값인 `terralith=false`는 생략될 수 있다. TD 지표 강을 쓸 때는 Streams를 끈다.
 
 - 독립형은 자체 육지 23종, 마인크래프트 바다·해안 12종, 자체 동굴 6종과 마인크래프트 동굴 3종을 쓴다. 다른 모드의 식물과 구조물은 해당 바이옴에 계속 생길 수 있다.
 - 기존 월드의 Terralith와 [지표 팩](../../README.md#terralith-compatibility-1211)은 그대로 둔다. 이전 방식으로 새 월드를 만들 때는 기존 지표 팩 위에 **Terrain Diffusion · 현실 지형 (기존 Terralith용)** 을 둔다. 두 설정은 같은 월드 유형을 바꾸므로 함께 켜지 않는다.
 - 이 PC의 RPG 구성은 새 인스턴스에서만 Terralith와 `config/td-rpg-worldgen/terrain-diffusion-terralith-1.21.1.zip`을 제외하고 별도 구조물 목록을 쓴다. 원본 목록에는 Terralith 구조물 다섯 개가 필수로 지정돼 있다. 다른 모드도 쓰는 Lithostitched는 유지한다.
 
+### 독립형 설정 6
+
+새로 만드는 독립형 월드에만 적용한다. 강 버전은 12다. 얕은 호수는 옆 칸으로 이어지게 하고 막힌 강 끝에서는 물살을 늦춘다. 습지와 눈 덮인 해변은 그곳의 기온을 따진다. 절벽의 고립된 돌, 해저 재료 경계, 깊은 어둠의 지하수와 숲 바닥을 조정한다. 새 물길 아래 남는 잔디는 시험에서 줄지 않아 기존 동작을 유지한다. 가문비 가지, 습지 나무, 묘목, 그늘과 해초는 주변 생육 조건을 반영한다.
+
+기존 월드는 설정 1~5를 유지한다. 설정 3은 강 버전 10, 설정 4와 5는 강 버전 11을 쓴다. 저장 설정 번호와 강 자료를 바꾸거나 다른 월드 자료와 섞지 않는다.
+
 ### 독립형 설정 5
 
 지역에 따라 한 종류의 암반이 넓게 이어지기도 하고, 다른 암석층이 휘거나 얇아져 사라지기도 한다. 가파른 바위 비탈에서는 약한 층이 더 깎이고 단단한 층은 턱처럼 남는다. 좁은 절벽에서 표면 아래 네 번째 칸에 흙 한 겹이 남던 현상도 줄였다. 위에서부터 흙이 계속 이어진 경우에만 네 번째 칸까지 암석으로 바꾼다.
-
-기존 월드는 설정 1~4를 유지한다. 설정 3은 강 버전 10, 설정 4와 5는 강 버전 11을 쓴다. 같은 강 버전이라도 지형 설정 번호로 구분한다. 저장된 번호를 고치거나 다른 월드의 강 자료를 섞지 않는다.
 
 ### 설정 4부터 이어지는 지형과 식생
 
@@ -25,7 +29,7 @@
 
 ### 이전 설정 3 → 4 전용 보조 지도
 
-새 설정 5는 [3D 블록 시뮬레이션](#독립형을-빠르게-확인하기)으로 확인한다. 아래 `landforms.py`는 설정 3과 4에서 강·습지·장식을 더하기 전의 높이와 단면을 비교한다. 출력 폴더는 새 경로를 지정한다. 예전 저장 블록까지 추가하면 두 월드의 모드와 기후 차이도 함께 나타난다.
+새 설정 6은 [3D 블록 시뮬레이션](#독립형을-빠르게-확인하기)으로 확인한다. 아래 `landforms.py`는 설정 3과 4에서 강·습지·장식을 더하기 전의 높이와 단면을 비교한다. 출력 폴더는 새 경로를 지정한다. 예전 저장 블록까지 추가하면 두 월드의 모드와 기후 차이도 함께 나타난다.
 
 ```powershell
 python -X utf8 -B tools/realism/preview/relief.py --profile 4 --output "$out/relief.json"
@@ -64,7 +68,7 @@ python -X utf8 -B tools/realism/preview/landforms.py --relief "$out/relief.json"
 
 ## 호수와 물길
 
-현실 지형 설정 3~5의 새 무한 지표 강 월드에 적용한다. 저장된 강 자료가 있는 월드는 기존 버전의 규칙을 유지한다. 이전 월드의 강 자료를 지우면 이미 생성된 청크와 새 청크가 어긋날 수 있다.
+현실 지형 설정 3~6의 새 무한 지표 강 월드에 적용한다. 저장된 강 자료가 있는 월드는 기존 버전의 규칙을 유지한다. 이전 월드의 강 자료를 지우면 이미 생성된 청크와 새 청크가 어긋날 수 있다.
 
 [낮은 고개부터 차례로 찾는 방법](https://arxiv.org/abs/1511.04463)을 참고했다. 지형 원본에서 낮은 지점을 찾고 사방과 대각선으로 번져 가며 바깥으로 물이 넘을 높이를 찾는다. 지형 원본의 한 칸은 기본 모델에서 30m다. 한 분지당 반경 192칸, 방문 49,152칸까지 살펴본다. 범위 끝에서 계속 높아지는 사면은 물넘이로 쓰지 않는다. 가장 낮은 곳과 수면이 같은 블록 높이인 웅덩이도 제외한다.
 
@@ -85,7 +89,7 @@ python -X utf8 -B tools/realism/preview/landforms.py --relief "$out/relief.json"
 
 ## 지역 기후와 높이
 
-독립형 설정 3~5의 육지에서는 지역 기온과 그 기온을 계산한 평균 해발고도를 한 쌍으로 쓴다. 주변보다 높은 지점은 더 차갑게, 낮은 지점은 더 따뜻하게 계산한다. 해발고도 전체를 한 번 더 빼지 않는다. 바다는 수심에 따라 기온을 내리지 않는다. 배율과 관계없이 지형 원본의 미터 단위로 계산한다.
+독립형 설정 3~6의 육지에서는 지역 기온과 그 기온을 계산한 평균 해발고도를 한 쌍으로 쓴다. 주변보다 높은 지점은 더 차갑게, 낮은 지점은 더 따뜻하게 계산한다. 해발고도 전체를 한 번 더 빼지 않는다. 바다는 수심에 따라 기온을 내리지 않는다. 배율과 관계없이 지형 원본의 미터 단위로 계산한다.
 
 지역 강수량과 기온으로 습한 정도를 추정한다. 지점과 주변의 고도 차 1km당 기온 차는 약 5.5~7℃다. 따뜻하고 습하면 차이가 작고, 건조하거나 매우 추우면 커진다. [캐스케이드 산맥 기온 관측 연구](https://agupubs.onlinelibrary.wiley.com/doi/10.1029/2009JD013493)와 [산림 한계선의 생육기 온도 연구](https://onlinelibrary.wiley.com/doi/full/10.1111/j.1365-2699.2003.01043.x)를 참고했다. 이 수치는 게임의 연평균 기후에 맞춘 근삿값이다. 계절별 기온이나 생육 기간은 별도로 계산하지 않는다.
 
@@ -125,6 +129,96 @@ python -B tools/realism/lab.py build/experiment/live --replay build/experiment/i
 
 `summary.json`의 높이는 모델 해발고도(m)다. 게임 블록 높이와 다르다. 후보는 경사 정도로 정렬한다. 재계산 시간에는 모델 추론, 청크 생성, 게임 화면 표시가 포함되지 않는다.
 
+## 전체 바이옴을 다시 검사하기
+
+전체 수정은 지형·물, 블록·동굴, 식물로 나눠 따로 점검한다. 담당마다 실패 지점과 멀쩡한 대조 지점, 원인 가설을 틀렸다고 볼 조건과 검토 횟수를 먼저 적는다. 모두 고칠 때는 순위 없이 함께 진행하고, 같은 파일과 시험 서버만 순서를 정한다.
+
+게임을 열기 전에 아래 검사를 쓴다. 매번 한 번 컴파일하고 기본 네 개씩 실행한다. 검사 이름은 `--list`로 찾고, 필요한 것만 고를 때는 `--only` 뒤에 이름을 나열한다. 그래픽카드나 모드가 필요한 검사는 해당 서버에서 따로 확인한다. 이 PC에서 같은 저장 월드를 여러 검사로 동시에 열면 `session.lock`을 읽을 수 없는 경우가 있다. 서로 다른 월드는 함께 분석하고, 같은 월드의 분석은 하나씩 진행한다.
+
+```powershell
+python -X utf8 -B tools/realism/run_fast_checks.py
+```
+
+각 설정의 [새 서버 시험](../river_planner/surface/README.md#전용-서버-검사)을 마친 뒤 저장된 청크를 센다. 아래 예시에서 `$core`는 같은 좌표의 강과 지층을 검사한 폴더, `$extra`는 빠진 바이옴을 추가 조사한 폴더다. 여러 시드의 폴더를 함께 넣을 수 있다. 같은 시드와 좌표를 비교할 때는 두 설정의 공통 범위만 쓴다.
+
+```powershell
+python -X utf8 -B tools/realism/biome_census.py --profile 6 -o "$out/biomes-6.json" "$core" "$extra"
+```
+
+전수 점검을 끝낼 때는 각 설정에 `--require-all`을 붙인다. 100틱 확인이 빠진 바이옴 이름을 기록한 뒤 오류로 끝나면 그곳을 따로 조사한다. 두 설정의 결과는 따로 집계한다.
+
+독립형의 전체 목록은 서버가 실제 불러온 바이옴에서 읽는다. 지표 35종과 동굴 9종을 각각 기록한다. 지표는 지면과 물 위에서, 동굴은 지하의 바이옴과 그 안의 블록에서 확인한다. 후보로만 나온 곳은 따로 남긴다. 각 시험 월드의 최종 저장본에서 전체 완성 청크와 그중 두 차례 100틱 확인을 마친 청크를 나눠 센다. 여러 월드에서 관찰한 종류는 합친다. 지표는 한 열, 동굴은 4×4×4칸 한 구역만 있어도 해당 종류로 센다. 암반으로 꽉 찬 구역도 동굴 이름이 있을 수 있으므로 공기와 물, 실제 통로는 따로 확인한다. 예측과 규칙 시험은 화면 승인이나 서버 통과를 대신할 수 없다.
+
+### 같은 좌표로 설정 5와 6을 비교하기
+
+[강과 지층의 기준점](fixtures/independent/probe-5-6.json)에 관찰 지점 26곳, 넓게 볼 지점 4곳과 강 조사 범위를 적어 뒀다. 설정 번호만 바꿔 한 번에 서버 하나씩 실행한다. `$source`는 모델과 설정을 가져올 인스턴스의 마인크래프트 폴더, `$jdk`는 JDK 21 폴더다. `$reference`는 같은 모드 구성을 사용할 때의 이전 서버 시험 폴더다. 새 시험에는 안 쓴 이름을 붙인다.
+
+```powershell
+$fixed = 'tools/realism/fixtures/independent'
+$plan = Get-Content -Raw -Encoding UTF8 "$fixed/probe-5-6.json" | ConvertFrom-Json
+$locations = @('--window') + $plan.window
+foreach ($location in $plan.geology) { $locations += @('--geology') + $location }
+foreach ($location in $plan.witness) { $locations += @('--witness') + $location }
+$common = @('--source', $source, '--java-home', $jdk, '--neoforge-version', '21.1.264', '--infinite')
+$modules = (Get-Content -Raw -Encoding UTF8 "$reference/input-manifest.json" | ConvertFrom-Json).mods
+foreach ($module in $modules) { $common += @('--with-mod', $module) }
+$prefix = 'full-review-a'
+foreach ($number in 5, 6) {
+    $runName = "$prefix-core-$number"
+    python -X utf8 -B tools/river_planner/surface/run.py $runName @common --biome-profile $number --scale $plan.scale --seed $plan.seed @locations
+    if ($LASTEXITCODE) { throw $runName }
+    python -X utf8 -B tools/river_planner/surface/verify_saved.py "build/structure-density/$runName"
+    if ($LASTEXITCODE) { throw $runName }
+}
+```
+
+[3D 지형 비교](#독립형을-빠르게-확인하기)는 이 두 폴더를 쓴다. 추가 바이옴을 조사할 때는 `--window`, `--geology`, `--witness` 대신 [별도 조사 계획](../river_planner/surface/README.md#전용-서버-검사)을 사용한다. 여기에는 강의 검사 결과가 없으므로 `verify_saved.py` 대신 `biome_census.py`로 저장 결과를 대조한다.
+
+### 지표 35종과 동굴 9종을 함께 확인하기
+
+다음은 위의 두 강 조사 폴더에 대륙, 한랭 해안, 동굴·뿌리의 세 쌍을 더하는 예다. **넓은 수정일 때만** 실행한다. `$common`과 `$prefix`는 위의 강 조사와 같다. 실제로 관찰했던 청크의 좌표를 사용해 후보 탐색을 생략한다. 시드, 배율, 모드 구성이 바뀌면 같은 좌표의 바이옴이 달라질 수 있다. 일부만 다시 볼 때는 해당 계획과 설정만 선택하고, 이미 통과한 시험은 입력이 바뀌지 않았으면 다시 돌리지 않는다.
+
+```powershell
+$directory = 'build/structure-density'
+$before = @("$directory/$prefix-core-5")
+$after = @("$directory/$prefix-core-6")
+foreach ($zone in 'continents-checked', 'ice-checked', 'cave-roots') {
+    $selection = "$fixed/$zone.json"
+    $seed = (Get-Content -Raw -Encoding UTF8 $selection | ConvertFrom-Json).seed
+    foreach ($number in 5, 6) {
+        $runName = "$prefix-$zone-$number"
+        python -X utf8 -B tools/river_planner/surface/run.py $runName @common --biome-profile $number --scale 1 --seed $seed --biome-survey $selection
+        if ($LASTEXITCODE) { throw $runName }
+    }
+    $before += "$directory/$prefix-$zone-5"
+    $after += "$directory/$prefix-$zone-6"
+}
+$out = "build/realism/$prefix"
+New-Item -ItemType Directory -Path $out -Force | Out-Null
+python -X utf8 -B tools/realism/biome_census.py --profile 5 --require-all -o "$out/biomes-5.json" @before
+$first = $LASTEXITCODE
+python -X utf8 -B tools/realism/biome_census.py --profile 6 --require-all -o "$out/biomes-6.json" @after
+if ($first -or $LASTEXITCODE) { throw '빠진 바이옴과 시험 기록을 확인하세요.' }
+$compare = @()
+for ($i = 0; $i -lt $before.Count; $i++) { $compare += @('--pair', $before[$i], $after[$i]) }
+python -X utf8 -B tools/realism/atlas/make.py @compare --output "$out/atlas.html"
+if ($LASTEXITCODE) { throw '바이옴 3D 화면을 만들지 못했습니다.' }
+```
+
+일부 구역의 `surveyMissing`에 있는 바이옴이 다른 시드에서 나올 수 있다. 설정별 최종 결과의 `ticked.missing`으로 빠진 이름을 확인한다. 추가 조사에서는 한 쪽에서 후보를 찾고 실제 관찰한 청크 목록 `surveyChunks`를 다음 설정의 `sites`로 고정한다. 청크 좌표 X, Z를 각각 16배 한 다음 8을 더하면 중앙 블록이다. `windows`는 비워 둔다. 각 쌍에서 실제로 확인한 청크와 순서가 같아야 한다.
+
+`atlas/make.py`는 NumPy가 필요하다. 겹치는 완성 청크에서 실제 지표와 동굴 바닥을 보여 준다. 동굴 이름이 저장됐더라도 바닥 위에 공기나 물이 없으면 대표 지점으로 쓰지 않는다. 바다에서는 물을 숨긴 바닥, 동굴에서는 잘라 본 높이를 확인한다. 대표 지점을 고르려면 `--focus 바이옴ID 시드 X Y Z`를 추가한다. Y는 땅이나 물 밑, 동굴의 바닥 블록이다. 같은 시드와 좌표가 여러 쌍에 있으면 양쪽에서 모두 100틱을 확인한 청크를 먼저 쓴다. 자동으로 고를 때도 양쪽의 바이옴 일치 여부와 설정 6의 바이옴 조건이 같으면 양쪽 모두에서 확인한 청크를 우선한다. 입력한 설정 6의 지점이 조건에 맞는지 확인한 뒤 화면을 만든다.
+
+### 설정 6에서 이어 볼 곳
+
+다음 수정을 시작할 때 참고할 관찰이다. 숫자는 배율 1의 새 시험 월드에 한정한다. 다른 시드나 모드에서 달라질 수 있다. 한 번 끝낸 검토의 통과 조건을 사후에 바꾸지 않는다.
+
+- **해변의 눈**　시드 0의 (166484, 62, 79280)은 모래 위가 비어 있었다. 눈 덮인 해변으로 분류된 청크의 256열 모두 두 설정에서 눈이 없었다. 기온으로 해변 이름을 정하는 단계와 실제 눈을 놓는 단계를 구분한다. 장식 시작점의 지하 바이옴이 `freeze_top_layer`를 허용했는지, 눈을 놓는 함수와 지표 보정이 호출됐는지부터 기록한다. 다른 동굴과 구버전의 눈·얼음에는 영향을 주지 않아야 한다.
+- **물속 잔디**　아래부터는 시드 8984794872968810960이다. (−6826, 70, 11703) 주변에서 해수면보다 높은 물기둥 132열 중 13열에 세 번 모두 잔디가 남았다. 잎을 제외하고 높이를 읽어도 같았다. 바로 옆 (−6828, 70, 11702)의 자갈을 대조하고 물이 처음 닿은 시각, 해당 청크의 첫 가동 시각과 검사가 끝난 이유를 함께 남긴다.
+- **깊은 어둠**　(3113, −23, −1056)과 (3113, −23, −1055) 주변에서 깎는 도중에 비었던 34칸은 설정 6의 완성 청크에서 물 24칸, 거품 기둥 8칸, 발광 이끼 2칸이었다. (−7796, −14, −4340)의 빈 곳은 자수정 정동에 닿았다. 일반 통로와 구분하고, 동굴을 판 직후 수위와 이후 처음 물이 들어온 시점을 확인한다.
+- **그늘과 해초**　(1615, 99, 190)은 경계, (1572, 112, 156)은 안쪽 대조 지점이다. 실제 잎과 추정한 잎의 몫을 분리한다. (−6877, 59, 11701)의 돌과 (−6868, 56, 11707)의 모래 위 해초는 배치 방법과 거부 조건까지 읽어야 원인을 구분할 수 있다.
+- **얕은 물의 맹그로브**　(10151, 61, −628)에서 진흙 위 한 칸을 확인한다. 설정 5에서는 고인 물, 설정 6에서는 물을 머금은 뿌리와 그 위 줄기를 확인했다. 뿌리가 물을 머금었는지는 최종 저장 블록의 `waterlogged` 값으로 확인한다. 3D 화면은 블록 종류를 보여 준다.
+
 ## 독립형을 빠르게 확인하기
 
 **지형·블록·식물은 3D 블록 시뮬레이션으로 먼저 확인한다.** 아래 명령으로 설산, 해안, 겨울 숲, 분지의 같은 위치를 비교한다. 게임을 열거나 사진을 찍지 않는다. 출력된 `review.html`은 인터넷이 없어도 열린다.
@@ -133,21 +227,23 @@ python -B tools/realism/lab.py build/experiment/live --replay build/experiment/i
 python -X utf8 -B tools/realism/compare/run.py
 ```
 
-기본 비교는 **설정 4 → 5**다. 해안 절벽의 ‘지표 블록’ 화면에서 시작한다. **해안 서쪽**, **해안 동쪽**, **겨울 숲 절벽** 버튼으로 가까이 간다. 왼쪽 버튼을 누르고 끌면 회전하고 오른쪽 버튼으로 끌면 이동한다. 휠로 확대하고 스페이스로 같은 시점에서 전후를 바꾼다. 옆면을 가리키면 그 높이의 재료가 표시된다.
+기본 비교는 **설정 5 → 6**이다. 양쪽에서 같은 지점을 관찰했다면 호수와 강 끝을 볼 수 있다. 뜬 돌, 바다 밑, 물길 바닥, 가문비, 묘목과 숲 그늘도 버튼으로 가까이 간다. 왼쪽 버튼을 누르고 끌면 회전하고 오른쪽 버튼으로 끌면 이동한다. 휠로 확대하고 스페이스로 같은 시점에서 전후를 바꾼다. 옆면을 가리키면 그 높이의 재료가 표시된다.
 
 두 시험 월드가 모두 완성한 청크에서 지표·물·눈·식물을 읽는다. 이웃 지면보다 높아 드러난 절벽 옆면은 높이별 실제 블록을 쓰고 공기는 비워 둔다. 물과 얼음을 숨기면 가려진 곳도 볼 수 있다. 옆면 재료의 차이는 양쪽이 함께 드러난 깊이까지만 센다. 바깥쪽 회녹색 면은 표본을 자른 경계다. 지하 동굴 전체와 게임의 텍스처·조명·셰이더는 재현하지 않는다.
 
-기본 명령은 `build/structure-density` 아래에서 현재 코드로 처음 생성하고 다시 열어 검사한 두 월드를 찾는다. **이전 설정 3 → 4**를 비교하거나 설정 4 → 5의 시험 폴더를 직접 고를 때는 아래 순서로 지정한다. 두 경우 모두 같은 코드로 만들고 설정 번호를 제외한 시드, 배율, 모드, 모델과 검사 순서를 맞춘다.
+기본 명령은 `build/structure-density` 아래에서 현재 코드로 처음 생성하고 다시 열어 검사한 두 월드를 찾는다. 이전 설정 3 → 4, 4 → 5를 보거나 설정 5 → 6의 시험 폴더를 직접 고를 때는 아래 순서로 지정한다. 두 경우 모두 같은 코드로 만들고 설정 번호를 제외한 시드, 배율, 모드, 모델과 검사 순서를 맞춘다.
 
 ```powershell
 python -X utf8 -B tools/realism/compare/run.py simulate --pair "$before" "$after"
 ```
 
-각 폴더는 독립형 시험 서버의 입력 목록과 두 차례의 성공 기록, 저장된 월드를 포함한다. 자료가 없으면 [시험 서버 실행 절차](../river_planner/surface/README.md#전용-서버-검사)에 따라 별도 폴더에서 각각 `--infinite --biome-profile 4`와 `--infinite --biome-profile 5`를 쓴다. 두 실행에 같은 모드와 `--window 3 -2 3 4`를 지정하고 아래 네 지점을 순서대로 넣는다. 플레이어의 월드는 사용하지 않는다.
+각 폴더는 독립형 시험 서버의 입력 목록과 두 차례의 성공 기록, 저장된 월드를 포함한다. 자료가 없으면 [시험 서버 실행 절차](../river_planner/surface/README.md#전용-서버-검사)에 따라 별도 폴더에서 각각 `--infinite --biome-profile 5`와 `--infinite --biome-profile 6`를 쓴다. 두 실행에 같은 모드와 `--window 3 -2 3 4`를 지정하고 아래 네 지점을 순서대로 넣는다. 플레이어의 월드는 사용하지 않는다.
 
 ```text
 --geology -4757 -1982 --geology -6824 11720 --geology -7448 -2680 --geology 1624 168
 ```
+
+물길 두 곳을 화면에서 함께 보려면 두 시험에 모두 `--witness 1558 104 -148 --witness 1956 75 0`을 더한다. 물살과 물의 양은 서버 기록으로 확인한다. 화면에서는 저장한 물과 주변 블록의 모양을 본다.
 
 ### 이전 기후·숲 실험
 
@@ -188,7 +284,7 @@ python -X utf8 -B tools/realism/compare/run.py simulate --climate
 3. 사진 위치가 정해진 독립형 검사에서는 카메라 지점만 미리 읽는다. 촬영 시 100틱, 항공과 사선 두 구도, 맑은 정오, 화면 준비 확인은 유지한다. 월드 로딩 실패 화면에 멈춘 촬영 사본은 원인을 남기고 종료한다. 일반 조사와 구조물 성능 측정에는 이 단축 절차를 적용하지 않는다.
 4. 촬영이 끝나면 최종 저장 파일에서 실제 동굴 여섯 곳과 완성된 청크의 바이옴을 확인한다. 높이와 유출량은 두 실행에서 함께 생성된 지형 자료만 비교한다. 게임을 다시 시작하지 않는다.
 
-독립형 촬영의 기본값은 **설정 5**다. `$source`는 원본 인스턴스의 `minecraft` 폴더, `$td`는 새로 빌드한 모드 파일, `$out`은 새 결과 폴더, `$name`은 사용하지 않은 실행 이름이다.
+독립형 촬영의 기본값은 **설정 6**이다. `$source`는 원본 인스턴스의 `minecraft` 폴더, `$td`는 새로 빌드한 모드 파일, `$out`은 새 결과 폴더, `$name`은 사용하지 않은 실행 이름이다.
 
 ```powershell
 $family = "td-structure-family-order-1.0.jar"
@@ -220,13 +316,13 @@ python -B tools/realism/evidence/test_scan.py
 python -B tools/realism/evidence/test_lake_extent.py
 ```
 
-실제 강과 마을은 `tools/river_planner/surface/run.py`의 `--infinite --biome-profile 5`로 새 월드 생성과 재시작을 모두 검사한다. 촬영은 `tools/chunk_profile/run.py prepare`에 `--realism-preview --without-streams --td-surface-rivers`를 추가한다. 이 옵션은 이 PC의 지정된 모드 조합을 대상으로 한다. 독립형 숲의 외관은 [시뮬레이션으로 먼저 확인한다](../../README.md#offline-simulation-review). [게임 사진 검토 절차](../../README.md#player-photo-review)는 촬영이 필요할 때 적용한다.
+실제 강과 마을은 `tools/river_planner/surface/run.py`의 `--infinite --biome-profile 6`으로 새 월드 생성과 재시작을 모두 검사한다. 촬영은 `tools/chunk_profile/run.py prepare`에 `--realism-preview --without-streams --td-surface-rivers`를 추가한다. 이 옵션은 이 PC의 지정된 모드 조합을 대상으로 한다. 독립형 숲의 외관은 [시뮬레이션으로 먼저 확인한다](../../README.md#offline-simulation-review). [게임 사진 검토 절차](../../README.md#player-photo-review)는 촬영이 필요할 때 적용한다.
 
 ### 기존 일곱 곳 촬영 자료 확인하기
 
 게임이 정상 종료되고 지형이 저장된 뒤에만 확인한다. `fixtures/completion/criteria.json`과 `sights.json`에 정한 시드와 구도를 사용한다. 첫 다섯 곳은 이전 시안과 같은 위치다. 추가 두 곳은 추운 숲과 골짜기 호수다. 촬영은 모두 맑은 정오에 마친다.
 
-설정 3~5는 촬영이 모두 끝나면 앞서 다녀온 지역에서 비와 눈을 각각 검사한다. 게임 화면에만 잠깐 비 오는 새벽을 적용하고 `LevelRenderer.tickRain`을 별도로 호출한다. 서버에 폭풍이나 눈을 만들지 않는다. `receipt.json`에서 다음을 확인한다.
+설정 3~6은 촬영이 모두 끝나면 앞서 다녀온 지역에서 비와 눈을 각각 검사한다. 게임 화면에만 잠깐 비 오는 새벽을 적용하고 `LevelRenderer.tickRain`을 별도로 호출한다. 서버에 폭풍이나 눈을 만들지 않는다. `receipt.json`에서 다음을 확인한다.
 
 - `weatherAudit.trials`에서 각 지점의 예상 강수와 지역 판정, `physicsRainSubmitted`와 `physicsSnowSubmitted`를 대조한다. 32×32칸 안에서 생성 요청이 들어온 입자만 센다. 0건은 미관측이다.
 - Iris가 받은 강수 종류와 강도, 습도는 별도로 확인한다. `terrainFogCanceled`는 기본 안개가 취소된 횟수다. 셰이더가 그린 최종 안개는 사진에서 확인한다.

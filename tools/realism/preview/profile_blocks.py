@@ -23,9 +23,10 @@ from tools.realism.preview.blocks import (INVISIBLE, SavedWorld, nbt_fields, rea
                                           require, tops)
 from tools.river_planner.surface.realism_receipt import PROBE_PRESET as PRESET, probe_preset, validate
 
-DEFAULT_PAIR = (4, 5)
+DEFAULT_PAIR = (5, 6)
 SITES = {'peaks': [-4757, -1982], 'coast': [-6824, 11720],
          'winter': [-7448, -2680], 'basin': [1624, 168]}
+WATER_SITES = {'lake': [1558, 104, -148], 'river': [1956, 75, 0]}
 ICE = {'minecraft:ice', 'minecraft:frosted_ice'}
 PLANTS = {'minecraft:' + key for key in (
     'azalea', 'flowering_azalea', 'moss_carpet', 'vine', 'lily_pad', 'cactus',
@@ -47,6 +48,22 @@ def _check_mods(run, manifest):
     # --with-mod is optional. Even a run with no additional mods has this directory.
     actual = {p.name: sha256(p) for p in folder.glob('*.jar')}
     expected = {key[5:]: value for key, value in manifest['sha256'].items() if key.startswith('mods/')}
+    # A later survey can archive the server inputs before the player opens
+    # this comparison. Verify the stored bytes without restoring a runnable copy.
+    if expected.keys() - actual.keys() and (run / 'archived-model-inputs.json').exists():
+        from tools.probe_storage import GUARD, RUNTIME_ARCHIVE_SCHEMA
+        from tools.runtime_inputs import confirm, object_path
+        archive = json.loads((run / GUARD).read_bytes())
+        require(archive.get('schema') == RUNTIME_ARCHIVE_SCHEMA and archive.get('kind') == 'probe-input-archive'
+                and archive.get('fixture') == run.relative_to(ROOT).as_posix(), '다른 시험 월드의 보관 기록입니다.')
+        for row in archive['runtime_inputs']:
+            path = row['path']
+            if not path.startswith('mods/') or not path.endswith('.jar'):
+                continue
+            name = path[5:]
+            require(name not in actual and expected.get(name) == row['sha256'], '보관한 모드 목록이 다릅니다.')
+            confirm(object_path(ROOT, row), row)
+            actual[name] = row['sha256']
     require(expected.keys() == set(manifest['mods']) and actual == expected,
             '시험 당시의 모드와 현재 파일이 다릅니다.')
 
@@ -221,13 +238,21 @@ def collect(before: Path, after: Path) -> dict:
     runs = [Path(before).resolve(), Path(after).resolve()]
     fingerprint = source_fingerprint(ROOT)
     profiles = tuple(json.loads((run / 'input-manifest.json').read_bytes())['naturalProfile'] for run in runs)
-    require(profiles in ((3, 4), DEFAULT_PAIR), '독립형 설정 4와 5 또는 이전 설정 3과 4를 순서대로 지정하세요.')
+    require(profiles in ((3, 4), (4, 5), DEFAULT_PAIR), '독립형 설정 3부터 6까지 이웃한 두 설정을 낮은 쪽부터 지정하세요.')
     checks = [_probe(run, profile, fingerprint) for run, profile in zip(runs, profiles, strict=True)]
     require(checks[0][0] == checks[1][0], '두 월드의 모드·버전·모델·설정·생성 순서가 다릅니다.')
     manifest = checks[0][0][0]
     readers = [SavedWorld(run / 'world') for run in runs]
     palette, sites = {}, {}
-    for key, (x, z) in SITES.items():
+    locations = SITES.copy()
+    if profiles == DEFAULT_PAIR:
+        # Only offer close-ups explicitly sampled in both runs at both phases.
+        for key, point in WATER_SITES.items():
+            if all(any(row['xyz'] == point for row in
+                       json.loads((run / 'world' / f'surface-{phase}.json').read_bytes()).get('witnessFinal', []))
+                   for run in runs for phase in ('fresh', 'restart')):
+                locations[key] = [point[0], point[2]]
+    for key, (x, z) in locations.items():
         radius, chunks = _square(readers, x, z)
         require(radius >= 1, f'{key}의 공통 생성 범위가 3×3청크보다 작습니다.')
         size = (2 * radius + 1) * 16

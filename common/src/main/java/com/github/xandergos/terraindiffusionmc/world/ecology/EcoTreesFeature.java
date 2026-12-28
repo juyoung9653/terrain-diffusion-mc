@@ -6,6 +6,7 @@ import com.github.xandergos.terraindiffusionmc.world.WorldScaleManager;
 import com.github.xandergos.terraindiffusionmc.world.Realism;
 import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSources;
 import com.github.xandergos.terraindiffusionmc.world.ecology.CanopyPolicy.Form;
+import com.github.xandergos.terraindiffusionmc.world.river.SurfaceRiverCurrents;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.Registry;
@@ -26,6 +27,8 @@ import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.level.material.Fluids;
 import net.minecraft.core.Direction;
 import net.minecraft.tags.BlockTags;
+
+import java.util.List;
 
 /** Places a continuous ecological mix of direct tree configured features. */
 public final class EcoTreesFeature extends Feature<NoneFeatureConfiguration> {
@@ -153,8 +156,14 @@ public final class EcoTreesFeature extends Feature<NoneFeatureConfiguration> {
             choice = choice == Form.GIANT_SPRUCE ? Form.SPRUCE : Form.JUNGLE;
         var key = treeKey(choice);
         if (realism) {
-            if (choice == Form.SHORT_SPRUCE)
-                return ForestLayers.windPrunedSpruce(level, treeOrigin, variant, independent);
+            if (choice == Form.SHORT_SPRUCE) {
+                var slope = surface.hillslope();
+                var crown = independent && source.naturalTerrainProfile() == 6 && source.ecologyShowcase().isEmpty()
+                        ? CanopyPolicy.spruceCrown(level.getSeed(), origin.getX(), origin.getZ(),
+                                scale, slope.eastDrop(), slope.southDrop())
+                        : CanopyPolicy.Crown.LEGACY;
+                return ForestLayers.windPrunedSpruce(level, treeOrigin, variant, independent, crown);
+            }
             if (choice == Form.BIRCH && age > .60f && variant < .64f) key = TALL_BIRCH;
             if (choice == Form.GIANT_SPRUCE && variant < .12f) key = GIANT_PINE;
         }
@@ -181,15 +190,56 @@ public final class EcoTreesFeature extends Feature<NoneFeatureConfiguration> {
 
     private static Form choose(NaturalEcology.SurfaceSample surface, WetlandEcology.Weights wetland,
                                RandomSource random, boolean saturatedWetland, boolean coastalCanopy, boolean hasStand) {
-        float mangrove = FeatureEcologyMath.clamp01(.88F * wetland.mangrove());
-        float swampOak = CanopyPolicy.swampOak(wetland);
-        float roll = random.nextFloat();
-        if (roll < mangrove) return Form.MANGROVE;
-        if (roll < Math.min(1.0F, mangrove + (1.0F - mangrove) * swampOak))
-            return Form.SWAMP_OAK;
-        if (saturatedWetland) return null;
+        Form wet = CanopyPolicy.wetlandForm(wetland, random.nextFloat());
+        if (wet != null || saturatedWetland) return wet;
         return CanopyPolicy.dryForm(surface.climate(), wetland, surface.elevation(), coastalCanopy,
                 random.nextFloat(), hasStand);
+    }
+
+    /** eco_trees has a dry-only placement filter. Sample the missing flooded columns in the
+     * profile-6 bank pass, before lily pads. Neither the dry draw stream nor the JSON changes. */
+    static boolean placeInWater(FeaturePlaceContext<NoneFeatureConfiguration> context, BlockPos bank,
+                                NaturalEcology.SurfaceSample surface, WetlandEcology.Weights wet, int scale,
+                                List<EcoSurfaceFeature.StructureProtection> structures) {
+        var level = context.level();
+        var s = surface.climate();
+        int x = bank.getX(), z = bank.getZ();
+        long seed = level.getSeed();
+        // Each dry column receives 32/256 attempts on average. Match that budget on water only.
+        if (s.temperature() <= 0 || !FeatureEcologyMath.coordinateChance(seed, x, z, 0x54494445L, 32f / 256)
+                || !level.getBlockState(bank).isAir() || !level.getBlockState(bank.below()).is(Blocks.WATER))
+            return false;
+        BlockPos root = shallowWetlandRoot(level, bank);
+        if (root == null || !level.getBlockState(root).is(Blocks.WATER)
+                || SurfaceRiverCurrents.get(level.getChunk(bank), x & 15, z & 15) != null
+                || EcoSurfaceFeature.intersectsStructureEnvelope(structures, root)
+                || EcoSurfaceFeature.intersectsStructureEnvelope(structures, root.below())) return false;
+        float age = Habitat.maturity(seed, x, z, scale);
+        float chance = CanopyPolicy.baseChance(s, wet, surface.elevation(), seed, x, z, scale)
+                * Habitat.density(age, s) * ForestFloor.treeRecovery(surface.trace().slide(), age);
+        var random = RandomSource.create(FeatureEcologyMath.decorationSeed(seed, x, z, 0x524F4F5453L));
+        if (random.nextFloat() >= chance) return false;
+        Form choice = CanopyPolicy.wetlandForm(wet, random.nextFloat());
+        if (choice == null || choice == Form.SWAMP_OAK && !hasGroundedSwampOakFootprint(level, root))
+            return false;
+        String rootBiome = EcoGroundcoverFeature.ecologyPath(level, root);
+        if (rootBiome == null || !CanopyPolicy.wetlandTrees(rootBiome)) return false;
+        // Mangrove roots can spread eight blocks. Keep that footprint away from occupied
+        // structure pieces and, as for short spruce, unknown neighbouring structure envelopes.
+        int radius = choice == Form.MANGROVE ? 8 : 4;
+        for (var protection : structures) {
+            var box = protection.piece().getBoundingBox();
+            if (box.intersects(x - radius, z - radius, x + radius, z + radius)
+                    && box.maxY() >= root.getY() - 15 && box.minY() <= root.getY() + 24) return false;
+        }
+        for (int cx = (x - radius) >> 4; cx <= (x + radius) >> 4; cx++) {
+            for (int cz = (z - radius) >> 4; cz <= (z + radius) >> 4; cz++) {
+                if (cx == x >> 4 && cz == z >> 4) continue;
+                if (!level.getChunk(cx, cz).getAllReferences().isEmpty()) return false;
+            }
+        }
+        var tree = directTree(level.registryAccess().registryOrThrow(Registries.CONFIGURED_FEATURE), treeKey(choice));
+        return tree != null && tree.place(level, context.chunkGenerator(), random, root);
     }
 
     private static ResourceKey<ConfiguredFeature<?, ?>> treeKey(Form form) {
@@ -246,15 +296,11 @@ public final class EcoTreesFeature extends Feature<NoneFeatureConfiguration> {
      */
     private static BlockPos shallowWetlandRoot(WorldGenLevel level, BlockPos origin) {
         BlockPos water = level.getFluidState(origin).is(Fluids.WATER) ? origin : origin.below();
-        if (!level.getFluidState(water).is(Fluids.WATER) || !level.getFluidState(water).isSource()) return null;
-        int depth = 0;
-        BlockPos cursor = water;
-        while (level.getFluidState(cursor).is(Fluids.WATER) && level.getFluidState(cursor).isSource()) {
-            if (++depth > 2) return null;
-            cursor = cursor.below();
-        }
-        BlockState bed = level.getBlockState(cursor);
-        return isWetlandSoil(bed) ? water.below(depth - 1) : null;
+        int depth = CanopyPolicy.rootingDepth(offset -> {
+            FluidState fluid = level.getFluidState(water.below(offset));
+            return fluid.is(Fluids.WATER) && fluid.isSource();
+        }, offset -> isWetlandSoil(level.getBlockState(water.below(offset))));
+        return depth == 0 ? null : water.below(depth - 1);
     }
 
     private static boolean isWetlandSoil(BlockState state) {

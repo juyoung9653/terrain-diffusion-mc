@@ -40,6 +40,7 @@ public final class EcoWetlandGroundcoverFeature extends Feature<NoneFeatureConfi
         var source = scale > 0 ? TerrainDiffusionBiomeSources.find(context.chunkGenerator().getBiomeSource()) : null;
         int standScale = source != null && source.independentBiomes() ? scale : 0;
         boolean layered = standScale > 0 && source.naturalTerrainProfile() >= 4 && source.ecologyShowcase().isEmpty();
+        boolean mixed = layered && source.naturalTerrainProfile() == 6;
         int startX = Math.floorDiv(context.origin().getX(), 16) * 16;
         int startZ = Math.floorDiv(context.origin().getZ(), 16) * 16;
         CoastalContext coastalSamples = new CoastalContext(context.chunkGenerator());
@@ -65,6 +66,11 @@ public final class EcoWetlandGroundcoverFeature extends Feature<NoneFeatureConfi
                         || EcoSurfaceFeature.intersectsStructureEnvelope(structures, bank.above())) continue;
                 EcologyClassifier.Sample sample = surface.climate();
                 WetlandEcology.Weights wetland = WetlandEcology.weights(sample);
+                if (mixed && biome != null && CanopyPolicy.wetlandTrees(biome)
+                        && EcoTreesFeature.placeInWater(context, bank, surface, wetland, standScale, structures)) {
+                    changed = true;
+                    continue;
+                }
                 // A carved channel can cross a dry climate tile. Only its recorded water
                 // may supply the missing riparian habitat, never an arbitrary dry column.
                 // RIVER_MARGIN's maximum reed/lily probabilities are both below .15.
@@ -80,10 +86,10 @@ public final class EcoWetlandGroundcoverFeature extends Feature<NoneFeatureConfi
                 }
                 if (scale > 0 && biome != null && PlantHabitat.allows(biome, FeatureEcologyMath.GroundcoverKind.MOSS)
                         && wetland.total() < .25f && level.getFluidState(bank).isEmpty())
-                    changed |= ForestLayers.decorate(level, bank, sample, scale, layered && wetland.total() < .05f,
-                            surface.trace().slide(), structures);
+                    changed |= ForestLayers.decorate(level, bank, surface, scale, layered && wetland.total() < .05f,
+                            mixed, structures);
                 if (biome != null && freeDryAir(level, bank))
-                    changed |= placeColony(level, bank, biome, surface, wetland, water, standScale, layered);
+                    changed |= placeColony(level, bank, biome, surface, wetland, water, standScale, layered, mixed);
             }
         }
         return changed;
@@ -91,7 +97,7 @@ public final class EcoWetlandGroundcoverFeature extends Feature<NoneFeatureConfi
 
     private static boolean placeColony(WorldGenLevel level, BlockPos pos, String biome, NaturalEcology.SurfaceSample surface,
                                        WetlandEcology.Weights wetland, NaturalEcology.PlannedWaterLevels water,
-                                       int standScale, boolean layered) {
+                                       int standScale, boolean layered, boolean mixed) {
         int x = pos.getX(), z = pos.getZ();
         var kind = Understory.colony(surface.climate(), wetland, surface.elevation(), level.getSeed(), x, z,
                 standScale > 0);
@@ -105,7 +111,7 @@ public final class EcoWetlandGroundcoverFeature extends Feature<NoneFeatureConfi
                 if (PlantHabitat.allows(biome, replacement)) kind = replacement;
             }
             if (layered && surface.climate().wetness() < .17f && surface.climate().marineInfluence() < .12f) {
-                kind = ForestLayers.colony(level, pos, biome, surface, standScale, kind);
+                kind = ForestLayers.colony(level, pos, biome, surface, standScale, kind, mixed);
                 if (kind == FeatureEcologyMath.GroundcoverKind.NONE) return false;
             }
         }

@@ -44,6 +44,18 @@ public final class CoastalSubstrateTest {
         require(coldRock > total / 5 && coldRock < total / 2, "broken cold-water ledges");
         require(changes < total / 6, "ledges should form contiguous patches");
         require(warmEdge > 2 * deepEdge, "rock must taper away from the waterline");
+        int[] dressed = new int[8];
+        for (int x = -128; x < 128; x++) for (int z = -128; z < 128; z++) {
+            for (int depth = 2; depth <= 7; depth++) {
+                if (shelf(ShoreClassifier.TEMPERATE, .35f, .1f, depth, .25f, 91357, x, z) != Material.KEEP)
+                    dressed[depth]++;
+                require(shelf(ShoreClassifier.DEEP_COLD, .7f, .1f, depth, .8f, 91357, x, z) == Material.KEEP,
+                        "no deep ocean repaint");
+            }
+        }
+        require(dressed[2] == 65536 && dressed[3] >= dressed[4] && dressed[4] > dressed[5]
+                && dressed[5] > dressed[6] && dressed[6] > 0 && dressed[7] == 0, "graded mineral apron");
+        System.out.println("Mineral apron by depth " + java.util.Arrays.toString(dressed));
         System.out.println("CoastalSubstrateTest: PASS");
     }
 

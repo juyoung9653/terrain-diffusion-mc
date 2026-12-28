@@ -54,12 +54,12 @@ PACK_AND_RENDER_INPUTS = ('globalresources', 'datapacks', 'moonlight-global-data
 STREAMS3_SHA = 'd021190b5fc6375aaf17f8b5270a62a70ef914dd0a8335b13719d597898b37db'
 RIVER_MARKERS = ('data/terrain_diffusion_natural_rivers.dat', 'data/terrain_diffusion_streams_exact_v1.txt')
 TD_SURFACE_CACHE = 'data/terrain_diffusion_surface_rivers'
-TD_SURFACE_VERSIONS = (3, 4, 5, 6, 7, 8, 9, 10, 11)
+TD_SURFACE_VERSIONS = (3, 4, 5, 6, 7, 8, 9, 10, 11, 12)
 TD_SURFACE_EXCLUDED = (TD_SURFACE_CACHE, RIVER_MARKERS[1], 'streamsreflowing', 'region', 'entities', 'poi',
                        'td-river-preview-cache-v1.bin.gz', 'td-river-preview-cache-v2.bin.gz')
 TD_SURFACE_HEADER = struct.Struct('>iiq' + 'i' * 10)
 PREVIEW_NEO = '21.1.268'
-PREVIEW_PROFILES = (1, 3, 4, 5)
+PREVIEW_PROFILES = (1, 3, 4, 5, 6)
 BIOME_SOURCE = ('Data', 'WorldGenSettings', 'dimensions', 'minecraft:overworld', 'generator', 'biome_source')
 BIOME_PROFILE = BIOME_SOURCE + ('biome_profile',)
 
@@ -368,7 +368,7 @@ def _source_world(source, name):
 def _profile_edit(fields, profile=3):
     """Change only the clone's TD overworld. The codec omits its default profile 1."""
     if type(profile) is not int or profile not in PREVIEW_PROFILES:
-        raise RuntimeError('Realism preview requires TD biome_profile 1, 3, 4 or 5')
+        raise RuntimeError('Realism preview requires TD biome_profile 1, 3, 4, 5 or 6')
     if (fields.get(BIOME_SOURCE, (None,))[0] != 10
             or fields.get(BIOME_SOURCE + ('type',), (None,))[-1] != 'terrain-diffusion-mc:terrain_diffusion'
             or fields.get(BIOME_SOURCE + ('natural_biomes',), (None,))[-1] != 1):
@@ -456,24 +456,29 @@ def _td_surface_setup(args, source, world):
     if realism_preview:
         profile = getattr(args, 'preview_profile', None)
         if profile is None:
-            profile = 5 if getattr(args, 'independent_biomes', False) else 3
-        if profile in (4, 5) and not getattr(args, 'independent_biomes', False):
-            raise RuntimeError('Profiles 4 and 5 require the independent biome pack')
+            profile = 6 if getattr(args, 'independent_biomes', False) else 3
+        if profile in (4, 5, 6) and not getattr(args, 'independent_biomes', False):
+            raise RuntimeError('Profiles 4–6 require the independent biome pack')
         _profile_edit(level, profile)
     exclusions = {}
     if getattr(args, 'independent_biomes', False):
-        if not realism_preview or profile not in (3, 4, 5):
-            raise RuntimeError('Independent biomes require a fresh profile 3, 4 or 5 preview')
+        if not realism_preview or profile not in (3, 4, 5, 6):
+            raise RuntimeError('Independent biomes require a fresh profile 3, 4, 5 or 6 preview')
         exclusions = independent.exclusions(source, replacement)
         exclusions['companion'] = _independent_companion(source, getattr(args, 'independent_companion', None))
         independent.level_edits(gzip.decompress((world / 'level.dat').read_bytes()), level)
     active_profile = profile if realism_preview else level.get(BIOME_PROFILE, (1,))[-1]
-    if active_profile == 5 and 'com/github/xandergos/terraindiffusionmc/pipeline/RegionalStrata.class' not in classes:
-        raise RuntimeError('Profile 5 requires regional rock layers')
-    if active_profile in (4, 5):
+    if active_profile == 6 and not {
+        'com/github/xandergos/terraindiffusionmc/world/ecology/CanopyPolicy$Crown.class',
+        river + 'SurfaceLakes$Fill$Cut.class',
+    }.issubset(classes):
+        raise RuntimeError('Profile 6 requires a TD build supporting the new independent water and forest rules')
+    if active_profile in (5, 6) and 'com/github/xandergos/terraindiffusionmc/pipeline/RegionalStrata.class' not in classes:
+        raise RuntimeError('Profiles 5 and 6 require regional rock layers')
+    if active_profile in (4, 5, 6):
         if 'com/github/xandergos/terraindiffusionmc/pipeline/RealisticTerrain$TerrainTrace.class' not in classes:
-            raise RuntimeError('Profiles 4 and 5 require terrain tracing support')
-        version = 11
+            raise RuntimeError('Profiles 4–6 require terrain tracing support')
+        version = 12 if active_profile == 6 else 11
     if active_profile == 3 and river + 'SurfaceLakes.class' in classes:
         version = 10
     features = level.get(('Data', 'WorldGenSettings', 'generate_features'))
@@ -561,6 +566,7 @@ def _td_surface_receipt(target, manifest):
         TD_SURFACE_HEADER.unpack(header))
     if (expected not in TD_SURFACE_VERSIONS or version == 10 and natural_profile != 3
             or (version == 11) != (natural_profile in (4, 5))
+            or (version == 12) != (natural_profile == 6)
             or (magic, version, seed, scale, tx, tz) != (0x54445349, expected, manifest['seed'], manifest['scale'], 0, 0)
             or natural_profile != manifest['td_surface_rivers'].get('biome_profile', natural_profile)
             or profile not in (1, 2) or min(resolution, side, spacing, core, halo) <= 0):
@@ -1439,7 +1445,7 @@ def _validate_native_biome_plan(plan):
                 or plan.get('playerPhotos') is not True or plan.get('motionClips')
                 or any('fixedCamera' not in s or 'fixedAerialCamera' not in s or 'riverPlayerTrials' in s
                        for s in plan['explicitSites'])):
-            raise RuntimeError('Preview comparison needs profile 1, 3, 4 or 5, radius 2..16 and two fixed player cameras')
+            raise RuntimeError('Preview comparison needs profile 1, 3, 4, 5 or 6, radius 2..16 and two fixed player cameras')
     if 'motionClips' in plan and (type(plan['motionClips']) is not bool or
             plan['motionClips'] and not plan.get('playerPhotos')):
         raise RuntimeError('motionClips requires player photos')
@@ -1783,7 +1789,7 @@ def _runtime(args, target, cfg, collector, instance_properties, restart, wetland
                                  f'chunkprofile.biomeCaptureToolFingerprint={biome_review["capture_tool_fingerprint"]}',
                                  f'chunkprofile.biomeReviewDiagnosticJarSha256={biome_review["diagnostic_jar_sha256"]}'))
         if (biome_review['data'].get('playerPhotos') and not restart
-                and biome_review['data'].get('previewProfile') in (3, 4, 5)):
+                and biome_review['data'].get('previewProfile') in (3, 4, 5, 6)):
             runtime.property.extend(('td.weather.trace=true', 'td.realism.horizon.trace=true'))
         runtime.width, runtime.height = 1600, 900
         trace_sites = biome_review['data'].get('terrainTraceSites', [])
@@ -2129,7 +2135,7 @@ def main():
     p.add_argument('--independent-biomes', action='store_true',
                    help='use the standalone TD pack in a fresh clone without Terralith or its surface pack')
     p.add_argument('--preview-profile', type=int, choices=PREVIEW_PROFILES,
-                   help='select profile 1, 3 (compatibility default), 4 or 5 (standalone default) for --realism-preview')
+                   help='select profile 1, 3 (compatibility default), 4, 5 or 6 (standalone default) for --realism-preview')
     p.add_argument('--copy-streams-cache', action='store_true',
                    help='copy and hash-verify source world Streams cache into this fresh clone; incompatible with --without-streams')
     p.add_argument('--generation-trace-min-y', type=int, help='bottom Y of the 21-block generation trace window (default 54)')
@@ -2161,8 +2167,8 @@ def main():
     args=p.parse_args()
     if bool(args.independent_companion) != args.independent_biomes:
         p.error('--independent-biomes and --independent-companion are used together')
-    if args.independent_biomes and (not args.realism_preview or args.preview_profile not in (3, 4, 5, None)):
-        p.error('--independent-biomes requires --realism-preview with profile 3, 4 or 5')
+    if args.independent_biomes and (not args.realism_preview or args.preview_profile not in (3, 4, 5, 6, None)):
+        p.error('--independent-biomes requires --realism-preview with profile 3, 4, 5 or 6')
     if args.preview_profile is not None and not args.realism_preview:
         p.error('--preview-profile requires --realism-preview')
     if args.realism_preview and (args.action != 'prepare' or not args.td_surface_rivers or not args.world):

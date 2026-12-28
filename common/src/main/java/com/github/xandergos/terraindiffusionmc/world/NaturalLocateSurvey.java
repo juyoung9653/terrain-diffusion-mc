@@ -32,6 +32,7 @@ final class NaturalLocateSurvey {
     private final Integer frozenSlot;
     private final BroadEcologyClimate climate;
     private final boolean independent;
+    private final int naturalProfile;
     private final int excludeInner;
     private float minSeaEstimate = Float.POSITIVE_INFINITY, minNativeWater = Float.POSITIVE_INFINITY;
 
@@ -56,6 +57,7 @@ final class NaturalLocateSurvey {
                         int cell, Point center, int radius, int tileSize, long round, int excludeInner, BooleanSupplier live) {
         this.climate = climate;
         this.independent = source.independentBiomes();
+        this.naturalProfile = source.naturalTerrainProfile();
         this.excludeInner = excludeInner;
         palette.stream().sorted(java.util.Comparator.comparing(holder -> holder.unwrapKey().orElseThrow().location()))
                 .forEach(holder -> slots.put(holder, slots.size()));
@@ -138,7 +140,7 @@ final class NaturalLocateSurvey {
             }
             double coast = .75 / (1 + Math.abs(mean) / 15 + Math.abs(p5+10) / 160);
             for (float rock : new float[]{.06f,.23f,.4f}) {
-                short id = ShoreClassifier.selectForProfile(x,z,1,rock,coastTemperature,base.moisture(),1,.6f,rock,independent);
+                short id = ShoreClassifier.selectForProfile(x,z,1,rock,coastTemperature,base.moisture(),1,.6f,rock,independent,naturalProfile);
                 if (id == 0) continue;
                 if (id == ShoreClassifier.SHINGLE) id = ShoreClassifier.BEACH;
                 var holder = source.locateMarineHint(id,coastTemperature);
@@ -272,7 +274,7 @@ final class NaturalLocateSurvey {
             float moisture=v.precipitation()/(500+20*Math.max(0,v.temperature()));
             float temperature = independent ? EcologyClassifier.independentTemperature(e[i], v.temperature(),
                     v.precipitation(), v.elevation()) : v.temperature();
-            short id=ShoreClassifier.selectForProfile(bx,bz,e[i],slope,temperature,moisture,2,.55f,slope,independent);
+            short id=ShoreClassifier.selectForProfile(bx,bz,e[i],slope,temperature,moisture,2,.55f,slope,independent,naturalProfile);
             if (id == ShoreClassifier.SHINGLE) id = ShoreClassifier.BEACH;
             double strength=(id==plan.shore ? 2 : 1) / (1+Math.min(1,e[i]/50.));
             if (strength>score) { score=strength; best=tile; }

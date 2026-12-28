@@ -10,6 +10,20 @@ public final class EcologyClassifierTest {
     }
 
     public static void main(String[] args) {
+        for (float rain : new float[]{748, 1088}) for (int height : new int[]{300, 2400}) {
+            float region = height == 300 ? 300 : 600;
+            var habitat = EcologyClassifier.select(0, 0, height, 0, 9, rain, region,
+                    Float.POSITIVE_INFINITY, 0, 0, 1, 0, 0, true, 0, 6);
+            int swamp = rain == 748 ? 20 : 21;
+            int forest = rain == 748 ? 12 : 4;
+            require(habitat.sample().biomeId() == (height == 300 ? swamp : forest), "basin climate changed");
+            for (int profile = 3; profile <= 6; profile++) {
+                var drainage = EcologyClassifier.drainage(habitat, profile, 0, 0, height, 0, 9, rain, region,
+                        Float.POSITIVE_INFINITY, 0, 0, 1, 0, 0);
+                if (profile == 6) require(drainage == habitat, "inconsistent wetland climate");
+                else require(drainage.sample().biomeId() == swamp, "legacy wetland changed");
+            }
+        }
         float[] slope = {0, 16, 0, 0, 0, 0, 0, -16, 0};
         float sun = EcologyClassifier.sunExposure(slope, 4, 3, 30);
         require(sun > .7f && sun < .9f, "south slope");

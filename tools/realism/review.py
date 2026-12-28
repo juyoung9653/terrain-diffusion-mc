@@ -1,4 +1,4 @@
-"""저장된 시험 월드의 설정 3과 4를 3D 블록으로 비교합니다. 게임을 실행하지 않습니다."""
+"""같은 곳에 만든 두 시험 월드를 3D 블록으로 비교합니다. 게임을 실행하지 않습니다."""
 from __future__ import annotations
 
 import argparse
@@ -268,6 +268,7 @@ def experiment_record(source, tools, extra, stamps, html):
 def probe_summary(run, source):
     """Shortlist only. The extractor verifies the selected pair against the actual saves."""
     phases = []
+    commands = []
     for prefix, phase in (("fresh-", "fresh"), ("", "restart")):
         stamp = json.loads((run / (prefix + "validation-evidence.json")).read_bytes())
         if (stamp["sourceFingerprint"] != source or stamp["success"] is not True
@@ -275,16 +276,19 @@ def probe_summary(run, source):
             return None
         data = json.loads((run / "world" / f"surface-{phase}.json").read_bytes())
         if (data["success"] is not True or data["phase"] != phase or data["naturalProfile"] not in profile_blocks.DEFAULT_PAIR
-                or data["geologyPoints"] != list(profile_blocks.SITES.values())):
+                or data.get("geologyPoints") != list(profile_blocks.SITES.values())):
             return None
         phases.append(data)
+        # Different witness lists can request the same tiles. Keep a newer
+        # single-sided run from hiding the last usable pair.
+        commands.append([arg for arg in stamp["command"] if not arg.startswith("-PtdSurfaceDir=")])
     fresh, restart = phases
     manifest = json.loads((run / "input-manifest.json").read_bytes())
     if not all(fresh[k] == restart[k] == manifest[k] for k in ("naturalProfile", "seed", "scale")):
         return None
     # The profile changes the preset hash. Keep every other mod, model and setting.
     del manifest["naturalProfile"], manifest["sha256"][profile_blocks.PRESET]
-    key = encoded([manifest, fresh["order"], restart["order"]])
+    key = encoded([manifest, commands, fresh["order"], restart["order"]])
     return restart["naturalProfile"], key, datetime.fromisoformat(stamp["finished"]).timestamp()
 
 
@@ -304,7 +308,7 @@ def latest_pair():
             runs[profile][key] = max(row, runs[profile].get(key, row))
     common = runs[previous].keys() & runs[current].keys()
     if not common:
-        raise ValueError("현재 코드로 같은 곳을 조사한 설정 4와 5의 새 월드·재시작 검사 결과가 없습니다.")
+        raise ValueError("현재 코드로 같은 곳을 조사한 설정 5와 6의 새 월드·재시작 검사 결과가 없습니다.")
     key = max(common, key=lambda k: (runs[current][k], runs[previous][k]))
     return runs[previous][key][1], runs[current][key][1]
 
@@ -331,7 +335,7 @@ def main(argv=None, *, prog=None):
     parser = argparse.ArgumentParser(prog=prog, description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--pair", nargs=2, type=Path, metavar=("BEFORE", "AFTER"),
-                      help="설정 4와 5 또는 3과 4의 서버 시험 폴더를 순서대로 지정합니다.")
+                      help="설정 3부터 6까지 이웃한 두 서버 시험 폴더를 낮은 쪽부터 지정합니다.")
     mode.add_argument("--climate", action="store_true", help="기존 기후·숲 실험을 실행합니다.")
     parser.add_argument("--refresh", choices=(*STAGES, "climate"), action="append", default=[],
                         help="기후·숲 실험에서 지정한 단계를 다시 계산합니다. 여러 번 쓸 수 있습니다.")
@@ -345,7 +349,7 @@ def main(argv=None, *, prog=None):
             reason = str(exc)
             if not isinstance(exc, ValueError) or reason.partition(":")[0].isascii():
                 reason = "저장된 시험 자료를 읽을 수 없거나 현재 코드와 다릅니다."
-            parser.exit(2, f"{reason}\n검사를 마친 두 시험 폴더를 --pair 설정4폴더 설정5폴더로 지정하세요.\n")
+            parser.exit(2, f"{reason}\n검사를 마친 두 시험 폴더를 --pair 설정5폴더 설정6폴더로 지정하세요.\n")
     start = time.perf_counter()
     required = [OUT / name for name in ("vegetation-base.json", "canopy.json", "independent.json")]
     required.extend(folder / name for folder in (terrain.SURVEY, terrain.FILL) for name in ("plan.json", "run.json"))

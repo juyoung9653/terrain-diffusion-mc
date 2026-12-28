@@ -226,6 +226,15 @@ public final class EcologyClassifier {
                             float regionalTemperature, float regionalRainfall, float regionalElevation,
                             float waterDistance, float openWater, float relief, float valleyPotential,
                             float marineTerrainPotential, float alpineRelief, boolean independent, float sun) {
+        return select(x, z, elevation, slope, regionalTemperature, regionalRainfall, regionalElevation,
+                waterDistance, openWater, relief, valleyPotential, marineTerrainPotential, alpineRelief,
+                independent, sun, 0);
+    }
+
+    public static Selection select(int x, int z, float elevation, float slope,
+                            float regionalTemperature, float regionalRainfall, float regionalElevation,
+                            float waterDistance, float openWater, float relief, float valleyPotential,
+                            float marineTerrainPotential, float alpineRelief, boolean independent, float sun, int profile) {
         float temperature = independent
                 ? independentTemperature(elevation, regionalTemperature, regionalRainfall, regionalElevation)
                 : localTemperature(elevation, regionalTemperature, regionalElevation);
@@ -237,7 +246,18 @@ public final class EcologyClassifier {
         float drying = .22f * exposure * smooth(-3, 14, temperature);
         return classify(x, z, elevation, slope, regionalTemperature, regionalRainfall, regionalElevation,
                 waterDistance, openWater, relief, valleyPotential, marineTerrainPotential, alpineRelief,
-                independent, temperature + 1.6f * exposure, drying);
+                independent, temperature + 1.6f * exposure, drying, profile);
+    }
+
+    /** Preserve old basin cuts. New basins reuse the exact microclimate of the surface label. */
+    static Selection drainage(Selection surface, int profile, int x, int z, float elevation, float slope,
+                              float regionalTemperature, float regionalRainfall, float regionalElevation,
+                              float waterDistance, float openWater, float relief, float valleyPotential,
+                              float marineTerrainPotential, float alpineRelief) {
+        if (profile >= 6) return surface;
+        return classify(x, z, elevation, slope, regionalTemperature, regionalRainfall, regionalElevation,
+                waterDistance, openWater, relief, valleyPotential, marineTerrainPotential, alpineRelief,
+                true, localTemperature(elevation, regionalTemperature, regionalElevation));
     }
 
     static Selection classify(int x, int z, float elevation, float slope,
@@ -246,14 +266,14 @@ public final class EcologyClassifier {
                               float marineTerrainPotential, float alpineRelief, boolean independent, float temperature) {
         return classify(x, z, elevation, slope, regionalTemperature, regionalRainfall, regionalElevation,
                 waterDistance, openWater, relief, valleyPotential, marineTerrainPotential, alpineRelief,
-                independent, temperature, 0);
+                independent, temperature, 0, 0);
     }
 
     private static Selection classify(int x, int z, float elevation, float slope,
                               float regionalTemperature, float regionalRainfall, float regionalElevation,
                               float waterDistance, float openWater, float relief, float valleyPotential,
                               float marineTerrainPotential, float alpineRelief, boolean independent, float temperature,
-                              float drying) {
+                              float drying, int profile) {
         float regionalMoisture = regionalMoisture(regionalTemperature, regionalRainfall);
         // Relative relief changes soil retention, not rainfall or regional biome identity.
         // Multiplicative bounds preserve deserts and wet forests; no neighbouring tile is queried.
@@ -276,7 +296,7 @@ public final class EcologyClassifier {
                         waterDistance, openWater, relief)
                 : WetlandEcology.marineClimate(temperature, moisture) * marineTerrainPotential;
         short shore = ShoreClassifier.selectForProfile(x, z, elevation, slope, temperature, moisture,
-                waterDistance, openWater, relief, independent);
+                waterDistance, openWater, relief, independent, profile);
         if (shore != 0 && marine < .15f) return terrain(shore, temperature, moisture, slope);
         if (shore != 0) wetness *= smooth(.15f, .45f, marine);
         float cold = coldState(temperature);

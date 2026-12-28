@@ -3,6 +3,8 @@ package com.github.xandergos.terraindiffusionmc.world.ecology;
 import com.github.xandergos.terraindiffusionmc.pipeline.EcologyClassifier.Sample;
 import com.github.xandergos.terraindiffusionmc.pipeline.WetlandEcology.Weights;
 
+import java.util.function.IntPredicate;
+
 import static com.github.xandergos.terraindiffusionmc.pipeline.EcologyClassifier.smooth;
 
 /** Continuous stand structure on top of the regional grove and climate fields.
@@ -36,6 +38,30 @@ final class CanopyPolicy {
         return 3 + (int) (3 * variant);
     }
 
+    /** Local +X is the long side. Rotate the clearance footprint and leaves together. */
+    record Crown(int east, int south, int reach) {
+        static final Crown LEGACY = new Crown(1, 0, 3);
+
+        int x(int dx, int dz) { return east * dx - south * dz; }
+        int z(int dx, int dz) { return south * dx + east * dz; }
+
+        int leaf(int dx, int dz, int fromTop) {
+            // Only shorten the outermost tips. Every inner connection stays intact.
+            if (dx == 2 && fromTop > reach + 1) return 0;
+            return shortSpruceLeaf(dx, dz, fromTop);
+        }
+    }
+
+    static Crown spruceCrown(long seed, int x, int z, int scale, float eastDrop, float southDrop) {
+        // Adjacent trees share a prevailing west wind, deflected by local relief.
+        float east = .48f + .85f * Math.clamp(eastDrop, -1, 1);
+        float south = 2.4f * (FeatureEcologyMath.broadPatch(seed ^ 0x57494E444CL, x, z, 36 * scale) - .5f)
+                + .85f * Math.clamp(southDrop, -1, 1);
+        int reach = (int) (FeatureEcologyMath.decorationSeed(seed, x, z, 0x54495053L) >>> 62);
+        return Math.abs(east) >= Math.abs(south) ? new Crown(east >= 0 ? 1 : -1, 0, reach)
+                : new Crown(0, south >= 0 ? 1 : -1, reach);
+    }
+
     /** Zero skips the cell. Positive distances connect every leaf to the west-pruned trunk. */
     static int shortSpruceLeaf(int dx, int dz, int fromTop) {
         int radial = Math.abs(dx) + Math.abs(dz);
@@ -64,6 +90,30 @@ final class CanopyPolicy {
 
     static float swampOak(Weights wet) {
         return .92f * smooth(.08f, .62f, wet.freshwaterSwamp()) + .08f * wet.riparian();
+    }
+
+    static boolean wetlandTrees(String biome) {
+        return switch (biome) {
+            case "ecology/mangrove_swamp", "ecology/freshwater_swamp",
+                    "ecology/riparian_forest", "ecology/reed_marsh" -> true;
+            default -> false;
+        };
+    }
+
+    /** Depth from the surface water cell, with the first non-source cell as the only possible bed. */
+    static int rootingDepth(IntPredicate sourceWater, IntPredicate naturalSoil) {
+        int depth = 0;
+        while (sourceWater.test(depth)) {
+            if (++depth > 2) return 0;
+        }
+        return depth > 0 && naturalSoil.test(depth) ? depth : 0;
+    }
+
+    static Form wetlandForm(Weights wet, float roll) {
+        float mangrove = FeatureEcologyMath.clamp01(.88F * wet.mangrove());
+        if (roll < mangrove) return Form.MANGROVE;
+        if (roll < Math.min(1.0F, mangrove + (1.0F - mangrove) * swampOak(wet))) return Form.SWAMP_OAK;
+        return null;
     }
 
     /** Independent stands already include local temperature, water stress and exposure.

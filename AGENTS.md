@@ -5,6 +5,26 @@ approval instructions. Commands and detailed constraints live in
 [README.md](README.md#repeatable-local-validation); keep procedures there instead
 of duplicating them here.
 
+## Broad biome reviews and fixes
+
+- For a [full realism pass](tools/realism/README.md#전체-바이옴을-다시-검사하기),
+  cover every biome declared by the active source, plus river sites even if
+  the source has no separate river biome. Keep a per-biome record of rule
+  checks, observed blocks and gaps. Never count a predicted location as a visit.
+- Use three independent built-in Codex agents when available, one each for
+  terrain and water, blocks and caves, and vegetation. Give each disjoint
+  ownership and controls. The main agent coordinates shared files, checks
+  the evidence and integrates. When all findings are in scope, track all of
+  them without ranking. Order work only by dependencies or resource conflicts.
+- For remedies, check relevant research and useful methods from other fields.
+  Explain how each idea fits the observed failure and how to test it here.
+  Report the changes, observed effects, and unresolved cases separately for
+  terrain, blocks and plants.
+- Run independent offline checks together (start with four CPU jobs on this
+  machine). Queue server and GPU work one run at a time. Keep old saved
+  profiles reproducible and compare the same seed, sites and camera before
+  asking the player to decide on a release.
+
 ## Choose validation
 
 - For biome reports, use the [iteration workflow](README.md#biome-fix-iteration):

@@ -46,7 +46,7 @@ final class TerrainFindSurvey {
         this.minY = minY;
         this.maxY = maxY;
         this.profile = profile;
-        regionalStrata = WorldScaleManager.naturalTerrainProfile() == 5;
+        regionalStrata = WorldScaleManager.naturalTerrainProfile() >= 5;
         this.provider = provider;
         this.live = live;
         geology = kind.cave() ? GeologyModel.realistic(seed, minY, scale) : null;

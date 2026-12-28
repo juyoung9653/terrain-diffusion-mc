@@ -42,17 +42,23 @@ public final class ShoreClassifier {
     /** Zero retains the adjacent land ecosystem. Distances are blocks; elevations are physical metres. */
     public static short select(int x, int z, float elevation, float slope, float temperature,
                                float moisture, float distance, float openWater, float relief) {
-        return coast(x, z, elevation, slope, temperature, moisture, distance, openWater, relief, false);
+        return coast(x, z, elevation, slope, temperature, moisture, distance, openWater, relief, false, 0);
     }
 
     public static short selectForProfile(int x, int z, float elevation, float slope, float temperature,
                                          float moisture, float distance, float openWater, float relief, boolean independent) {
-        return independent ? coast(x, z, elevation, slope, temperature, moisture, distance, openWater, relief, true)
+        return selectForProfile(x, z, elevation, slope, temperature, moisture, distance, openWater, relief, independent, 0);
+    }
+
+    public static short selectForProfile(int x, int z, float elevation, float slope, float temperature,
+                                         float moisture, float distance, float openWater, float relief,
+                                         boolean independent, int profile) {
+        return independent ? coast(x, z, elevation, slope, temperature, moisture, distance, openWater, relief, true, profile)
                 : select(x, z, elevation, slope, temperature, moisture, distance, openWater, relief);
     }
 
     private static short coast(int x, int z, float elevation, float slope, float temperature,
-                               float moisture, float distance, float openWater, float relief, boolean independent) {
+                               float moisture, float distance, float openWater, float relief, boolean independent, int profile) {
         if (elevation < 0 || distance > 24 || openWater < .25f) return 0;
         float exposure = EcologyClassifier.smooth(.25f, .5f, openWater);
         float rock = Math.max(slope, relief);
@@ -66,7 +72,10 @@ public final class ShoreClassifier {
         if (wetBank > .6f && (exposure < .65f || sediment < .4f)) return 0;
         float maxElevation = 24 + 24 * exposure;
         if (distance > width || elevation > maxElevation) return 0;
-        if (temperature < 0) return SNOWY_BEACH;
+        // Name a persistent snow coast using the climate envelope. The per-column
+        // retention and dither still decide which individual blocks collect snow.
+        if (profile >= 6 ? EcologyClassifier.naturalSnowCoverage(temperature, 0) >= .5f : temperature < 0)
+            return SNOWY_BEACH;
         if (independent) {
             // NOAA ESI Guidelines v5, shoreline classification (exposure, slope, substrate):
             // https://response.restoration.noaa.gov/sites/default/files/ESI_Guidelines_V5_2026.pdf#page=20

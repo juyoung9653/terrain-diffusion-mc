@@ -125,7 +125,7 @@ def underground_ids(plan):
     if "undergroundSites" not in plan:
         return set()
     sites = plan["undergroundSites"]
-    if (plan.get("previewProfile") not in (3, 4, 5) or plan.get("playerPhotos") is not True
+    if (plan.get("previewProfile") not in (3, 4, 5, 6) or plan.get("playerPhotos") is not True
             or not isinstance(sites, list) or len(sites) != len(CAVE_IDS)
             or any(not isinstance(row, dict) or set(row) != {"biome", "x", "y", "z"}
                    or not isinstance(row["biome"], str)

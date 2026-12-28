@@ -6,6 +6,7 @@ import com.github.xandergos.terraindiffusionmc.world.HeightConverter;
 import com.github.xandergos.terraindiffusionmc.world.geology.RockColumn;
 import com.github.xandergos.terraindiffusionmc.world.ecology.EcoSurfaceFeature.StructureProtection;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
@@ -31,6 +32,31 @@ final class WeatheredSurface {
                 || state.is(Blocks.COARSE_DIRT) || state.is(Blocks.PODZOL);
     }
 
+    /** Move only one loose rock onto a nearby dry floor. A side attachment
+     * holds an overhang, and a deep gap may be an entrance to a cave. */
+    static boolean settleFragment(WorldGenLevel level, BlockPos cap, List<StructureProtection> structures) {
+        BlockState fragment = level.getBlockState(cap);
+        if (!rock(fragment) || !level.isEmptyBlock(cap.above()) || !level.isEmptyBlock(cap.below())
+                || intersectsStructureEnvelope(structures, cap)) return false;
+        for (Direction side : Direction.Plane.HORIZONTAL)
+            if (!level.isEmptyBlock(cap.relative(side))) return false;
+        int drop = FeatureEcologyMath.fragmentDrop(depth -> level.isEmptyBlock(cap.below(depth))
+                        && !intersectsStructureEnvelope(structures, cap.below(depth)),
+                depth -> {
+                    BlockPos floor = cap.below(depth);
+                    BlockState support = level.getBlockState(floor);
+                    return !intersectsStructureEnvelope(structures, floor)
+                            && (rock(support) || soil(support) || support.is(Blocks.GRAVEL));
+                });
+        if (drop == 0) return false;
+        BlockPos landing = cap.below(drop);
+        BlockState air = level.getBlockState(landing);
+        if (!air.isAir() || !level.setBlock(landing, fragment, 2)) return false;
+        if (level.setBlock(cap, Blocks.AIR.defaultBlockState(), 2)) return true;
+        level.setBlock(landing, air, 2);
+        return false;
+    }
+
     /** Only a natural soil palette can grow a soil mantle. Stone, moraine and sand retain their own caps. */
     static boolean shape(WorldGenLevel level, BlockPos top, NaturalEcology.SurfaceSample surface,
                          int scale, List<StructureProtection> structures, boolean independentSoil, int naturalProfile) {
@@ -48,7 +74,7 @@ final class WeatheredSurface {
         int x = top.getX(), y = top.getY(), z = top.getZ();
         long seed = level.getSeed();
         int nx = Math.floorDiv(x, scale), nz = Math.floorDiv(z, scale);
-        boolean traced = naturalProfile >= 4, regional = naturalProfile == 5;
+        boolean traced = naturalProfile >= 4, regional = naturalProfile >= 5;
         float metres = WorldPipelineModelConfig.nativeResolution() / scale;
         RockColumn beds = regional ? new RockColumn(seed, x, z, scale, metres, level.getMinBuildHeight(), true) : null;
         float hardness = regional ? beds.regionalStrength(y)

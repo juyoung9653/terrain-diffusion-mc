@@ -68,7 +68,8 @@ public final class EcoGroundcoverFeature extends Feature<NoneFeatureConfiguratio
                 if (!PlantHabitat.allows(biome, kind)) continue;
                 if (layered && surface.terrainBiomeId() == 0 && !PlantHabitat.isExtreme(biome)
                         && sample.wetness() < .17f && sample.marineInfluence() < .12f)
-                    kind = ForestLayers.colony(level, pos, biome, surface, scale, kind);
+                    kind = ForestLayers.colony(level, pos, biome, surface, scale, kind,
+                            source.naturalTerrainProfile() == 6);
                 changed |= placeGroundcover(level, pos, kind, random);
             }
         }

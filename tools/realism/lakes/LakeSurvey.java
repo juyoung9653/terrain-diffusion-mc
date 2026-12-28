@@ -35,7 +35,8 @@ public final class LakeSurvey implements InfiniteRiverPlanner.Terrain {
         for (int i = 0; i < tiles.length; i++) tiles[i] = store.get(tx + i % 6, tz + i / 6);
         int scale = store.settings.scale();
         long start = System.nanoTime();
-        var map = SurfaceLakes.plan(left, top, CORE, scale, this, store.version >= DELTAS);
+        var map = SurfaceLakes.plan(left, top, CORE, scale, this,
+                store.version >= DELTAS, store.version >= CONNECTED);
         double millis = (System.nanoTime() - start) * 1e-6;
         int wet = 0, land = 0;
         for (int z = top; z < top + CORE; z++) for (int x = left; x < left + CORE; x++) {

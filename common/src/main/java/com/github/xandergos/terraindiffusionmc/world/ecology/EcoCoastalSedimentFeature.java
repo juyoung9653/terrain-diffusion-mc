@@ -55,16 +55,20 @@ public final class EcoCoastalSedimentFeature extends Feature<NoneFeatureConfigur
                 .orElse(Blocks.CLAY).defaultBlockState();
         int seaLevel = generator.getSeaLevel();
         boolean independent = source.independentBiomes();
+        boolean shelf = independent && source.naturalTerrainProfile() == 6;
         boolean preserveRiverSand = WorldSurfaceRiverState.version(level.getLevel()) >= 9;
         boolean changed = StreamsWetlandCleanup.clean(level, generator, startX, startZ, protectedPieces);
         for (int localZ = 0; localZ < 16; localZ++) for (int localX = 0; localX < 16; localX++) {
             int x = startX + localX, z = startZ + localZ;
-            Bed bed = shallowBed(level, x, z, seaLevel, silt);
+            Bed bed = shallowBed(level, x, z, seaLevel, silt, shelf ? 6 : 4);
             if (bed == null) bed = bareShore(level, x, z, seaLevel, independent);
             if (bed == null || EcoSurfaceFeature.intersectsSedimentProtection(protectedPieces, bed.pos())) continue;
             if (independent && bed.depth() > 0 && SurfaceRiverCurrents.get(owner, localX, localZ) != null) continue;
-            if (bed.depth() == 0 || bed.state().is(Blocks.GRAVEL)) {
-                changed |= dressMineral(level, samples, bed, protectedPieces, independent);
+            if (bed.depth() == 0 || bed.state().is(Blocks.GRAVEL) || bed.depth() > 4) {
+                // Only extend the mineral apron. Mud, clay, mangrove and other beds
+                // beyond the former limit retain their original ownership.
+                if (bed.depth() <= 4 || bed.state().is(Blocks.SAND) || bed.state().is(Blocks.GRAVEL))
+                    changed |= dressMineral(level, samples, bed, protectedPieces, independent, shelf);
                 continue;
             }
             CoastalContext.Sample support = samples.sedimentSample(x, z, level.getSeed());
@@ -92,7 +96,7 @@ public final class EcoCoastalSedimentFeature extends Feature<NoneFeatureConfigur
                     if (river != null && CoastalSubstrate.matchesRiverBed(bed.pos().getY(), bed.depth(),
                             river.bedY(), river.waterY())) continue;
                 }
-                changed |= dressMineral(level, samples, bed, protectedPieces, independent);
+                changed |= dressMineral(level, samples, bed, protectedPieces, independent, shelf);
                 continue;
             }
             int sx = x + FeatureEcologyMath.contactOffset(seed ^ 0x53414e4458L, x, z);
@@ -132,7 +136,7 @@ public final class EcoCoastalSedimentFeature extends Feature<NoneFeatureConfigur
     }
 
     private static boolean dressMineral(WorldGenLevel level, CoastalContext samples, Bed bed,
-                                        List<EcoSurfaceFeature.StructureProtection> pieces, boolean independent) {
+                                        List<EcoSurfaceFeature.StructureProtection> pieces, boolean independent, boolean shelf) {
         BlockPos pos = bed.pos();
         if (EcoSurfaceFeature.intersectsStructureEnvelope(pieces, pos)) return false;
         var biome = level.getBiome(pos);
@@ -166,7 +170,10 @@ public final class EcoCoastalSedimentFeature extends Feature<NoneFeatureConfigur
         long seed = level.getSeed();
         var support = samples.sedimentSample(x, z, seed);
         if (support.peak() > .03F || !support.nextToMarineBed()) return false;
-        var material = independent
+        var material = shelf
+                ? CoastalSubstrate.shelf(id, support.rockFraction(), support.gravelFraction(), bed.depth(),
+                        original.climate().slope(), seed, x, z)
+                : independent
                 ? CoastalSubstrate.independent(id, support.rockFraction(), support.gravelFraction(), bed.depth(), seed, x, z)
                 : CoastalSubstrate.select(zone, support.rockFraction(), support.gravelFraction(), bed.depth(), seed, x, z);
         BlockState target = switch (material) {
@@ -200,10 +207,10 @@ public final class EcoCoastalSedimentFeature extends Feature<NoneFeatureConfigur
                 }).orElse(false);
     }
 
-    private static Bed shallowBed(WorldGenLevel level, int x, int z, int seaLevel, BlockState silt) {
+    private static Bed shallowBed(WorldGenLevel level, int x, int z, int seaLevel, BlockState silt, int maxDepth) {
         // Sea level is the exclusive top boundary: generated ocean water ends at seaLevel - 1.
         if (level.getBlockState(new BlockPos(x, seaLevel, z)).is(Blocks.WATER)) return null;
-        for (int y = seaLevel - 2; y >= seaLevel - 5; y--) {
+        for (int y = seaLevel - 2; y >= seaLevel - 1 - maxDepth; y--) {
             BlockPos bed = new BlockPos(x, y, z);
             BlockState state = level.getBlockState(bed);
             if (!naturalSoftBed(state, silt) && !state.is(Blocks.GRAVEL)) continue;

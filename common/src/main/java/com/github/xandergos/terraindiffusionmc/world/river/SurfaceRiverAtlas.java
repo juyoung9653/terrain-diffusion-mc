@@ -144,7 +144,8 @@ final class SurfaceRiverAtlas implements AutoCloseable {
             }
             var lakes = version() >= SurfaceRiverTiles.LAKES
                     ? SurfaceLakes.plan(x, z, CORE, store.settings.scale(), input,
-                            version() >= SurfaceRiverTiles.DELTAS) : SurfaceLakes.EMPTY;
+                            version() >= SurfaceRiverTiles.DELTAS, version() >= SurfaceRiverTiles.CONNECTED)
+                    : SurfaceLakes.EMPTY;
             Core core = new Core(x, z, store.settings, height, meters, plan, lakes);
             sourceNanos += input.sourceTime;
             planningNanos += System.nanoTime() - start - input.sourceTime;

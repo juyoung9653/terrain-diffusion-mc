@@ -38,6 +38,22 @@ final class CoastalSubstrate {
         };
     }
 
+    /** Moving the surf edge must not move a river bed or the deep-ocean substrate.
+     * A supply of loose rock and a steeper shelf carry the bar farther offshore.
+     * Use continuous patches along shore so neighbouring columns form a bar. */
+    static Material shelf(short id, float rock, float gravel, int depth, float slope,
+                          long seed, int x, int z) {
+        if (depth < 3) return independent(id, rock, gravel, depth, seed, x, z);
+        if (depth > 6 || id <= ShoreClassifier.DEEP_FROZEN || id >= 0) return Material.KEEP;
+        float bank = FeatureEcologyMath.broadPatch(seed ^ 0x5245454642414e4bL, x, z, 13);
+        float supply = Math.min(1f, (rock + gravel) * 3f);
+        float reach = 2.4f + 3.2f * bank + .75f * supply + .65f * Math.min(1f, slope * 2f);
+        if (depth > reach) return Material.KEEP;
+        // Spread the old four waterline samples across this particular apron.
+        int exposureDepth = Math.clamp(Math.round(4f * depth / reach), 2, 4);
+        return independent(id, rock, gravel, exposureDepth, seed, x, z);
+    }
+
     static Material select(Zone zone, float rock, float gravel, int depth, long seed, int x, int z) {
         if (depth < 0 || depth > 4) return Material.KEEP;
         float bank = FeatureEcologyMath.broadPatch(seed ^ 0x5245454642414e4bL, x, z, 13);

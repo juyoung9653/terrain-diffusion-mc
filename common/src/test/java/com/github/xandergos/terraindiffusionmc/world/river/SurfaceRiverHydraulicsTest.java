@@ -49,7 +49,33 @@ public final class SurfaceRiverHydraulicsTest {
         testV7RetainsHigherNeighbour();
         testOffsetRapids();
         testInlandBanks();
+        testInlandEnd();
         System.out.println("Surface river hydraulics: flow bounds, sediment controls and patch continuity passed");
+    }
+
+    private static void testInlandEnd() {
+        for (int drop : new int[]{0, 5}) for (int scale = 1; scale <= 6; scale++) {
+            var s = new RiverGeometry.Segment(1, 2, 32, 16, 32, 48, 75 + drop, 75, 5, 5);
+            var wet = SurfaceRiverPlan.region(0, 0, 96, scale, List.of(s), Map.of(s, points(s)),
+                    32, 32, Map.of(s, new SurfaceRiverPlan.ReachHydraulics(5, 5, 0, 0, null, true)),
+                    true, true, true, true, true, true, 42);
+            var normal = SurfaceRiverPlan.region(0, 0, 96, scale, List.of(s), Map.of(s, points(s)),
+                    32, 32, Map.of(s, new SurfaceRiverPlan.ReachHydraulics(5, 5)),
+                    true, true, true, true, true, true, 42);
+            float previous = 0;
+            for (int z = 16; z <= 52; z++) {
+                var sample = wet.sample(32, z, 78);
+                var control = normal.sample(32, z, 78);
+                require(depth(sample) >= 1 && depth(sample) <= depth(control), "dry or scoured terminal");
+                require(sample.column().waterY() == control.column().waterY() && sample.inlandMix() >= previous,
+                        "terminal gradient");
+                if (drop != 0) require(depth(sample) == depth(control), "rapid lost its water column");
+                if (z < 32) require(sample.equals(control), "upstream changed");
+                if (z >= 48) require((drop != 0 || depth(sample) == 1) && SurfaceRiverHydraulics.speedV5(sample) < .02,
+                        "current at a closed bank");
+                previous = sample.inlandMix();
+            }
+        }
     }
 
     private static void testScaledCrossSection() {

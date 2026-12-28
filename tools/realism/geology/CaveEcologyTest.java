@@ -12,6 +12,8 @@ public final class CaveEcologyTest {
     private static final long SEED = 8984794872968810960L;
 
     public static void main(String[] args) {
+        checkBasement(-2184, -54, -3120, DEEP_DARK, AQUIFER);
+        checkBasement(-1232, -24, 660, STONE, DEEP_DARK);
         var ecology = new CaveEcology(30);
         for (int scale : new int[]{1, 2, 6}) {
             int floor = scale == 1 ? -64 : scale == 2 ? -736 : -1968;
@@ -33,6 +35,25 @@ public final class CaveEcologyTest {
         // Marine and beach structure checks must still see the actual seabed biome.
         for (int y = 8; y < 128; y++)
             assert ecology.select(SEED, 12, y, 12, 1, -64, 32, 18, 1, .01f, (short)-900) == null;
+    }
+
+    private static void checkBasement(int x, int y, int z, CaveEcology.Habitat old, CaveEcology.Habitat expected) {
+        int col = x / 56, row = z / 60;
+        short metres = (short)(300 + Math.floorMod(17*row+29*col, 2600));
+        int ground = 62 + metres / 30;
+        float t = Math.floorMod(col+row, 7) == 0 ? -7 : 16;
+        float moisture = Math.floorMod(3*col+row, 5) * .5f;
+        float slope = Math.floorMod(col-row, 4) * .17f;
+        var legacy = new CaveEcology(30, true);
+        var dry = new CaveEcology(30, true, true);
+        assert legacy.select(SEED, x,y,z,1,-64,ground,t,moisture,slope,metres) == old;
+        assert dry.select(SEED, x,y,z,1,-64,ground,t,moisture,slope,metres) == expected;
+        float depth = RealisticTerrain.waterTableDepthMeters(SEED, x, z, metres, slope, t,
+                moisture * (500 + Math.max(0,t) * 20));
+        var site = GeologyModel.realistic(SEED, -64, 1).column(x,z,ground,t,depth,
+                new RockColumn(SEED,x,z,1,30,-64,true)::host);
+        assert site.cavity(y) == (expected == DEEP_DARK ? 1 : 2);
+        if (expected == DEEP_DARK) assert y >= site.waterY() + 4;
     }
 
     private static void check(CaveEcology ecology, int floor, int scale) {

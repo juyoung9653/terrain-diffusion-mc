@@ -70,7 +70,7 @@ class IndependentTest(unittest.TestCase):
             variant.validate_preset(legacy)
         preset['dimensions']['minecraft:overworld']['generator']['biome_source']['terralith'] = True
         source = preset['dimensions']['minecraft:overworld']['generator']['biome_source']
-        self.assertEqual(source['biome_profile'], 5)
+        self.assertEqual(source['biome_profile'], 6)
         source['biome_profile'] = 3
         self.assertEqual(preset, legacy)
         for lang in ('en_us', 'ko_kr'):
@@ -113,7 +113,7 @@ class IndependentTest(unittest.TestCase):
         plan = dict(playerPhotos=True, previewProfile=3, undergroundSites=sites, requiredBiomes=['td:land'])
         data = dict(td_surface_rivers=dict(independent_biomes={'jar': 'mods/Terralith_x.jar'}))
         presets.verify_plan(plan, data, ROOT, ROOT, presets.CAVE_IDS | {'td:land'})
-        for profile in (4, 5):
+        for profile in (4, 5, 6):
             presets.verify_plan(plan | {'previewProfile': profile}, data, ROOT, ROOT, presets.CAVE_IDS | {'td:land'})
         with self.assertRaises(ValueError):
             presets.verify_plan(plan, data, ROOT, ROOT, presets.CAVE_IDS | {'td:changed_surface'})

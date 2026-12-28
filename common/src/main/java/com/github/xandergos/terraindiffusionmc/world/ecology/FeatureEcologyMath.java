@@ -2,6 +2,8 @@ package com.github.xandergos.terraindiffusionmc.world.ecology;
 
 import com.github.xandergos.terraindiffusionmc.pipeline.EcologyClassifier;
 
+import java.util.function.IntPredicate;
+
 /** Coordinate-continuous fields shared by ecological decoration features. */
 public final class FeatureEcologyMath {
     public enum CoastalSediment { NONE, MUD, SILT, SAND }
@@ -9,6 +11,16 @@ public final class FeatureEcologyMath {
     private static final int SOIL_PATCH_MODEL_PIXELS = 64;
     private static final float SOIL_MOISTURE_VARIATION = 0.12F;
     public enum SurfaceMaterial { GRASS, COARSE_DIRT, SAND, PODZOL, GRAVEL, STONE }
+
+    /** Below a detached rock, stop at the first obstruction. Never drop through
+     * water, protected cells, unknown supports or a deep cave entrance. */
+    static int fragmentDrop(IntPredicate free, IntPredicate naturalFloor) {
+        for (int depth = 1; depth <= 4; depth++) {
+            if (!free.test(depth)) return depth > 1 && naturalFloor.test(depth) ? depth - 1 : 0;
+        }
+        return 0;
+    }
+
     public enum GroundcoverKind {
         NONE, GRASS, TALL_GRASS, FERN, TALL_FERN, BERRY_BUSH, AZALEA,
         FLOWER, DEAD_BUSH, CACTUS, BAMBOO, MOSS, MUSHROOM
@@ -176,6 +188,20 @@ public final class FeatureEcologyMath {
         if (woodlandFloor > 0 && detailPatch(seed ^ 0x4C4954544552L, blockX, blockZ, scale)
                 < .16F * woodlandFloor) return SurfaceMaterial.COARSE_DIRT;
         return SurfaceMaterial.GRASS;
+    }
+
+    /** Closed warm stands retain litter where the temperate floor tapers away.
+     * Reuse the stand patch so a clearing keeps its grass and coarse dirt forms
+     * joined patches on the shaded side of the stand, not per-block speckles. */
+    static SurfaceMaterial warmForestFloor(SurfaceMaterial original, EcologyClassifier.Sample climate,
+                                           float standPatch, long seed, int x, int z, int scale) {
+        if (original != SurfaceMaterial.GRASS || climate.treeCover() <= .36f
+                || climate.temperature() <= 16 || climate.moisture() <= .55f) return original;
+        float shade = smoothRange(.36f, .8f, climate.treeCover())
+                * smoothRange(16, 25, climate.temperature()) * smoothRange(.55f, 1.15f, climate.moisture())
+                * (1 - smoothRange(.3f, .8f, climate.slope()));
+        float litter = .65f * standPatch + .35f * broadPatch(seed ^ 0x4c4954544552L, x, z, 4 * scale);
+        return litter < .34f * shade ? SurfaceMaterial.COARSE_DIRT : original;
     }
 
     /**

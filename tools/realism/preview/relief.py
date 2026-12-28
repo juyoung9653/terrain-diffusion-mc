@@ -206,14 +206,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--survey", type=Path, default=SURVEY)
     parser.add_argument("--output", type=Path, default=OUTPUT)
-    parser.add_argument("--profile", type=int, choices=(3, 4, 5), default=3)
+    parser.add_argument("--profile", type=int, choices=(3, 4, 5, 6), default=3)
     parser.add_argument("--settings", nargs=6, type=float, default=DEFAULT, metavar=SETTINGS)
     args = parser.parse_args()
     if (args.output.suffix != ".json" or args.output.resolve() == SIGHTS.resolve()
             or any(args.output.resolve().is_relative_to(folder.resolve()) for folder in (args.survey, SURVEY, FILL))):
         parser.error("Write to a separate JSON output outside the source surveys")
     if args.profile >= 4 and args.output.resolve() == OUTPUT.resolve():
-        parser.error("Use --output for a separate profile 4 or 5 replay")
+        parser.error("Use --output for a separate profile 4, 5 or 6 replay")
     result = replay(args.survey, SIGHTS, args.settings, args.profile)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.output.parent) as tmp:

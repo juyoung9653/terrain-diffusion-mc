@@ -40,8 +40,8 @@ def scene(blocks):
         raise ValueError("블록 이름 목록을 확인하세요.")
     result = dict(seed=str(blocks["seed"]), scale=blocks.get("scale", 1), palette=palette,
                   profiles=blocks.get("profiles"), sites={})
-    if result["profiles"] is not None and result["profiles"] not in ([3, 4], [4, 5]):
-        raise ValueError("비교할 설정을 3과 4 또는 4와 5 순서로 지정하세요.")
+    if result["profiles"] is not None and result["profiles"] not in ([3, 4], [4, 5], [5, 6]):
+        raise ValueError("설정 3부터 6까지 이웃한 두 설정을 낮은 쪽부터 지정하세요.")
     for key, src in blocks["sites"].items():
         if not isinstance(key, str) or not isinstance(src, dict):
             raise ValueError("비교할 장소를 확인하세요.")
@@ -167,7 +167,7 @@ def render_html(blocks: dict) -> str:
         raise ValueError("기존 3D 화면 양식을 확인하세요.")
     template = template.replace("지역 기후와 지형 비교", "마인크래프트 블록 비교")
     template = template.replace('<p id="about"></p>', '<p id="about"></p>'
-                                '<div id="cliffViews" class="buttons" role="group" aria-label="절벽 가까이" hidden></div>')
+                                '<div id="cliffViews" class="buttons" role="group" aria-label="관찰 지점" hidden></div>')
     template = template.replace('<label class="control" id="maskBox">',
                                 '<label class="control" id="waterBox"><input type="checkbox" checked id="water">물과 얼음</label>'
                                 '<label class="control" id="maskBox" hidden>')

@@ -1,5 +1,6 @@
 package com.github.xandergos.terraindiffusionmc.mixin;
 
+import com.github.xandergos.terraindiffusionmc.compat.ecology.SubmergedPlantPlacementGuard;
 import com.github.xandergos.terraindiffusionmc.compat.greeneries.GreeneriesPlacementGuard;
 import com.github.xandergos.terraindiffusionmc.compat.greeneries.ShorePlantPlacementGuard;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
@@ -8,6 +9,7 @@ import com.llamalad7.mixinextras.sugar.Local;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.LevelReader;
 import net.minecraft.world.level.WorldGenLevel;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.feature.SimpleBlockFeature;
 import net.minecraft.world.level.levelgen.feature.FeaturePlaceContext;
@@ -29,6 +31,7 @@ public final class GreeneriesSimpleBlockFeatureMixin {
                                                       @Local(argsOnly = true) FeaturePlaceContext<SimpleBlockConfiguration> context) {
         boolean survives = original.call(plant, level, pos);
         if (!survives || !(level instanceof WorldGenLevel worldgenLevel)) return survives;
+        if (plant.is(Blocks.SEAGRASS) && !SubmergedPlantPlacementGuard.allowsSimpleSeagrass(context)) return false;
         return GreeneriesPlacementGuard.allowsPlacement(worldgenLevel, pos, plant)
                 && ShorePlantPlacementGuard.allowsPlacement(worldgenLevel, pos, plant)
                 && GreeneriesPlacementGuard.acceptsNativeAttempt(worldgenLevel, pos, plant);

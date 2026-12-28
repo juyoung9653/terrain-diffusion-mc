@@ -14,6 +14,7 @@ public final class FeatureEcologyMathTest {
         checkFreshwaterWetlandShoreProfile();
         checkColdMargins(seed);
         checkNativeWetlandGroundcover();
+        checkWarmFloorAndLooseCaps();
         for (int x = -192; x <= 192; x++) {
             float value = FeatureEcologyMath.broadPatch(seed, x, x * 3, 48);
             require(value >= 0.0F && value <= 1.0F, "noise must remain normalized");
@@ -263,6 +264,39 @@ public final class FeatureEcologyMathTest {
         float difference(MaterialFractions other) {
             return Math.abs(sand - other.sand) + Math.abs(coarse - other.coarse) + Math.abs(grass - other.grass);
         }
+    }
+
+    private static void checkWarmFloorAndLooseCaps() {
+        var grass = FeatureEcologyMath.SurfaceMaterial.GRASS;
+        var stone = FeatureEcologyMath.SurfaceMaterial.STONE;
+        var moist = new com.github.xandergos.terraindiffusionmc.pipeline.EcologyClassifier.Sample(9, .85f, 28, 1.65f, .12f);
+        var clearing = new com.github.xandergos.terraindiffusionmc.pipeline.EcologyClassifier.Sample(9, .1f, 28, 1.65f, .12f);
+        var boreal = new com.github.xandergos.terraindiffusionmc.pipeline.EcologyClassifier.Sample(4, .85f, 1, 1.65f, .12f);
+        int litter = 0, contacts = 0;
+        long seed = 8984794872968810960L;
+        for (int z = -128; z < 128; z++) {
+            boolean last = false;
+            for (int x = -128; x < 128; x++) {
+                float patch = FeatureEcologyMath.broadPatch(seed ^ 0x47524f5645424544L, x, z, 11);
+                var old = FeatureEcologyMath.surfaceMaterial(28, 1.65f, .12f, .85f, 300, seed, x, z, 1);
+                require(old == grass, "legacy tropical soil");
+                boolean leaf = FeatureEcologyMath.warmForestFloor(old, moist, patch, seed, x, z, 1)
+                        == FeatureEcologyMath.SurfaceMaterial.COARSE_DIRT;
+                if (leaf) litter++;
+                if (leaf && last) contacts++;
+                last = leaf;
+                require(FeatureEcologyMath.warmForestFloor(grass, clearing, patch, seed, x, z, 1) == grass, "clearing");
+                require(FeatureEcologyMath.warmForestFloor(grass, boreal, patch, seed, x, z, 1) == grass, "cold forest");
+                require(FeatureEcologyMath.warmForestFloor(stone, moist, patch, seed, x, z, 1) == stone, "bedrock");
+            }
+        }
+        require(litter > 2000 && litter < 30000 && contacts > litter * .7, "connected warm litter");
+        require(FeatureEcologyMath.fragmentDrop(d -> d < 3, d -> d == 3) == 2, "winter rock");
+        require(FeatureEcologyMath.fragmentDrop(d -> d < 2, d -> d == 2) == 1, "basin rock");
+        require(FeatureEcologyMath.fragmentDrop(d -> false, d -> true) == 0, "supported");
+        require(FeatureEcologyMath.fragmentDrop(d -> d < 2, d -> d == 3) == 0, "intervening water");
+        require(FeatureEcologyMath.fragmentDrop(d -> true, d -> false) == 0, "deep opening");
+        System.out.printf("Warm stand: litter %d / 65536, adjacent pairs %d%n", litter, contacts);
     }
 
     private static void checkSoilMoisture(long seed) {

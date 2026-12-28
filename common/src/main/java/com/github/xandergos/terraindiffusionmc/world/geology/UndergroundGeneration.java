@@ -83,7 +83,7 @@ public final class UndergroundGeneration {
         int minY = chunk.getMinBuildHeight();
         if (minY > -64 || minY == -64 && !realistic) return;
         var terrainSource = TerrainDiffusionBiomeSources.find(generator.getBiomeSource());
-        boolean regional = realistic && terrainSource.independentBiomes() && terrainSource.naturalTerrainProfile() == 5;
+        boolean regional = realistic && terrainSource.independentBiomes() && terrainSource.naturalTerrainProfile() >= 5;
         int scale = terrainSource.underground() ? terrainSource.boundUndergroundScale() : WorldScaleManager.getCurrentScale();
         GeologyModel geology = realistic ? GeologyModel.realistic(region.getSeed(), minY, scale)
                 : new GeologyModel(region.getSeed(), minY, scale, terrainSource.undergroundProfileVersion());

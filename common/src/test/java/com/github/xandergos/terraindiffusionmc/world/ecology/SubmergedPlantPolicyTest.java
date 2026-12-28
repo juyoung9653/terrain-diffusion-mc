@@ -108,6 +108,18 @@ public final class SubmergedPlantPolicyTest {
 
     private static void checkReportedCoast() {
         long seed = 8984794872968810960L;
+        // The simple-block and ordinary short seagrass routes use the same eligibility.
+        for (double exposure : new double[]{0, .5, 1}) {
+            check(!SubmergedPlantPolicy.allows(true, false, true, false, false, 3,
+                    false, exposure, false, seed, -6877, 11701), "dry stone");
+            check(!SubmergedPlantPolicy.allows(true, true, true, false, true, 32,
+                    true, exposure, false, seed, -6868, 11707), "deep marine sand");
+            double stone = SubmergedPlantPolicy.probability(true, true, true, false, false, 3,
+                    false, exposure, false, seed, -6877, 11701);
+            double sediment = SubmergedPlantPolicy.probability(true, true, true, false, true, 3,
+                    false, exposure, false, seed, -6877, 11701);
+            check(stone == sediment * .45, "rocky seabed penalty missing");
+        }
         for (int depth = 1; depth <= 5; depth++) {
             for (double exposure : new double[]{0, .5, 1}) {
                 check(!SubmergedPlantPolicy.retainsStreamsCoastalSeagrass(depth, true, exposure,

@@ -1,14 +1,38 @@
 'use strict';
 const $=id=>document.getElementById(id);
 const blocks=JSON.parse($('payload').textContent), sites=blocks.sites;
-const labels={winter:'겨울 숲',basin:'호수 분지',peaks:'설산',coast:'해안 절벽'};
+const labels={winter:'겨울 숲',basin:'호수 분지',peaks:'설산',coast:'해안 절벽',lake:'작은 호수',river:'강 끝'};
 const bearings={winter:-.93,basin:.39,peaks:-2.17,coast:.36};
 const modes={all:'전체 모습',terrain:'지형',surface:'지표 블록',plants:'식물'};
 const names=Object.fromEntries(Object.entries(sites).map(([id,s])=>[id,s.label||labels[id]||id]));
-const versions=blocks.profiles?['이전 · 설정 '+blocks.profiles[0],'개선 후 · 설정 '+blocks.profiles[1]]:['이전 월드','비교 월드'];
+const versions=blocks.profiles?['기존 · 설정 '+blocks.profiles[0],'시험 · 설정 '+blocks.profiles[1]]:['이전 월드','비교 월드'];
 const fmt=n=>n.toLocaleString('ko-KR');
 // The camera looks at saved locations, never at invented replacement blocks.
-const cliffViews=[
+const localViews=blocks.profiles?.[1]===6?[
+ {key:'lake',label:'호수 연결',x:1554,z:-145,y:104,az:.36,tilt:1.12,span:20,
+  note:'스페이스를 눌러 물이 옆 칸까지 이어지는지 비교해 보세요. 대각선으로만 닿은 물은 따로 셌어요.'},
+ {key:'river',label:'자갈 앞',x:1956,z:0,y:75,az:1.12,tilt:.95,span:18,
+  note:'물이 자갈 앞에서 멈추는 지점이에요. 이 화면은 저장된 블록을 보여 줘요. 물살은 서버에서 따로 쟀어요.'},
+ {key:'winter',label:'뜬 돌',x:-7463,z:-2653,y:135,az:-1.03,tilt:.33,span:9,
+  note:'돌 바로 아래를 보세요. 화면을 옆으로 돌리면 받침이 있는지 살펴볼 수 있어요.'},
+ {key:'coast',label:'바다 밑',x:-6850,z:11711,y:57,az:.14,tilt:1.23,span:19,water:false,
+  note:'물은 잠시 숨겼어요. 이곳은 처음 확인한 모래와 돌의 경계예요. ‘모래 띠’도 함께 비교해 보세요.'},
+ {key:'coast',label:'물길 바닥',x:-6826,z:11703,y:70,az:.55,tilt:1.15,span:11,water:false,
+  note:'물이 흘렀던 자리의 흙과 잔디를 비교해 보세요. 물과 얼음을 켜면 물길이 보여요.'},
+ {key:'winter',label:'가문비',x:-7463,z:-2643,y:134,az:-.58,tilt:.64,span:13,mode:'plants',
+  note:'낮은 가문비의 긴 가지가 어느 쪽을 향하는지 살펴보세요.'},
+ {key:'basin',label:'묘목',x:1622,z:164,y:99,az:1.67,tilt:1,span:10,mode:'plants',
+  note:'묘목과 주변 큰 나무를 함께 보세요. 마우스를 올리면 블록 이름이 나와요.'},
+ {key:'basin',label:'혼합림',x:1582,z:182,y:107,az:-.4,tilt:1.07,span:23,mode:'plants',
+  note:'가문비의 끝 가지와 근처 묘목을 함께 보세요.'},
+ {key:'basin',label:'숲 그늘',x:1615,z:190,y:99,az:.58,tilt:.43,span:19,mode:'plants',
+  note:'청크 경계를 사이에 둔 나무 밑의 식물을 비교해 보세요.'},
+ {key:'coast',label:'모래 띠',x:-6814,z:11732,y:57,az:.32,tilt:1.03,span:19,water:false,
+  note:'바다 밑 모래가 이어지는 길이와 자갈이 드러난 곳을 비교해 보세요.'},
+ {key:'basin',label:'분지의 돌',x:1585,z:209,y:90,az:1.3,tilt:.4,span:10,
+  note:'절벽 옆 돌 한 칸이 땅에서 떨어져 있는지 옆으로 돌려 보세요.'}
+]:[];
+const cliffViews=[...localViews,
  {key:'coast',label:'해안 서쪽',x:-6789,z:11704,y:86,az:-.27,tilt:.32,span:39},
  {key:'coast',label:'해안 동쪽',x:-6776,z:11708,y:87,az:-.38,tilt:.31,span:20},
  {key:'winter',label:'겨울 숲 절벽',x:-7475,z:-2649,y:133,az:.19,tilt:.41,span:13}
@@ -16,8 +40,8 @@ const cliffViews=[
  const s=sites[p.key];
  return s?.new.cliffBlocks&&p.x>=s.x0&&p.x<s.x0+s.size&&p.z>=s.z0&&p.z<s.z0+s.size;
 });
-let preset=cliffViews.find(p=>p.key==='coast');
-let key=preset?'coast':sites.basin?'basin':sites.winter?'winter':Object.keys(sites)[0],mode=preset?'surface':'all',rev=1;
+let preset=localViews.length?cliffViews[0]:cliffViews.find(p=>p.key==='coast');
+let key=preset?preset.key:sites.basin?'basin':sites.winter?'winter':Object.keys(sites)[0],mode=preset?preset.mode||'surface':'all',rev=1;
 let N=sites[key].size,NN=N*N,az=bearings[key]||.55,tilt=.69,zoom=1,frame=0,drag=null,state=null,px=0,py=0;
 const terrainOnly=()=>false,temperatureMode=()=>false,marking=()=>false;
 // @shared palette
@@ -279,6 +303,8 @@ function info(){
    '나무와 풀을 숨겼어요. 흙과 자갈, 바위가 만나는 곳을 보세요. 물을 숨기면 바닥도 볼 수 있어요.',
   plants:'나무와 풀을 지면과 함께 그렸어요. 잎 사이의 빈틈이나 낮은 식물이 이어지는 곳을 보세요.'
  }[mode];
+ if(preset?.note&&mode===(preset.mode||'surface'))
+  $('about').textContent=preset.note+'  X '+preset.x+' · Y '+preset.y+' · Z '+preset.z;
  if((a.submerged||b.submerged)&&$('water').checked)
   $('about').textContent+=' 물에 가린 식물은 ‘물과 얼음’을 끄면 볼 수 있어요.';
  $('waterBox').hidden=mode==='terrain'||!(a.wetCliff||b.wetCliff||a.r.water.length+b.r.water.length+a.r.waterBlocks.length+b.r.waterBlocks.length);
@@ -286,7 +312,7 @@ function info(){
  $('delta').textContent=fmt(state.changed)+' / '+fmt(NN)+'칸';
  $('detail').textContent=mode==='plants'?'잎이 덮은 칸　'+fmt(a.leaf.reduce((x,y)=>x+y,0))+' → '+fmt(b.leaf.reduce((x,y)=>x+y,0)):'';
  $('diagnosis').textContent=$('diff').checked?
-  (mode==='terrain'?'주황은 높아진 곳, 파랑은 낮아진 곳이에요.':'달라진 칸만 이전에는 파랑, 개선 후에는 주황으로 표시해요.'):
+  (mode==='terrain'?'주황은 높아진 곳, 파랑은 낮아진 곳이에요.':'달라진 칸을 기존 월드에서는 파랑, 시험 월드에서는 주황으로 표시해요.'):
   '차이 강조를 켜면 달라진 칸을 찾기 쉬워요.';
  $('tech').textContent=gl?'마우스로 돌리고, 오른쪽 버튼을 누른 채 끌어 이동하세요. 휠로 확대할 수 있어요.':'브라우저의 3D 가속이 꺼져 있어 같은 블록을 컴퓨터가 직접 그립니다. 움직임이 느리면 그래픽 가속을 켠 브라우저에서 열어 보세요.';
  $('scope').textContent=(a.cliffs?
@@ -377,7 +403,7 @@ function focusPatch(p){
  drawSoon();
 }
 function navigate(id){
- key=id;preset=cliffViews.find(p=>p.key===id);refresh();
+ key=id;preset=localViews.length?null:cliffViews.find(p=>p.key===id);$('water').checked=true;refresh();
 }
 function change(v){
  if(v===rev)return;
@@ -391,13 +417,14 @@ function view(top){
 }
 // @shared zoom
 setup();
+$('water').checked=preset?.water!==false;
 $('seed').textContent='시드 '+blocks.seed+'  ·  배율 '+blocks.scale;
 for(const id in names)button('loc-'+id,names[id],()=>navigate(id),'locations');
 for(const id in modes)button('mode-'+id,modes[id],()=>{mode=id;refresh(false)},'modes');
 cliffViews.forEach((p,i)=>{
  const id='cliff-'+i;
- button(id,p.label,()=>{key=p.key;preset=p;mode='surface';refresh()},'cliffViews');
- $(id).title='X '+p.x+' · Z '+p.z;
+ button(id,p.label,()=>{key=p.key;preset=p;mode=p.mode||'surface';$('water').checked=p.water!==false;refresh()},'cliffViews');
+ $(id).title='X '+p.x+' · Y '+p.y+' · Z '+p.z;
 });
 $('cliffViews').hidden=!cliffViews.length;
 $('before').onclick=()=>change(0);$('after').onclick=()=>change(1);

@@ -7,9 +7,11 @@ import com.github.xandergos.terraindiffusionmc.world.ecology.NaturalEcology;
 import java.util.concurrent.atomic.LongAdder;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
+import net.minecraft.data.worldgen.features.AquaticFeatures;
 import net.minecraft.data.worldgen.placement.AquaticPlacements;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.WorldGenRegion;
 import net.minecraft.tags.BiomeTags;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.FluidTags;
@@ -19,6 +21,8 @@ import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.chunk.ChunkGenerator;
+import net.minecraft.world.level.levelgen.feature.FeaturePlaceContext;
+import net.minecraft.world.level.levelgen.feature.configurations.SimpleBlockConfiguration;
 
 /** Worldgen aquatic gate: local fluid depth and the existing immutable shoreline field. */
 public final class SubmergedPlantPlacementGuard {
@@ -39,6 +43,19 @@ public final class SubmergedPlantPlacementGuard {
 
     public static boolean allowsPlacement(WorldGenLevel level, BlockPos pos, boolean tall) {
         return allows(level, pos, tall, false);
+    }
+
+    /** Vanilla's carving-mask seagrass uses SimpleBlockFeature, bypassing SeagrassFeature.
+     * Match the registered config by identity so mod patches and gameplay stay independent. */
+    public static boolean allowsSimpleSeagrass(FeaturePlaceContext<SimpleBlockConfiguration> context) {
+        if (!(context.level() instanceof WorldGenRegion region)) return true;
+        var source = TerrainDiffusionBiomeSources.find(context.chunkGenerator().getBiomeSource());
+        if (source == null || !source.independentBiomes() || source.naturalTerrainProfile() != 6
+                || !source.ecologyShowcase().isEmpty()) return true;
+        var vanilla = region.registryAccess().registryOrThrow(Registries.CONFIGURED_FEATURE)
+                .getHolder(AquaticFeatures.SEAGRASS_SIMPLE);
+        return vanilla.isEmpty() || vanilla.get().value().config() != context.config()
+                || allowsPlacement(region, context.origin());
     }
 
     public static boolean allowsSeaPickle(WorldGenLevel level, BlockPos pos) {

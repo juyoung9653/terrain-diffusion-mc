@@ -80,9 +80,10 @@ final class SurfaceRiverHydraulics {
                 Math.abs(offset), offset * sample.bend(), 5 + scale);
         double current = speedV4(sample.slope(), nominal, width, scale, offset, sample.bend(), confinement);
         current = Math.min(.95, current * (1 + .30 * sample.riffle() * (1 - .7 * Math.abs(offset))));
-        // V8 only. Two velocity units keep even diagonal outflow representable
-        // in the signed bytes stored by SurfaceRiverCurrents.
-        return sample.oceanMix() == 0 ? current : current + (2. / 127 - current) * sample.oceanMix();
+        // Two units keep diagonal currents representable in the saved signed bytes.
+        // A V12 inland terminus also settles into slack water instead of pushing at its bank.
+        float mix = Math.max(sample.oceanMix(), sample.inlandMix());
+        return mix == 0 ? current : current + (2. / 127 - current) * mix;
     }
 
     static Sediment bedV2(double slope, double speed, double offset, double bend, double patch) {

@@ -28,6 +28,7 @@ class PreviewTest(unittest.TestCase):
                         sha256={review.profile_blocks.PRESET: f"preset-{profile}", "models/example": "shared"})
         (run / "input-manifest.json").write_bytes(json.dumps(manifest).encode())
         stamp = dict(success=True, processExit=0, probeStatus="success", sourceFingerprint=source,
+                     command=[f"-PtdSurfaceDir={run}", "-PtdSurfaceWitness=1558,104,-148"],
                      finished=f"2026-12-{day:02}T12:00:00+00:00")
         for prefix, phase in (("fresh-", "fresh"), ("", "restart")):
             data = dict(success=True, phase=phase, naturalProfile=profile, seed=seed, scale=1,
@@ -38,31 +39,37 @@ class PreviewTest(unittest.TestCase):
 
     def test_latest_matching_pair_only_checks_direct_complete_current_probes(self):
         self.enterContext(patch.object(review, "source_fingerprint", return_value="current"))
-        self.probe("old-4", 4, 1)
-        self.probe("old-5", 5, 3)
-        expected = self.probe("new-4", 4, 2), self.probe("new-5", 5, 4)
-        self.probe("different-seed", 5, 5, seed=999)
-        self.probe("nested/run", 5, 6)
-        self.probe("stale-4", 4, 7, source="old")
-        self.probe("stale-5", 5, 8, source="old")
+        self.probe("old-5", 5, 1)
+        self.probe("old-6", 6, 3)
+        expected = self.probe("new-5", 5, 2), self.probe("new-6", 6, 4)
+        self.probe("different-seed", 6, 5, seed=999)
+        self.probe("nested/run", 6, 6)
+        self.probe("stale-5", 5, 7, source="old")
+        self.probe("stale-6", 6, 8, source="old")
+        other = self.probe("different-witnesses", 6, 9)
+        for prefix in ("fresh-", ""):
+            path = other / (prefix + "validation-evidence.json")
+            record = json.loads(path.read_bytes())
+            record["command"][-1] = "-PtdSurfaceWitness=1956,75,0"
+            path.write_text(json.dumps(record))
         for name, file, changes in (
                 ("failed", "fresh-validation-evidence.json", dict(processExit=1)),
                 ("partial", "validation-evidence.json", dict(success=False)),
                 ("mixed", "fresh-validation-evidence.json", dict(sourceFingerprint="old")),
                 ("wrong-sites", "world/surface-fresh.json", dict(geologyPoints=[])),
                 ("wrong-order", "world/surface-restart.json", dict(order=[]))):
-            path = self.probe(name, 5, 9) / file
+            path = self.probe(name, 6, 9) / file
             path.write_bytes(json.dumps(json.loads(path.read_bytes()) | changes).encode())
-        (self.probe("unfinished", 5, 10) / "world/surface-restart.json").write_bytes(b"{")
+        (self.probe("unfinished", 6, 10) / "world/surface-restart.json").write_bytes(b"{")
         self.assertEqual(review.latest_pair(), expected)
 
     def test_newer_unmatched_mod_or_model_does_not_hide_a_pair_or_skip_final_validation(self):
         self.enterContext(patch.object(review, "source_fingerprint", return_value="current"))
-        self.probe("earlier", 5, 1)
-        pair = self.probe("control", 4, 2), self.probe("candidate", 5, 3)
-        mods = self.probe("other-mod", 5, 4) / "input-manifest.json"
+        self.probe("earlier", 6, 1)
+        pair = self.probe("control", 5, 2), self.probe("candidate", 6, 3)
+        mods = self.probe("other-mod", 6, 4) / "input-manifest.json"
         mods.write_bytes(json.dumps(json.loads(mods.read_bytes()) | dict(mods=["different.jar"])).encode())
-        model = self.probe("other-model", 4, 5) / "input-manifest.json"
+        model = self.probe("other-model", 5, 5) / "input-manifest.json"
         changed = json.loads(model.read_bytes())
         changed["sha256"]["models/example"] = "different"
         model.write_bytes(json.dumps(changed).encode())
@@ -73,9 +80,9 @@ class PreviewTest(unittest.TestCase):
 
     def test_same_3d_experiment_for_default_and_pair_without_approval(self):
         self.enterContext(patch.object(review, "source_fingerprint", return_value="current"))
-        pair = self.probe("control", 4, 1), self.probe("candidate", 5, 2)
+        pair = self.probe("control", 5, 1), self.probe("candidate", 6, 2)
         view = dict(ground=[60]*4, material=[0]*4, plants=[0, 61, 1])
-        scene = dict(seed="123", scale=1, profiles=[4, 5], sourceFingerprint="current",
+        scene = dict(seed="123", scale=1, profiles=[5, 6], sourceFingerprint="current",
                      inputs=dict(old={"run":"control"}, new={"run":"candidate"}),
                      palette=["minecraft:stone", "minecraft:fern"],
                      sites=dict(peaks=dict(x0=2, z0=3, size=2, old=view, new=view)))
@@ -99,7 +106,7 @@ class PreviewTest(unittest.TestCase):
         self.enterContext(patch.object(review, "source_fingerprint", return_value="current"))
         self.probe("legacy-3", 3, 1)
         self.probe("legacy-4", 4, 2)
-        with self.assertRaisesRegex(ValueError, "설정 4와 5"):
+        with self.assertRaisesRegex(ValueError, "설정 5와 6"):
             review.latest_pair()
 
     def test_missing_or_rejected_probes_do_not_fall_back(self):

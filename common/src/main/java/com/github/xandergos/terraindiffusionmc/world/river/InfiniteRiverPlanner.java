@@ -39,13 +39,13 @@ public final class InfiniteRiverPlanner {
         if (scale < 1 || scale > 6 || spacing != 16 && spacing != 32 && spacing != 64
                 || size <= 0 || size > 8192 || size % spacing != 0
                 || originX % spacing != 0 || originZ % spacing != 0 || terrain.resolution() <= 0
-                || version < SurfaceRiverTiles.FIRST_INFINITE || version > SurfaceRiverTiles.DELTAS)
+                || version < SurfaceRiverTiles.FIRST_INFINITE || version > SurfaceRiverTiles.CONNECTED)
             throw new IllegalArgumentException("Expected a grid-aligned native region and scale 1..6");
         return new InfiniteRiverPlanner(originX, originZ, size, spacing, scale, terrain, version, seed).build();
     }
 
     private final Terrain terrain;
-    private final boolean improved, naturalBed, gentleShore, shapedChannel, refinedChannel, variedBanks, bendBars;
+    private final boolean improved, naturalBed, gentleShore, shapedChannel, refinedChannel, variedBanks, bendBars, inlandEnds;
     private final long seed;
     private final int ox, oz, size, step, scale, res, n, margin, flood, flats, horizon;
     private final int[] height, level, down, main, age, contributors, dx, dz, neighbours;
@@ -61,6 +61,7 @@ public final class InfiniteRiverPlanner {
         this.refinedChannel = version >= 8;
         this.variedBanks = version >= 9;
         this.bendBars = version >= SurfaceRiverTiles.DELTAS;
+        this.inlandEnds = version >= SurfaceRiverTiles.CONNECTED;
         this.seed = seed;
         this.ox = x - HALO;
         this.oz = z - HALO;
@@ -560,9 +561,13 @@ public final class InfiniteRiverPlanner {
                                 x(approach), z(approach), scale, extra2, variedBanks
                                         ? projectWidth(width[endTerminal] + mouthBonus(endTerminal, endTerminal)) : 0)
                         : null;
+                // Check the actual drainage node, never the end of this cropped segment list.
+                // A tributary entering a fed reach and an ocean outlet both keep their flow.
+                int next = down[i];
+                boolean inlandEnd = inlandEnds && height[next] >= 0 && !fed(next);
                 hydraulics.put(world, new SurfaceRiverPlan.ReachHydraulics(
                         projectWidth(openWidth[i] + mouthStart), projectWidth(openWidth[end] + mouthEnd), extra1, extra2,
-                        mouth));
+                        mouth, inlandEnd));
             }
             paths.put(world, List.copyOf(projected));
             grid[i] = Math.hypot(x(i) - x(down[i]), z(i) - z(down[i])) * scale;

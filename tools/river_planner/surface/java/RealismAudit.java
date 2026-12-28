@@ -32,7 +32,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
 
-/** Versions 10 and 11. The planner determines where to look, never what the game actually placed. */
+/** Versions 10 through 12. The planner determines where to look, never what the game actually placed. */
 final class RealismAudit {
     private record Water(int x, int z, int bed, int water) {}
     private record Bank(int x, int z, int low, int high, int outerX, int outerZ) {}
@@ -48,6 +48,7 @@ final class RealismAudit {
     private final Set<ChunkPos> extra = new LinkedHashSet<>();
     private final Set<ChunkPos> all = new LinkedHashSet<>();
     private final List<List<Integer>> geologyPoints = new ArrayList<>();
+    private final List<BlockPos> witnesses = new ArrayList<>();
     private final Set<Water> wet = new LinkedHashSet<>();
     private final Set<Bank> banks = new LinkedHashSet<>();
     private final Set<ChunkPos> prepared = new HashSet<>();
@@ -102,6 +103,20 @@ final class RealismAudit {
         audit.extra.removeAll(rivers);
         audit.all.addAll(rivers);
         audit.all.addAll(audit.extra);
+        // Observation points must not change the scope of the ore or surface census.
+        String points = System.getProperty("td.surfaceWitness", "");
+        if (!points.isEmpty()) {
+            int[] xyz = Arrays.stream(points.split(",")).mapToInt(Integer::parseInt).toArray();
+            if (xyz.length % 3 != 0 || xyz.length > 96) throw new IllegalArgumentException("Bad witness coordinates");
+            for (int i=0; i<xyz.length; i+=3) {
+                var pos = new BlockPos(xyz[i],xyz[i+1],xyz[i+2]);
+                if (level.isOutsideBuildHeight(pos.below(3)) || level.isOutsideBuildHeight(pos.above()))
+                    throw new IllegalArgumentException("Witness outside world " + pos);
+                audit.witnesses.add(pos);
+                var centre = new ChunkPos(pos);
+                if (!rivers.contains(centre)) audit.extra.add(centre);
+            }
+        }
         System.out.println("[TD-SURFACE] lake=" + audit.lake + " wet=" + audit.wet.size()
                 + " banks=" + audit.banks.size() + " extra chunks=" + audit.extra);
         return audit;
@@ -145,7 +160,24 @@ final class RealismAudit {
         if (banks.isEmpty()) throw new AssertionError("No closed bank on four lake transects: " + l);
     }
 
+    private record Witness(List<Integer> xyz, List<String> blocks, int water, boolean source,
+                           double flowX, double flowZ, double markerX, double markerZ) {}
+
+    private List<Witness> observe(ServerLevel level) {
+        return witnesses.stream().map(p -> {
+            var blocks = List.of(p,p.below(),p.below(2),p.below(3),p.above(),p.north(),p.east(),p.south(),p.west())
+                    .stream().map(q -> name(chunk(level,q.getX() >> 4,q.getZ() >> 4).getBlockState(q))).toList();
+            var fluid = level.getFluidState(p);
+            var flow = fluid.is(FluidTags.WATER) ? fluid.getFlow(level,p) : Vec3.ZERO;
+            var marker = SurfaceRiverCurrents.get(chunk(level,p.getX() >> 4,p.getZ() >> 4),p.getX() & 15,p.getZ() & 15);
+            return new Witness(List.of(p.getX(),p.getY(),p.getZ()),blocks,
+                    fluid.is(FluidTags.WATER) ? fluid.getAmount() : 0,fluid.isSource(),
+                    flow.x,flow.z,marker == null ? 0 : marker.flowX(),marker == null ? 0 : marker.flowZ());
+        }).toList();
+    }
+
     void start(ServerLevel level, Map<String,Object> report) throws Exception {
+        if (!witnesses.isEmpty()) report.put("witnessInitial",observe(level));
         report.put("geologyPoints",geologyPoints);
         report.put("geologySites",all.stream().map(c -> List.of(c.x,c.z)).toList());
         report.put("lakeFound",lake != null);
@@ -164,6 +196,7 @@ final class RealismAudit {
     }
 
     void finish(ServerLevel level, Map<String,Object> report) {
+        if (!witnesses.isEmpty()) report.put("witnessFinal",observe(level));
         // This is a block census after 100 actual ticking ticks, not feature placement telemetry.
         var geology = all.stream().map(c -> scan(chunk(level,c.x,c.z))).toList();
         report.put("geology",geology);

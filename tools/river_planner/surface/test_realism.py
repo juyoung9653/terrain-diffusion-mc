@@ -32,6 +32,52 @@ def receipt():
 
 
 class RealismTest(unittest.TestCase):
+    def test_biome_survey_distinguishes_predictions_and_ticking_chunks(self):
+        names = ['minecraft:beach', 'minecraft:deep_dark']
+        plan = dict(seed=103, windows=[[-1024, 0]], want=names, sites=[[-1, 0]])
+        row = dict(cx=-1, cz=0, tickingTicks=100, quartBiomes={names[0]:1536}, surfaceBiomes={names[0]:256})
+        d = dict(success=True, structures=True, phase='fresh', seed=103, naturalProfile=6, scale=1, version=12,
+                 surveySites=plan['sites'], surveyWindows=plan['windows'], surveyWant=names, surveyHeight=384,
+                 surveyMissing=names[1:], surveyMeasurements=[row], surveyChunks=[[-1, 0]],
+                 predictedChunks={names[1]:[-1, 0, 1]}, biomeSource='probe', tickingTicks=100,
+                 independentPalette=run.independent_palette())
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'plan.json'
+            path.write_text(json.dumps(plan))
+            self.assertEqual(run.survey_plan(path, 103), plan)
+            with self.assertRaises(ValueError):
+                run.survey_plan(path, 104)
+            path = Path(tmp) / 'surface-fresh.json'
+            def check():
+                path.write_text(json.dumps(d))
+                return run.check(path, 103, d['phase'], 1, True, 6, [], independent=True, survey=plan)
+            self.assertEqual(check(), 'success')
+            path = Path(tmp) / 'surface-restart.json'
+            d['phase'] = 'restart'
+            self.assertEqual(check(), 'success')
+            d['surveyMissing'] = []
+            self.assertEqual(check(), 'unaccounted_biome')
+            row['quartBiomes'] = {names[0]:1535, names[1]:1}
+            self.assertEqual(check(), 'changed_saved_biomes')
+            row['tickingTicks'] = 99
+            self.assertEqual(check(), 'insufficient_survey_ticks')
+
+    def test_witness_requires_both_stages_and_neighbours(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'surface-fresh.json'
+            d = receipt()
+            item = dict(xyz=[-2,70,1], blocks=['minecraft:water']*9, water=8, source=True,
+                        flowX=0, flowZ=0, markerX=0, markerZ=0)
+            def check():
+                path.write_text(json.dumps(d))
+                return run.check(path,103,'fresh',1,True,3,[],witness=[item['xyz']])
+            d['witnessInitial'] = [item]
+            self.assertEqual(check(), 'invalid_witnessFinal')
+            d['witnessFinal'] = [deepcopy(item)]
+            self.assertEqual(check(), 'success')
+            item['blocks'].pop()
+            self.assertEqual(check(), 'invalid_witnessInitial')
+
     def test_dedicated_independent_preset(self):
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / 'source'
@@ -45,7 +91,7 @@ class RealismTest(unittest.TestCase):
                 file.write_bytes(name.encode())
             original = Path('world/datapacks/td-probe-world-preset') / run.PRESET
             pair = []
-            for profile in (3, 4, 5):
+            for profile in (3, 4, 5, 6):
                 folder = Path(tmp) / str(profile)
                 run.prepare(source, folder, 95137, 1, True, ['example.jar'], profile)
                 settings = run.probe_preset(folder, profile, 1)
@@ -66,6 +112,7 @@ class RealismTest(unittest.TestCase):
                     run.probe_preset(folder, profile, 1)
             self.assertEqual(pair[0], pair[1])
             self.assertEqual(pair[1], pair[2])
+            self.assertEqual(pair[2], pair[3])
             for profile, infinite, mods in ((1, False, []), (1, True, []), (2, True, []),
                                             (3, True, ['Terralith_test.jar'])):
                 folder = Path(tmp) / f'legacy-{profile}-{infinite}'

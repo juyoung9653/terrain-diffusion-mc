@@ -16,6 +16,7 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.WorldGenRegion;
 import net.minecraft.tags.TagKey;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.block.Blocks;
@@ -79,6 +80,11 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
         // its pieces do not.  Protect only actual template cells: an underground
         // reference must not leave a 16-by-16 natural wetland bed unpainted.
         List<StructureProtection> protectedStructurePieces = structurePieces(level, owner, chunkX, chunkZ);
+        // A feature can also be invoked through /place or at an arbitrary offset.
+        // Only inspect detached rocks in the chunk being generated at its own origin.
+        List<BlockPos> hollowCaps = naturalProfile == 6 && level instanceof WorldGenRegion region
+                && startX == region.getCenter().getMinBlockX() && startZ == region.getCenter().getMinBlockZ()
+                ? new ArrayList<>() : null;
         for (int localZ = 0; localZ < 16; localZ++) {
             for (int localX = 0; localX < 16; localX++) {
                 int x = startX + localX;
@@ -132,6 +138,8 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
                 if (surfaceY > topY && !wetlandBiome && !modeledWetlandWater) continue;
                 if (surfaceY > topY && !waterCover) continue;
                 BlockState surface = level.getBlockState(top);
+                if (hollowCaps != null && surfaceY == topY && topY > 63 && level.isEmptyBlock(top.below()))
+                    hollowCaps.add(top);
                 // Retained vanilla beach quart cells normally bypass the ecology
                 // palette. Repair only an exposed grass pad already enclosed by
                 // dry beach sand, then leave every other vanilla-beach material
@@ -234,7 +242,12 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
                                 && surfaceSample.terrainBiomeId() == 0 && material == FeatureEcologyMath.SurfaceMaterial.GRASS) {
                             var stand = StandClimate.at(surfaceSample.climate(), surfaceSample.elevation(),
                                     surfaceSample.hillslope(), level.getSeed(), x, z, reliefScale);
-                            if (stand != null) material = stand.soil(material);
+                            if (stand != null) {
+                                material = stand.soil(material);
+                                if (naturalProfile == 6 && stand.clearing() <= .5f)
+                                    material = FeatureEcologyMath.warmForestFloor(material, surfaceSample.climate(),
+                                            stand.patch(), level.getSeed(), x, z, reliefScale);
+                            }
                         }
                         BlockState target = switch (material) {
                             case COARSE_DIRT -> Blocks.COARSE_DIRT.defaultBlockState();
@@ -262,6 +275,10 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
                 }
             }
         }
+        // The carver can leave a single detached cap. Settle its final rock
+        // material before vegetation, after all soil writes in the owner chunk.
+        if (hollowCaps != null) for (BlockPos cap : hollowCaps)
+            changed |= WeatheredSurface.settleFragment(level, cap, protectedStructurePieces);
         return changed;
     }
 

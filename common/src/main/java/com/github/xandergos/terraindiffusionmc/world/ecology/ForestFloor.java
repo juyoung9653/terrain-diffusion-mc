@@ -1,6 +1,8 @@
 package com.github.xandergos.terraindiffusionmc.world.ecology;
 
 import com.github.xandergos.terraindiffusionmc.pipeline.EcologyClassifier.Sample;
+import com.github.xandergos.terraindiffusionmc.pipeline.WetlandEcology;
+import com.github.xandergos.terraindiffusionmc.world.ecology.CanopyPolicy.Form;
 import com.github.xandergos.terraindiffusionmc.world.ecology.FeatureEcologyMath.GroundcoverKind;
 
 import static com.github.xandergos.terraindiffusionmc.pipeline.EcologyClassifier.smooth;
@@ -12,6 +14,23 @@ final class ForestFloor {
 
     static float draw(long seed, int x, int z, long salt) {
         return (decorationSeed(seed, x, z, salt) >>> 40) * 0x1.0p-24f;
+    }
+
+    // Missing taps can only be one or two outer neighbours, never the double-weighted centre.
+    // Use the local climate estimate instead of reading the next chunk mid-decoration.
+    static float shade(int shaded, int measured, float treeCover, boolean estimateEdges) {
+        return estimateEdges && measured < 6 ? (shaded + (6 - measured) * treeCover) / 6
+                : (float) shaded / measured;
+    }
+
+    /** Use the same climate, succession and stand filters as nearby mature trees. */
+    static Form recruit(Sample s, float elevation, Hillslope slope, float age,
+                        long seed, int x, int z, int scale) {
+        var stand = StandClimate.at(s, elevation, slope, seed, x, z, scale);
+        var form = CanopyPolicy.dryForm(s, WetlandEcology.weights(s), elevation, false,
+                draw(seed, x, z, 0x534545444CL), stand != null);
+        form = Habitat.succession(form, s, age, draw(seed, x, z, 0x43524F574EL));
+        return stand == null ? form : stand.tree(form, age, draw(seed, x, z, 0x53504543494553L));
     }
 
     // Bare scars first support low vegetation, then young trees and finally canopy trees.

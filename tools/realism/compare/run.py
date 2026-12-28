@@ -1,4 +1,4 @@
-"""저장된 시험 월드의 설정 3과 4를 3D 블록으로 비교합니다. 촬영은 별도 명령으로 실행합니다."""
+"""저장된 시험 월드의 설정 5와 6을 3D 블록으로 비교합니다. 촬영은 별도 명령으로 실행합니다."""
 import argparse
 import gzip
 import json
@@ -106,7 +106,7 @@ def freeze(args, folder):
     sites = read(args.sites)
     common = layout(sites, args.radius)
     cave_sites = getattr(args, 'independent_biomes', None)
-    profiles = (getattr(args, "independent_profile", 5),) if cave_sites else PROFILES
+    profiles = (getattr(args, "independent_profile", 6),) if cave_sites else PROFILES
     required = {p: required_biomes(args, p, len(sites)) for p in profiles}
     data = inputs(args.td_jar.resolve(), args.world)
     common.update({k: data[k] for k in ('sourceFingerprint', 'artifactSha256', 'seed', 'scale')})
@@ -254,16 +254,16 @@ def main(argv=None):
             sub.add_argument('--world', default='새로운 세계 (5)')
             sub.add_argument('--radius', type=int, default=8)
             sub.add_argument('--independent-companion', type=Path, help='verified standalone structure family JAR')
-            sub.add_argument('--independent-profile', type=int, choices=(3, 4, 5), default=5)
+            sub.add_argument('--independent-profile', type=int, choices=(3, 4, 5, 6), default=6)
             sub.add_argument('--independent-biomes', type=Path, metavar='CAVES_JSON',
                              help='freeze a standalone capture without Terralith and check six cave sites')
             sub.add_argument('--required-biome', action='append', default=[], metavar='ID',
                              help='biome required in both captures, repeatable')
-            for p in (*PROFILES, 4, 5):
+            for p in (*PROFILES, 4, 5, 6):
                 sub.add_argument(f'--required-biome-{p}', action='append', default=[], metavar='ID',
                                  help=f'additional biome required for profile {p}, repeatable')
         elif action in ('prepare', 'run'):
-            sub.add_argument('profile', type=int, choices=(*PROFILES, 4, 5))
+            sub.add_argument('profile', type=int, choices=(*PROFILES, 4, 5, 6))
             if action == 'run':
                 sub.add_argument('--timeout', type=int, default=2400)
     args = parser.parse_args(argv)
@@ -281,7 +281,7 @@ def main(argv=None):
         require(sha(candidate) == companion['staged']['sha256'], 'Standalone structure family pack changed')
         base['independent'] = {'caves': str(caves.resolve()), 'sha256': sha(caves), 'companion': companion}
         profiles = tuple(map(int, snapshot['planHashes']))
-        require(profiles in ((3,), (4,), (5,)) and getattr(args, 'profile', profiles[0]) == profiles[0]
+        require(profiles in ((3,), (4,), (5,), (6,)) and getattr(args, 'profile', profiles[0]) == profiles[0]
                 and read(plan_path(folder, profiles[0]))['undergroundSites'] == read(caves),
                 'Independent capture needs the planned profile and unchanged cave sites')
     require(base == data, 'Source, build, capture tools or world changed')

@@ -21,10 +21,16 @@ public final class IndependentCaves {
             () -> new CaveEcology(WorldPipelineModelConfig.nativeResolution()));
     private static final ThreadLocal<CaveEcology> REGIONAL = ThreadLocal.withInitial(
             () -> new CaveEcology(WorldPipelineModelConfig.nativeResolution(), true));
+    private static final ThreadLocal<CaveEcology> DRY_BASEMENT = ThreadLocal.withInitial(
+            () -> new CaveEcology(WorldPipelineModelConfig.nativeResolution(), true, true));
     private final ThreadLocal<CaveEcology> ecology;
 
     public IndependentCaves(HolderGetter<Biome> lookup, boolean regionalStrata) {
-        ecology = regionalStrata ? REGIONAL : ECOLOGY;
+        this(lookup, regionalStrata ? 5 : 4);
+    }
+
+    public IndependentCaves(HolderGetter<Biome> lookup, int naturalProfile) {
+        ecology = naturalProfile == 6 ? DRY_BASEMENT : naturalProfile == 5 ? REGIONAL : ECOLOGY;
         for (Habitat h : Habitat.values()) {
             ResourceKey<Biome> key = switch (h) {
                 case LUSH -> Biomes.LUSH_CAVES;

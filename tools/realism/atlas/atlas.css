@@ -1,0 +1,96 @@
+* { box-sizing:border-box }
+:root { font-family:"Pretendard","Malgun Gothic",system-ui,sans-serif; color:#203b39; background:#f3f5f1; font-size:15px; --muted:#647b75; --rule:#dce3df; --accent:#0d6958 }
+body { margin:0 auto; padding:23px max(20px,3vw) 28px; max-width:1680px }
+h1,h2,p { margin:0 }
+h1 { font-size:26px; letter-spacing:-1.2px }
+h2 { letter-spacing:-1px; font-size:24px }
+.kicker { color:var(--accent); font-size:11px; letter-spacing:1.3px; font-weight:700; margin-bottom:5px }
+header,.heading,.controls,.groups,.segments,.toggles,.topline,.nav { display:flex; align-items:center }
+header,.heading,.topline { justify-content:space-between }
+header { margin-bottom:19px }
+.summary { text-align:right }
+.summary strong,.summary span { display:block }
+.summary strong { font-size:21px; color:var(--accent); letter-spacing:-.5px }
+.summary span { font-size:12px; color:var(--muted); margin-top:2px }
+main { display:grid; grid-template-columns:262px minmax(0,1fr); gap:17px; align-items:start }
+aside,section { background:#fff; border:1px solid var(--rule); border-radius:17px; padding:17px; box-shadow:0 2px 4px #0e372503 }
+aside { padding:13px }
+section { padding:18px 21px 14px }
+.heading { margin:0 2px 15px }
+.groups,.segments,.toggles,.nav { gap:4px }
+.segments,.groups { background:#edf2ef; border-radius:11px; padding:4px }
+button { color:inherit; font:inherit; font-size:13px; font-weight:600; background:transparent; border:none; border-radius:8px; padding:8px 13px; cursor:pointer; white-space:nowrap; transition:background .12s }
+button:focus-visible,canvas:focus-visible { outline:3px solid #dc9944 }
+button:hover { background:#e4eeea }
+button[aria-pressed=true] { background:var(--accent); color:#fff }
+.groups button { flex:1; padding:7px 4px; font-size:13px }
+.groups small { display:block; font-size:11px; font-weight:500; margin-top:4px; opacity:.83 }
+#list { display:grid; gap:2px; max-height:calc(100vh - 304px); min-height:175px; overflow-y:auto; margin:11px -2px 10px; padding-right:2px; scrollbar-width:thin }
+#list button { display:flex; justify-content:space-between; align-items:center; text-align:left; padding:10px 11px }
+#list button[aria-pressed=true] { background:#e0f0e7; color:#095642 }
+#list button span { font-size:11px; font-weight:500; color:#7b8c85 }
+#list button:not(:disabled) span { color:#16735c }
+button:disabled { color:#8b9894; cursor:default }
+.aside-help,.desc,details,.hint,.topline { color:var(--muted); font-size:12px; line-height:1.65 }
+.aside-help { border-top:1px solid var(--rule); padding:10px 5px 1px }
+.scene { position:relative; background:radial-gradient(ellipse at 50% 30%,#f9fcfa 0%,#e5eeec 75%,#dce7e4); border-radius:13px; overflow:hidden; isolation:isolate }
+canvas { position:relative; display:block; width:100%; height:clamp(345px,54vh,715px); cursor:grab; touch-action:none }
+canvas:active { cursor:grabbing }
+.topline,.nav,.hint { position:absolute; left:13px; pointer-events:none }
+.topline { right:13px; top:11px; font-variant-numeric:tabular-nums }
+.nav { right:13px; left:auto; bottom:12px; pointer-events:auto }
+.nav button,.topline span,.hint { background:#fffffff0; border-radius:8px; color:#34544c; box-shadow:0 1px 4px #1d443414; padding:5px 10px }
+.nav #plus,.nav #minus { font-size:17px; padding:5px 10px }
+.nav #reset { padding:7px 10px }
+.hint { bottom:12px; max-width:calc(100% - 212px); overflow-wrap:anywhere }
+.controls { gap:12px; padding:13px 0; font-size:13px; font-weight:600 }
+.controls label { white-space:nowrap }
+input[type=range] { accent-color:var(--accent); width:100%; min-width:45px; cursor:pointer }
+output { white-space:nowrap; min-width:55px; font-variant-numeric:tabular-nums }
+.toggles { border-left:1px solid var(--rule); padding-left:11px }
+.toggles button { border:1px solid var(--rule); font-size:12px }
+.sides { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px }
+.sides button { text-align:left; border:1px solid var(--rule); white-space:normal; padding:10px 14px }
+.sides button[aria-pressed=true] { background:#f0f8f3; border-color:#5ba390; color:#18493c }
+.sides span,.sides b { display:block }
+.sides span { font-size:12px; font-weight:500; opacity:.85; margin-top:5px; overflow-wrap:anywhere }
+.desc { margin:10px 1px 6px; word-break:keep-all; overflow-wrap:anywhere }
+#coverage { display:inline-block; color:var(--accent); margin-right:8px }
+details { border-top:1px solid var(--rule); padding-top:8px }
+summary { cursor:pointer; font-weight:600 }
+details p { margin-top:5px; overflow-wrap:anywhere }
+@media(max-width:930px) { main { grid-template-columns:215px minmax(0,1fr); gap:10px }
+body { padding:15px }
+aside,section { padding:12px }
+.controls { flex-wrap:wrap; gap:7px }
+#cut { flex:1 }
+.hint { font-size:11px }
+ }
+@media(max-width:745px) { main { display:flex; flex-direction:column }
+section,aside { width:100% }
+body { padding:10px }
+header { margin:4px 5px 12px }
+header .kicker { font-size:9px; letter-spacing:.6px; white-space:nowrap }
+h1,h2 { font-size:21px }
+.summary strong { font-size:16px }
+.summary span { font-size:10px }
+#list { display:flex; overflow-x:auto; margin:7px 0 0; min-height:0; max-height:none; padding-bottom:4px }
+#list button { gap:6px; padding:8px }
+#list button span { font-size:10px }
+.groups small { display:inline; margin-left:7px }
+.aside-help { display:none }
+.toggles { width:100%; border:0; padding:0 }
+.toggles button { flex:1; padding:6px }
+.scene { display:grid; grid-template-columns:minmax(0,1fr) max-content; align-items:center; gap:5px }
+.scene canvas { grid-column:1 / -1; min-width:0; height:41vh; min-height:287px }
+.topline span { font-size:10px; padding:5px }
+.hint { position:static; grid-area:2 / 1; font-size:10px; max-width:none; padding:4px 7px; margin:0 0 8px 8px }
+.nav { position:static; grid-area:2 / 2; margin:0 8px 8px 0 }
+.nav button { font-size:11px }
+.sides { gap:6px }
+.sides button { padding:8px }
+.sides span { font-size:10px }
+.segments button { padding:8px }
+.heading { margin-bottom:10px }
+.heading .kicker { font-size:9px; letter-spacing:.4px }
+ }

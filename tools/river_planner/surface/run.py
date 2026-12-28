@@ -45,7 +45,7 @@ def prepare(source, target, seed, scale, infinite, mods, profile):
         _atomic_copy(path, target / path.relative_to(source), _sha256(path))
     (target / 'eula.txt').write_text('eula=true\n', encoding='ascii')
     terralith = any(name.lower().startswith('terralith_') for name in mods)
-    independent = infinite and profile in (3, 4, 5) and not terralith
+    independent = infinite and profile in (3, 4, 5, 6) and not terralith
     level_type = PROBE_ID if independent else 'terrain-diffusion-mc:terrain_diffusion'
     (target / 'server.properties').write_text(
         'server-ip=127.0.0.1\nserver-port=0\nonline-mode=false\nlevel-name=world\n'
@@ -85,32 +85,102 @@ def prepare(source, target, seed, scale, infinite, mods, profile):
           'files,', len(mods), 'extra mods, fresh terrain', flush=True)
 
 
-def check(path, seed, phase, scale, infinite, profile, sample_points, lake=None, geology=(), independent=False):
+def independent_palette():
+    directory = ROOT / 'common/src/main/resources/data/terrain-diffusion-mc/worldgen/biome'
+    expected = {'terrain-diffusion-mc:' + p.relative_to(directory).with_suffix('').as_posix()
+                for kind in ('ecology', 'cave') for p in (directory / kind).glob('*.json')}
+    expected.update('minecraft:' + name for name in (
+        'ocean', 'warm_ocean', 'lukewarm_ocean', 'cold_ocean', 'frozen_ocean', 'deep_ocean',
+        'deep_lukewarm_ocean', 'deep_cold_ocean', 'deep_frozen_ocean', 'beach', 'snowy_beach',
+        'stony_shore', 'lush_caves', 'dripstone_caves', 'deep_dark'))
+    return sorted(expected)
+
+
+def survey_plan(path, seed):
+    data = json.loads(path.read_bytes())
+    if set(data) != {'seed', 'windows', 'sites', 'want'} or data['seed'] != seed:
+        raise ValueError('Survey must name this seed, windows, sites and want')
+    for key, limit in (('windows', 32), ('sites', 64)):
+        points = data[key]
+        if (not isinstance(points, list) or len(points) > limit or
+                any(not isinstance(p, list) or len(p) != 2 or
+                    any(type(i) is not int or abs(i) > 29_990_000 or (key == 'windows' and i % 4)
+                        for i in p) for p in points)):
+            raise ValueError('Bad survey coordinates for ' + key)
+    if (not data['sites'] or not isinstance(data['want'], list) or
+            not set(data['want']) <= set(independent_palette()) or len(set(data['want'])) != len(data['want'])):
+        raise ValueError('Provide a control site and unique, registered biome names')
+    return data
+
+
+def check_survey(data, plan, phase, path):
+    for key in ('sites', 'windows', 'want'):
+        if data['survey' + key.title()] != plan[key]:
+            return 'changed_survey_' + key
+    actual = data['surveyChunks']
+    fixed = {(x // 16, z // 16) for x, z in plan['sites']}
+    predicted = data['predictedChunks']
+    if not set(predicted) <= set(plan['want']):
+        return 'unexpected_biome_target'
+    for x, z, count in predicted.values():
+        if not 1 <= count <= 16 or not any(a <= 16*x+15 and 16*x < a+1024 and b <= 16*z+15 and 16*z < b+1024
+                                           for a, b in plan['windows']):
+            return 'prediction_outside_survey'
+    expected = fixed | {(x, z) for x, z, _ in predicted.values()}
+    rows, height = data['surveyMeasurements'], data['surveyHeight']
+    if (not data['structures'] or height <= 0 or height % 16 or len(expected) != len(actual)
+            or set(map(tuple, actual)) != expected or [[r['cx'], r['cz']] for r in rows] != actual):
+        return 'incomplete_survey_chunks'
+    seen = set()
+    for row in rows:
+        if row['tickingTicks'] < 100:
+            return 'insufficient_survey_ticks'
+        for name, count in [('quartBiomes', height * 4), ('surfaceBiomes', 256)]:
+            counts = row[name]
+            if sum(counts.values()) != count or any(type(v) is not int or v <= 0 for v in counts.values()):
+                return 'incomplete_survey_counts'
+            seen.update(counts)
+    if not seen <= set(data['independentPalette']) or set(data['surveyMissing']) != set(plan['want']) - seen:
+        return 'unaccounted_biome'
+    if phase == 'restart':
+        first = json.loads((path.parent / 'surface-fresh.json').read_bytes())
+        if (first['surveyChunks'] != actual or first['predictedChunks'] != predicted or
+                [r['quartBiomes'] for r in first['surveyMeasurements']] != [r['quartBiomes'] for r in rows]):
+            return 'changed_saved_biomes'
+    print(f"Survey {phase}, {len(actual)} ticking chunks, {len(seen)} biomes, missing {data['surveyMissing']}", flush=True)
+    return 'success'
+
+
+def check(path, seed, phase, scale, infinite, profile, sample_points, lake=None, geology=(),
+          independent=False, witness=(), survey=None):
     data = json.loads(path.read_text(encoding='utf-8'))
     if (data.get('success') is not True or data['seed'] != seed or data['phase'] != phase
-            or data['scale'] != scale or data['tickingTicks'] < 100 or not data['samples']
-            or data['projection'] <= 0 or data['initialCount'] != len(data['samples'])
+            or data['scale'] != scale or data['tickingTicks'] < 100):
+        return 'invalid_surface_result'
+    if independent and (data.get('independentPalette') != independent_palette() or not data.get('biomeSource')):
+        return 'invalid_independent_palette'
+    if survey is not None:
+        if (not independent or data['naturalProfile'] != profile
+                or data['version'] != {3: 10, 4: 11, 5: 11, 6: 12}[profile]):
+            return 'wrong_survey_profile'
+        return check_survey(data, survey, phase, path)
+    if (not data['samples'] or data['projection'] <= 0 or data['initialCount'] != len(data['samples'])
             or data['checkedCenters'] < 2):
         return 'invalid_surface_result'
+    for key in ('witnessInitial', 'witnessFinal'):
+        rows = data.get(key, [])
+        if ([r['xyz'] for r in rows] != list(witness) or any(len(r['blocks']) != 9
+                or not 0 <= r['water'] <= 8 or type(r['source']) is not bool
+                or any(not -1 <= r[k] <= 1 for k in ('flowX','flowZ','markerX','markerZ')) for r in rows)):
+            return 'invalid_' + key
     stable = ['plan', 'curves', 'samples', 'chunk', 'sites', 'checkedCenters']
     if independent:
-        palette = data.get('independentPalette', [])
-        expected = {'terrain-diffusion-mc:' + p.relative_to(directory).with_suffix('').as_posix()
-                    for directory in [ROOT / 'common/src/main/resources/data/terrain-diffusion-mc/worldgen/biome']
-                    for kind in ('ecology', 'cave') for p in (directory / kind).glob('*.json')}
-        expected.update('minecraft:' + name for name in (
-            'ocean', 'warm_ocean', 'lukewarm_ocean', 'cold_ocean', 'frozen_ocean', 'deep_ocean',
-            'deep_lukewarm_ocean', 'deep_cold_ocean', 'deep_frozen_ocean', 'beach', 'snowy_beach',
-            'stony_shore', 'lush_caves', 'dripstone_caves', 'deep_dark'))
-        if palette != sorted(expected) or not data.get('biomeSource'):
-            print('Independent biome mismatch', sorted(set(palette) ^ expected), flush=True)
-            return 'invalid_independent_palette'
         stable.extend(['biomeSource', 'independentPalette'])
     if infinite:
         wet = {(s['x'], s['z']) for s in data['samples']}
         if data.get('samplePoints') != sample_points or any(tuple(p) not in wet for p in sample_points):
             return 'missing_requested_river_sample'
-        if (data['version'] != (11 if profile in (4, 5) else 10 if profile == 3 else 9) or data['naturalProfile'] != profile
+        if (data['version'] != {3: 10, 4: 11, 5: 11, 6: 12}.get(profile, 9) or data['naturalProfile'] != profile
                 or not data['structures'] or not data['crossings']
                 or not data['sharedCurves'] or not data['village']['support']
                 or len(data['village']['supportSites']) != data['village']['support']
@@ -156,7 +226,7 @@ def main():
     parser.add_argument('--seed', type=int, default=8984794872968810960)
     parser.add_argument('--scale', type=int, choices=range(1, 7), default=1)
     parser.add_argument('--infinite', action='store_true', help='Enable structures and test adjacent river tiles')
-    parser.add_argument('--biome-profile', type=int, choices=(1, 2, 3, 4, 5), default=1, help='Natural biome version for --infinite')
+    parser.add_argument('--biome-profile', type=int, choices=(1, 2, 3, 4, 5, 6), default=1, help='Natural biome version for --infinite')
     parser.add_argument('--window', type=int, nargs=4, metavar=('X', 'Z', 'NX', 'NZ'),
                         help='Minimum tile coordinates and tile counts for the infinite-world audit')
     parser.add_argument('--reverse', action='store_true', help='Request tiles in reverse order on first launch')
@@ -166,6 +236,10 @@ def main():
                         help='Require this exact lake low point, even outside the river window (profile 3)')
     parser.add_argument('--geology', type=int, nargs=2, metavar=('X', 'Z'), action='append', default=[],
                         help='Include a 3x3 chunk square around these block coordinates in the mineral census (max 4)')
+    parser.add_argument('--witness', type=int, nargs=3, metavar=('X', 'Y', 'Z'), action='append', default=[],
+                        help='Record blocks, fluid and current at initial and final ticks (max 32)')
+    parser.add_argument('--biome-survey', type=Path,
+                        help='Separate independent biome survey with control sites and optional search windows')
     parser.add_argument('--with-mod', action='append', default=[], help='Exact file name under the instance mods directory')
     parser.add_argument('--origin-x', type=int, help='Minimum world X in blocks (default -512 times scale)')
     parser.add_argument('--origin-z', type=int, help='Minimum world Z in blocks (default -1536 times scale)')
@@ -177,12 +251,24 @@ def main():
         parser.error('Use --window to select the infinite-world test area')
     if (args.window or args.reverse or args.sample) and not args.infinite:
         parser.error('--window, --reverse and --sample require --infinite')
-    if (args.lake or args.geology) and not (args.infinite and args.biome_profile >= 3):
-        parser.error('--lake and --geology require --infinite --biome-profile 3, 4 or 5')
+    if (args.lake or args.geology or args.witness) and not (args.infinite and args.biome_profile >= 3):
+        parser.error('--lake, --geology and --witness require --infinite --biome-profile 3, 4, 5 or 6')
+    if len(args.witness) > 32 or any(abs(n) > 29_990_000 for point in args.witness for n in point):
+        parser.error('Use valid world coordinates and no more than 32 witness points')
+    survey = None
+    if args.biome_survey:
+        if (not args.infinite or args.biome_profile < 3 or args.sample or args.geology or args.lake
+                or args.witness or args.reverse or args.window or
+                any(m.lower().startswith('terralith_') for m in args.with_mod)):
+            parser.error('--biome-survey requires an independent infinite world with no river test options')
+        args.biome_survey = args.biome_survey.resolve()
+        if not args.biome_survey.is_relative_to(ROOT) or not args.biome_survey.is_file():
+            parser.error('Survey plan must be a file in this workspace')
+        survey = survey_plan(args.biome_survey, args.seed)
     if len(args.geology) > 4 or any(abs(n) > 29_990_000 for pair in [args.lake or [], *args.geology] for n in pair):
         parser.error('Use valid world coordinates and no more than four additional geology points')
     if args.biome_profile >= 4 and (not args.infinite or any(m.lower().startswith('terralith_') for m in args.with_mod)):
-        parser.error('Profiles 4 and 5 require an independent infinite world')
+        parser.error('Profiles 4–6 require an independent infinite world')
     if args.infinite:
         args.window = args.window or [3, 0, 2, 2]
         if not all(1 <= n <= 6 for n in args.window[2:]) or args.window[2:] == [1, 1]:
@@ -213,7 +299,7 @@ def main():
                     any(_sha256(args.source / key) != value for key, value in inputs.items()
                         if key.startswith(('config/', 'terrain-diffusion-models/', 'mods/')))):
                 raise ValueError('Expected a new or identical unrun fixture')
-            if (args.infinite and args.biome_profile in (3, 4, 5)
+            if (args.infinite and args.biome_profile in (3, 4, 5, 6)
                     and not any(name.lower().startswith('terralith_') for name in mods)):
                 validate_preset(probe_preset(run, args.biome_profile, args.scale), args.biome_profile)
         else:
@@ -232,6 +318,10 @@ def main():
                 options.append('-PtdSurfaceLake=' + ','.join(map(str,args.lake)))
             if args.geology:
                 options.append('-PtdSurfaceGeology=' + ','.join(str(v) for point in args.geology for v in point))
+            if args.witness:
+                options.append('-PtdSurfaceWitness=' + ','.join(str(v) for point in args.witness for v in point))
+            if args.biome_survey:
+                options.append(f'-PtdBiomeSurvey={args.biome_survey}')
             if phase == 'fresh':
                 options.append('-PtdRiver.surface=true')
         elif phase == 'fresh':
@@ -242,9 +332,11 @@ def main():
                   lambda path: check(path, args.seed, phase, args.scale, args.infinite, args.biome_profile,
                                      args.sample, args.lake, args.geology,
                                      args.infinite and args.biome_profile >= 3
-                                     and not any(m.lower().startswith('terralith_') for m in mods)),
+                                     and not any(m.lower().startswith('terralith_') for m in mods),
+                                     args.witness, survey),
                   diagnostic_inputs=(HERE / 'java', HERE / 'probe.init.gradle', Path(__file__).resolve(),
-                                     HERE / 'realism_receipt.py', ROOT / 'tools/chunk_profile/independent.py'))
+                                     HERE / 'realism_receipt.py', ROOT / 'tools/chunk_profile/independent.py')
+                                    + ((args.biome_survey,) if survey else ()))
         code = run_suite(ROOT, family, [job], env)
         if code:
             return code

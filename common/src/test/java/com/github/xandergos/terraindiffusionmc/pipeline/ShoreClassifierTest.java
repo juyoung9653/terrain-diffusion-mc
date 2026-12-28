@@ -6,6 +6,17 @@ import java.util.Set;
 public final class ShoreClassifierTest {
     public static void main(String[] args) {
         independentShore();
+        for (int profile = 3; profile <= 6; profile++) {
+            for (float t : new float[]{-2, -1.5f, -1, 0, 2}) {
+                var site = EcologyClassifier.select(0, 0, 0, .04f, t, 360, 0,
+                        1, .5f, .04f, 0, 0, 0, true, 0, profile);
+                boolean snow = profile == 6 ? t <= -1.5f : t < 0;
+                require(site.terrainBiomeId() == (snow ? ShoreClassifier.SNOWY_BEACH : ShoreClassifier.BEACH),
+                        "shore climate profile=" + profile + " temperature=" + t);
+                require(ShoreClassifier.selectForProfile(0, 0, 0, .4f, t, .72f, 1, .5f, .4f, true, profile)
+                        == ShoreClassifier.STONY_SHORE, "rock has priority over climate");
+            }
+        }
         require(select(20, .05f, 20, .7f, 3, .5f, .05f) == ShoreClassifier.BEACH, "flat warm sand");
         require(select(20, .05f, -5, .7f, 3, .5f, .05f) == ShoreClassifier.SNOWY_BEACH, "cold sand");
         require(select(20, .4f, 20, .7f, 3, .5f, .2f) == ShoreClassifier.STONY_SHORE, "rocky coast");

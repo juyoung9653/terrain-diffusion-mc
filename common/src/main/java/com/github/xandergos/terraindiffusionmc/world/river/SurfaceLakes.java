@@ -1,8 +1,10 @@
 package com.github.xandergos.terraindiffusionmc.world.river;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.BitSet;
 import java.util.List;
+import java.util.TreeSet;
 
 /**
  * Bounded, outlet-aware lake model. A pit owns its search, independently of which
@@ -26,16 +28,19 @@ public final class SurfaceLakes {
                        int stageMeters, int sillMeters, int catchment, double storage,
                        double runoff, double rain, double evaporation, double recharge, double outflow) {}
 
-    public static final SurfaceLakes EMPTY = new SurfaceLakes(0, 0, 0, 1, new short[0], null, List.of());
+    private static final int[] NO_CUTS = new int[0];
+    public static final SurfaceLakes EMPTY = new SurfaceLakes(0, 0, 0, 1, new short[0], null, List.of(), NO_CUTS);
     private final int left, top, pitch, scale, chunkSide;
     private final short[] map;
     private final short[] backwater;
     private final byte[] moisture, deltas;
     private final BitSet chunks;
     private final List<Lake> lakes;
+    private final int[] cuts;
 
-    private SurfaceLakes(int x, int z, int side, int scale, short[] map, byte[] deltas, List<Lake> lakes) {
+    private SurfaceLakes(int x, int z, int side, int scale, short[] map, byte[] deltas, List<Lake> lakes, int[] cuts) {
         this.scale = scale;
+        this.cuts = cuts;
         left = x;
         top = z;
         pitch = side + 2 * INNER;
@@ -70,7 +75,7 @@ public final class SurfaceLakes {
     }
 
     List<Lake> lakes() { return lakes; }
-    long bytes() { return (long) map.length * (deltas == null ? 5 : 6) + chunks.size() / 8L; }
+    long bytes() { return (long) map.length * (deltas == null ? 5 : 6) + chunks.size() / 8L + cuts.length * 4L; }
 
     int delta(int x, int z) {
         if (deltas == null) return 0;
@@ -115,6 +120,8 @@ public final class SurfaceLakes {
         int i = iz * pitch + ix;
         int y = map[i];
         if (y > 0 && (scale == 1 || groundY <= y)) return y;
+        if (cuts.length != 0 && y > 0 && groundY == y + 1
+                && Arrays.binarySearch(cuts, blockIndex(i, x, z, scale)) >= 0) return y;
         // At high scale use all four contributors of the interpolation stencil.
         // Prevent a one-column leak at a diagonal valley or a dry cave entrance.
         int shore = 0;
@@ -130,29 +137,41 @@ public final class SurfaceLakes {
         return -shore;
     }
 
+    private static int blockIndex(int pixel, int x, int z, int scale) {
+        return (pixel * scale + Math.floorMod(z, scale)) * scale + Math.floorMod(x, scale);
+    }
+
     static SurfaceLakes plan(int x, int z, int side, int scale, InfiniteRiverPlanner.Terrain terrain) {
         return plan(x, z, side, scale, terrain, false);
     }
 
     static SurfaceLakes plan(int x, int z, int side, int scale, InfiniteRiverPlanner.Terrain terrain,
                              boolean deltas) {
+        return plan(x, z, side, scale, terrain, deltas, false);
+    }
+
+    static SurfaceLakes plan(int x, int z, int side, int scale, InfiniteRiverPlanner.Terrain terrain,
+                             boolean deltas, boolean connected) {
         if (side < 16 || side > 1024 || side % 16 != 0 || (x | z) % 16 != 0
                 || scale < 1 || scale > 6 || terrain.resolution() <= 0 || HALO > InfiniteRiverPlanner.HALO)
             throw new IllegalArgumentException("Invalid native lake window");
-        return new Fill(x, z, side, scale, terrain).run(deltas);
+        return new Fill(x, z, side, scale, terrain, connected).run(deltas);
     }
 
     private static final class Fill {
         private final int left, top, side, n, scale, pitch, resolution;
+        private final boolean connected;
         private final InfiniteRiverPlanner.Terrain terrain;
         private final short[] elevation, levels;
         private final byte[] parent;
         private final int[] offsets, visited, heap = new int[VISIT_LIMIT], cells = new int[VISIT_LIMIT];
         private final List<Lake> basins = new ArrayList<>();
+        private final TreeSet<Integer> cuts = new TreeSet<>();
         private final int[] runoffQueue = new int[(2 * (RADIUS + FLOW_STEPS) + 1) * (2 * (RADIUS + FLOW_STEPS) + 1)];
         private int length, stamp;
 
-        Fill(int x, int z, int side, int scale, InfiniteRiverPlanner.Terrain terrain) {
+        Fill(int x, int z, int side, int scale, InfiniteRiverPlanner.Terrain terrain, boolean connected) {
+            this.connected = connected;
             this.terrain = terrain;
             this.side = side;
             this.scale = scale;
@@ -192,7 +211,8 @@ public final class SurfaceLakes {
             // to the same water block, but only the highest pool is visible at its pit.
             for (int k = 0; k < levels.length; k++)
                 if (levels[k] > 0) levels[k] = (short) (SEA + levels[k] * scale / resolution);
-            return new SurfaceLakes(left + HALO, top + HALO, side, scale, levels, fans, basins);
+            return new SurfaceLakes(left + HALO, top + HALO, side, scale, levels, fans, basins,
+                    cuts.isEmpty() ? NO_CUTS : cuts.stream().mapToInt(Integer::intValue).toArray());
         }
 
         // Each dry pixel has a unique downstream path. Follow it backwards only
@@ -375,6 +395,94 @@ public final class SurfaceLakes {
             return tail;
         }
 
+        // Hydrology works on eight neighbours, but water blocks must share a face.
+        // Project only after balance, so a raster corner never adds rainfall or storage.
+        // Work on the pit's entire footprint before cropping it to a region.
+        private int shoreline(int low, int out, int stage, int area) {
+            int wet = ++stamp, bridge = ++stamp, seen = ++stamp, joined = ++stamp;
+            for (int k = 0; k < area; k++) visited[cells[k]] = wet;
+            int water = stage * scale / resolution;
+            boolean hasBridge = false;
+            for (int k = 0; k < area; k++) {
+                int i = cells[k];
+                for (int dx = -1; dx <= 1; dx += 2) {
+                    int a = i + dx, b = i + n;
+                    if (visited[b + dx] != wet || visited[a] >= wet || visited[b] >= wet) continue;
+                    // Lower a dry corner only if it rounds to the same block as the
+                    // water. Never trench through a ridge or cut the spill sill.
+                    int join = a == out || b != out && less(b, a) ? b : a;
+                    if (elevation[join] * scale / resolution == water) {
+                        visited[join] = bridge;
+                        hasBridge = true;
+                    }
+                }
+            }
+            // A steep corner may have no safe cut. Retain the four-connected pool
+            // containing the low point and reject isolated fragments and tiny pools.
+            int tail = 1, count = 1;
+            runoffQueue[0] = low;
+            visited[low] = seen;
+            for (int head = 0; head < tail; head++) {
+                for (int d : offsets) {
+                    if (Math.abs(d) != 1 && Math.abs(d) != n) continue;
+                    int j = runoffQueue[head] + d;
+                    if (visited[j] != wet && visited[j] != bridge) continue;
+                    if (visited[j] == wet) count++;
+                    visited[j] = visited[j] == bridge ? joined : seen;
+                    runoffQueue[tail++] = j;
+                }
+            }
+            if (count < MIN_AREA) return 0;
+            if (scale > 1 && hasBridge) for (int k = 0; k < tail; k++) {
+                int i = runoffQueue[k];
+                if (visited[i] == joined) checkBridge(i, seen, water);
+            }
+            return tail;
+        }
+
+        private record Cut(int x, int z, int metres) {}
+
+        // A low native bridge can still meet its neighbour diagonally after
+        // interpolation. Inspect just their shared edge, never a scaled area.
+        // Store at most one repaired block per bridge, inside the accepted pool.
+        private void checkBridge(int i, int seen, int water) {
+            Cut best = null;
+            for (int d : offsets) {
+                if ((Math.abs(d) != 1 && Math.abs(d) != n) || visited[i+d] != seen) continue;
+                int dx = x(i+d) - x(i), dz = z(i+d) - z(i);
+                int bx = x(i)*scale + (dx > 0 ? scale-1 : 0);
+                int bz = z(i)*scale + (dz > 0 ? scale-1 : 0);
+                int prevA = 0, prevB = 0;
+                Cut gap = null;
+                for (int k = 0; k < scale; k++) {
+                    int x = bx + k*Math.abs(dz), z = bz + k*Math.abs(dx);
+                    int a = SurfaceRiverTerrain.interpolate(elevation, left, top, n, x, z, scale);
+                    int b = SurfaceRiverTerrain.interpolate(elevation, left, top, n, x+dx, z+dz, scale);
+                    boolean wetA = height(a) <= water, wetB = height(b) <= water;
+                    if (wetA && wetB) { gap = null; break; }
+                    // No facing pair was wet, so only opposite corners can meet.
+                    if (k > 0 && (wetA && height(prevB) <= water || wetB && height(prevA) <= water)) {
+                        int ax = x - Math.abs(dz), az = z - Math.abs(dx);
+                        Cut previous = wetA ? new Cut(ax,az,prevA) : new Cut(ax+dx,az+dz,prevB);
+                        Cut current = wetA ? new Cut(x+dx,z+dz,b) : new Cut(x,z,a);
+                        Cut lower = current.metres < previous.metres ? current : previous;
+                        if (height(lower.metres) == water+1 && (gap == null || lower.metres < gap.metres))
+                            gap = lower;
+                    }
+                    prevA = a;
+                    prevB = b;
+                }
+                if (gap != null && (best == null || gap.metres < best.metres)) best = gap;
+            }
+            if (best == null) return;
+            int col = Math.floorDiv(best.x,scale) - left - HALO + INNER;
+            int row = Math.floorDiv(best.z,scale) - top - HALO + INNER;
+            if (col >= 0 && row >= 0 && col < pitch && row < pitch)
+                cuts.add(blockIndex(row*pitch + col, best.x, best.z, scale));
+        }
+
+        private int height(int metres) { return (int) (metres / ((float) resolution / scale)); }
+
         private void balance(int low, int out, int sill, int area) {
             int stage = sill;
             Budget budget = supply(area, stage);
@@ -397,10 +505,12 @@ public final class SurfaceLakes {
             // Discard sub-block ponds. Carving a flat one-block pit for each of
             // these would turn small variations in the model into artificial pools.
             if (surface <= SEA + elevation[low] * scale / resolution) return;
+            int projected = connected ? shoreline(low, out, stage, area) : area;
+            int[] footprint = connected ? runoffQueue : cells;
             int localOrigin = HALO - INNER;
             boolean inside = false;
-            for (int k = 0; k < area; k++) {
-                int col = cells[k] % n - localOrigin, row = cells[k] / n - localOrigin;
+            for (int k = 0; k < projected; k++) {
+                int col = footprint[k] % n - localOrigin, row = footprint[k] / n - localOrigin;
                 if (col >= 0 && row >= 0 && col < pitch && row < pitch) {
                     int pos = row * pitch + col;
                     levels[pos] = (short) Math.max(stage, levels[pos]);

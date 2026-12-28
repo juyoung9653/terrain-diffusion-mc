@@ -107,7 +107,7 @@ public final class BiomeVisualReview {
                     .invoke(null, level.getChunkSource().getGenerator().getBiomeSource());
             if (source == null) throw new IllegalStateException("missing TD overworld biome source");
             actualProfile = (int) source.getClass().getMethod("naturalTerrainProfile").invoke(source);
-            if ((actualProfile != 1 && (actualProfile < 3 || actualProfile > 5)) || actualProfile != document.get("previewProfile").getAsInt())
+            if ((actualProfile != 1 && (actualProfile < 3 || actualProfile > 6)) || actualProfile != document.get("previewProfile").getAsInt())
                 throw new IllegalStateException("unexpected active TD biome profile " + actualProfile);
             if (document.has("undergroundSites"))
                 independent = independentAudit(server, level, document, source);

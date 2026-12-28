@@ -6,6 +6,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.WorldGenLevel;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.RotatedPillarBlock;
@@ -62,25 +63,26 @@ final class ForestLayers {
         return true;
     }
 
-    static boolean windPrunedSpruce(WorldGenLevel level, BlockPos root, float variant, boolean independent) {
+    static boolean windPrunedSpruce(WorldGenLevel level, BlockPos root, float variant, boolean independent,
+                                    CanopyPolicy.Crown crown) {
         int height = CanopyPolicy.shortSpruceHeight(variant);
         if (level.isOutsideBuildHeight(root.above(height + 1))) return false;
         // Only independent forests can grow above buried structures. Keep the
         // conservative chunk-wide guard on neighbouring chunks and legacy worlds.
         var pieces = independent ? protectedPieces(level, root) : null;
         for (int dx = -1; dx <= 2; dx++) for (int dz = -1; dz <= 1; dz++) {
-            BlockPos base = root.offset(dx, 0, dz);
+            BlockPos base = root.offset(crown.x(dx, dz), 0, crown.z(dx, dz));
             if (!clear(level, root, base, dx == 0 && dz == 0 ? 0 : 1, height + 1, pieces)) return false;
         }
         for (int y = 0; y < height; y++)
             if (!level.setBlock(root.above(y), Blocks.SPRUCE_LOG.defaultBlockState(), 2)) return y > 0;
-        // The west side is pruned short. Each leaf has a face-connected route to a log.
+        // Each leaf has a face-connected route to a log, including after rotation.
         for (int y = 1; y <= height + 1; y++) {
             int fromTop = height - y;
             for (int dx = -1; dx <= 2; dx++) for (int dz = -1; dz <= 1; dz++) {
-                int distance = CanopyPolicy.shortSpruceLeaf(dx, dz, fromTop);
+                int distance = crown.leaf(dx, dz, fromTop);
                 if (distance == 0) continue;
-                level.setBlock(root.offset(dx, y, dz), Blocks.SPRUCE_LEAVES.defaultBlockState()
+                level.setBlock(root.offset(crown.x(dx, dz), y, crown.z(dx, dz)), Blocks.SPRUCE_LEAVES.defaultBlockState()
                         .setValue(LeavesBlock.DISTANCE, distance), 2);
             }
         }
@@ -88,8 +90,8 @@ final class ForestLayers {
     }
 
     /** Only read crowns already placed in the decorated chunk. Neighbour chunks may still lack trees.
-     * Normalise the clipped stencil at edges. Shrubs and new saplings are below the canopy cutoff. */
-    private static float shade(WorldGenLevel level, BlockPos pos) {
+     * Shrubs and new saplings are below the canopy cutoff. */
+    private static float shade(WorldGenLevel level, BlockPos pos, Sample climate, boolean estimateEdges) {
         int x = pos.getX(), z = pos.getZ(), shaded = 0, count = 0;
         for (int i = 0; i < 5; i++) {
             int px = x + (i == 1 ? -2 : i == 2 ? 2 : 0);
@@ -101,24 +103,27 @@ final class ForestLayers {
             if (top >= pos.getY() + 2 && level.getBlockState(new BlockPos(px, top, pz)).is(BlockTags.LEAVES))
                 shaded += weight;
         }
-        return (float) shaded / count;
+        return ForestFloor.shade(shaded, count, climate.treeCover(), estimateEdges);
     }
 
     static GroundcoverKind colony(WorldGenLevel level, BlockPos pos, String biome, NaturalEcology.SurfaceSample surface,
-                                  int scale, GroundcoverKind kind) {
+                                  int scale, GroundcoverKind kind, boolean estimateEdges) {
         Sample sample = surface.climate();
         float slide = surface.trace().slide();
         if (slide <= .20f && (sample.treeCover() < .26f || sample.moisture() < .55f)) return kind;
         int x = pos.getX(), z = pos.getZ();
         long seed = level.getSeed();
-        var choice = ForestFloor.colony(kind, sample, shade(level, pos), slide,
+        var choice = ForestFloor.colony(kind, sample, shade(level, pos, sample, estimateEdges), slide,
                 slide > .20f ? Habitat.maturity(seed, x, z, scale) : 0,
                 ForestFloor.draw(seed, x, z, 0x4C49474854L));
         return choice == GroundcoverKind.NONE || PlantHabitat.allows(biome, choice) ? choice : kind;
     }
 
-    static boolean decorate(WorldGenLevel level, BlockPos pos, Sample s, int scale, boolean layered, float slide,
+    static boolean decorate(WorldGenLevel level, BlockPos pos, NaturalEcology.SurfaceSample surface,
+                            int scale, boolean layered, boolean mixed,
                             List<EcoSurfaceFeature.StructureProtection> structures) {
+        Sample s = surface.climate();
+        float slide = surface.trace().slide();
         if (s.treeCover() < .26f || s.moisture() < .55f || s.temperature() < -5) return false;
         int x = pos.getX(), z = pos.getZ();
         long seed = level.getSeed();
@@ -135,11 +140,14 @@ final class ForestLayers {
             float roll = ForestFloor.draw(seed, x, z, 0x534E414753L);
             // No combination of wood probabilities exceeds 0.062. Avoid canopy probes for other columns.
             if (roll < .062f && level.getFluidState(pos.below()).isEmpty()) {
-                var wood = ForestFloor.wood(s, shade(level, pos), age, slide, roll);
+                var wood = ForestFloor.wood(s, shade(level, pos, s, mixed), age, slide, roll);
+                var species = mixed && wood != ForestFloor.Wood.NONE
+                        ? ForestFloor.recruit(s, surface.elevation(), surface.hillslope(), age, seed, x, z, scale)
+                        : legacyWood(s);
                 boolean placed = switch (wood) {
-                    case YOUNG -> seedling(level, pos, s, structures);
-                    case SNAG -> snag(level, pos, s, structures);
-                    case NURSE_LOG -> windthrow(level, pos, s, structures, true);
+                    case YOUNG -> seedling(level, pos, species, structures);
+                    case SNAG -> snag(level, pos, species, structures);
+                    case NURSE_LOG -> windthrow(level, pos, species, structures, true);
                     case NONE -> false;
                 };
                 if (placed) return true;
@@ -147,7 +155,7 @@ final class ForestLayers {
         }
         if (s.slope() < .19f && coordinateChance(seed, x, z, 0x44454144574FL,
                 .012f * s.treeCover() * (1 - age) * (1 - age))
-                && windthrow(level, pos, s, structures, false)) return true;
+                && windthrow(level, pos, legacyWood(s), structures, false)) return true;
         int canopy = level.getHeight(Heightmap.Types.MOTION_BLOCKING, x, z);
         if (canopy < pos.getY() + 3 || !level.getBlockState(new BlockPos(x, canopy - 1, z)).is(BlockTags.LEAVES))
             return changed;
@@ -182,29 +190,49 @@ final class ForestLayers {
         return false;
     }
 
-    private static boolean seedling(WorldGenLevel level, BlockPos pos, Sample s,
+    private static CanopyPolicy.Form legacyWood(Sample s) {
+        return s.temperature() < 7 ? CanopyPolicy.Form.SPRUCE : s.temperature() > 21
+                ? CanopyPolicy.Form.JUNGLE : CanopyPolicy.Form.OAK;
+    }
+
+    private static boolean seedling(WorldGenLevel level, BlockPos pos, CanopyPolicy.Form species,
                                     List<EcoSurfaceFeature.StructureProtection> structures) {
         if (!level.getBlockState(pos.below()).is(BlockTags.DIRT) || level.getBlockState(pos.below()).is(Blocks.MUD)
                 || !level.getFluidState(pos.below()).isEmpty() || level.isOutsideBuildHeight(pos.above())
                 || !clear(level, pos, pos, 0, 1, structures)) return false;
-        var plant = (s.temperature() < 7 ? Blocks.SPRUCE_SAPLING : s.temperature() > 21
-                ? Blocks.JUNGLE_SAPLING : Blocks.OAK_SAPLING).defaultBlockState();
-        return plant.canSurvive(level, pos) && level.setBlock(pos, plant, 2);
+        var plant = switch (species) {
+            case SPRUCE, SHORT_SPRUCE, PINE, GIANT_SPRUCE -> Blocks.SPRUCE_SAPLING;
+            case JUNGLE, OPEN_JUNGLE, GIANT_JUNGLE -> Blocks.JUNGLE_SAPLING;
+            case BIRCH -> Blocks.BIRCH_SAPLING;
+            case ACACIA -> Blocks.ACACIA_SAPLING;
+            default -> Blocks.OAK_SAPLING;
+        };
+        var state = plant.defaultBlockState();
+        return state.canSurvive(level, pos) && level.setBlock(pos, state, 2);
     }
 
-    private static boolean snag(WorldGenLevel level, BlockPos pos, Sample s,
+    private static Block log(CanopyPolicy.Form species) {
+        return switch (species) {
+            case SPRUCE, SHORT_SPRUCE, PINE, GIANT_SPRUCE -> Blocks.SPRUCE_LOG;
+            case JUNGLE, OPEN_JUNGLE, GIANT_JUNGLE -> Blocks.JUNGLE_LOG;
+            case BIRCH -> Blocks.BIRCH_LOG;
+            case ACACIA -> Blocks.ACACIA_LOG;
+            default -> Blocks.OAK_LOG;
+        };
+    }
+
+    private static boolean snag(WorldGenLevel level, BlockPos pos, CanopyPolicy.Form species,
                                List<EcoSurfaceFeature.StructureProtection> structures) {
         int height = 2 + (int) (3 * ForestFloor.draw(level.getSeed(), pos.getX(), pos.getZ(), 0x534E414748L));
         if (level.isOutsideBuildHeight(pos.above(height)) || !clear(level, pos, pos, 0, height, structures))
             return false;
-        var trunk = (s.temperature() < 7 ? Blocks.SPRUCE_LOG : s.temperature() > 21
-                ? Blocks.JUNGLE_LOG : Blocks.OAK_LOG).defaultBlockState();
+        var trunk = log(species).defaultBlockState();
         for (int i = 0; i < height; i++)
             if (!level.setBlock(pos.above(i), trunk, 2)) return i > 0;
         return true;
     }
 
-    private static boolean windthrow(WorldGenLevel level, BlockPos start, Sample s,
+    private static boolean windthrow(WorldGenLevel level, BlockPos start, CanopyPolicy.Form species,
                                      List<EcoSurfaceFeature.StructureProtection> structures, boolean nurse) {
         long roll = FeatureEcologyMath.decorationSeed(level.getSeed(), start.getX(), start.getZ(), 0x4C4F47L);
         Direction direction = (roll & 3) == 0 ? Direction.SOUTH : Direction.EAST;
@@ -231,8 +259,7 @@ final class ForestLayers {
                 if (!level.getChunk(part).getAllReferences().isEmpty()) return false;
             } else if (EcoSurfaceFeature.intersectsStructureEnvelope(structures, part)) return false;
         }
-        var log = (s.temperature() < 7 ? Blocks.SPRUCE_LOG : s.temperature() > 21
-                ? Blocks.JUNGLE_LOG : Blocks.OAK_LOG).defaultBlockState()
+        var log = log(species).defaultBlockState()
                 .setValue(RotatedPillarBlock.AXIS, direction.getAxis());
         for (int i = 0; i < length; i++) {
             BlockPos part = start.relative(direction, i);
@@ -250,7 +277,7 @@ final class ForestLayers {
             BlockPos side = start.relative(direction, length / 2).relative(direction.getClockWise());
             if ((side.getX() >> 4) == (start.getX() >> 4) && (side.getZ() >> 4) == (start.getZ() >> 4)
                     && biome.equals(EcoGroundcoverFeature.ecologyPath(level, side)))
-                seedling(level, side, s, structures);
+                seedling(level, side, species, structures);
         }
         return true;
     }

@@ -10,6 +10,38 @@ import com.github.xandergos.terraindiffusionmc.world.ecology.FeatureEcologyMath.
 import com.github.xandergos.terraindiffusionmc.world.ecology.FeatureEcologyMath.SurfaceMaterial;
 
 public final class NatureTest {
+    private static void forestEdges() {
+        // Hold the six-point stencil fixed, replacing only the missing neighbour measurements.
+        for (int n = 0; n <= 6; n++) {
+            assert ForestFloor.shade(n, 6, .8f, true) == n / 6f;
+            for (int m = Math.max(n, 4); m <= 6; m++) assert ForestFloor.shade(n, m, .8f, false) == (float) n / m;
+        }
+        for (float cover : new float[]{.26f, .5f, .80f, .95f}) {
+            float light = ForestFloor.shade(0, 4, cover, true);
+            float dark = ForestFloor.shade(4, 4, cover, true);
+            assert light > 0 && light <= 2f / 6 && dark >= 4f / 6 && dark < 1;
+        }
+        long seed = 8984794872968810960L;
+        var cool = new Sample(14, .8f, 6.25f, 1.3f, .12f);
+        var frost = new Sample(12, .85f, -4, 1.3f, .12f);
+        int birch = 0, spruce = 0, oak = 0;
+        for (int x = 1568; x < 1632; x++) for (int z = 112; z < 176; z++) {
+            float age = Habitat.maturity(seed, x, z, 1);
+            var tree = ForestFloor.recruit(cool, 1150, Hillslope.FLAT, age, seed, x, z, 1);
+            assert tree == ForestFloor.recruit(cool, 1150, Hillslope.FLAT, age, seed, x, z, 1);
+            switch (tree) {
+                case BIRCH -> birch++;
+                case SPRUCE, SHORT_SPRUCE, GIANT_SPRUCE, PINE -> spruce++;
+                case OAK, SPREADING_OAK -> oak++;
+                default -> throw new AssertionError(tree);
+            }
+            var winter = ForestFloor.recruit(frost, 1150, Hillslope.FLAT, age, seed, x, z, 1);
+            assert winter == Form.SPRUCE || winter == Form.SHORT_SPRUCE || winter == Form.PINE || winter == Form.GIANT_SPRUCE;
+        }
+        assert birch > 0 && spruce > 0 && oak > 0;
+        System.out.printf("Cool stand candidates per 4096: birch=%d spruce=%d oak=%d%n", birch, spruce, oak);
+    }
+
     private static void forestFloor() {
         Sample forest = new Sample(13, .9f, 12, 1.42f, .12f);
         var grass = GroundcoverKind.GRASS;
@@ -168,6 +200,7 @@ public final class NatureTest {
     }
 
     public static void main(String[] args) {
+        forestEdges();
         forestFloor();
         regionalForest();
         assert CanopyPolicy.shortSpruceHeight(0) == 3 && CanopyPolicy.shortSpruceHeight(.99f) == 5;

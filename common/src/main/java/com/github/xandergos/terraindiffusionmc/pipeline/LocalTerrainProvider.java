@@ -472,8 +472,8 @@ public final class LocalTerrainProvider {
     public static void init(long seed, boolean independentBiomes) {
         LocalTerrainProvider provider = getInstance();
         int profile = WorldScaleManager.naturalTerrainProfile();
-        if (independentBiomes && (profile < 3 || profile > 5))
-            throw new IllegalArgumentException("Independent biomes require profile 3 to 5");
+        if (independentBiomes && (profile < 3 || profile > 6))
+            throw new IllegalArgumentException("Independent biomes require profile 3 to 6");
         try {
             provider.scope.submit(() -> {
                 provider.pipeline.setSeed(seed, profile);
@@ -662,10 +662,10 @@ public final class LocalTerrainProvider {
 
     public static PreviewSession createPreviewSession(long seed, int scale, int naturalTerrainProfile,
                                                        boolean independentBiomes) {
-        if (naturalTerrainProfile < 0 || naturalTerrainProfile > 5)
+        if (naturalTerrainProfile < 0 || naturalTerrainProfile > 6)
             throw new IllegalArgumentException("Unknown natural terrain profile " + naturalTerrainProfile);
         if (independentBiomes && naturalTerrainProfile < 3)
-            throw new IllegalArgumentException("Independent biomes require profile 3 to 5");
+            throw new IllegalArgumentException("Independent biomes require profile 3 to 6");
         return new PreviewSession(seed, WorldScaleManager.clampScale(scale), naturalTerrainProfile, independentBiomes);
     }
 
@@ -1713,7 +1713,8 @@ public final class LocalTerrainProvider {
                     shore.waterDistanceBlocks(index), shore.openWaterFraction(index), shore.reliefSlope(index),
                     shore.valleyPotential(index), shore.marinePotential(index), shore.alpineRelief(index),
                     independentBiomes, naturalTerrainProfile >= 4
-                            ? EcologyClassifier.sunExposure(paddedElevation, index + 2 * r + w + 3, w + 2, metersPerBlock) : 0);
+                            ? EcologyClassifier.sunExposure(paddedElevation, index + 2 * r + w + 3, w + 2, metersPerBlock) : 0,
+                    naturalTerrainProfile);
             var sample = selection.sample();
             biomes[index] = (short) sample.biomeId(); terrain[index] = selection.terrainBiomeId();
             cover[index] = sample.treeCover(); temperature[index] = sample.temperature();
@@ -1724,16 +1725,13 @@ public final class LocalTerrainProvider {
             short original = data.heightmap[r][c];
             // Existing ocean profiles are untouched: the wetland policy admits only land.
             int boundary = original >= 0 ? 63 + (int) (original / metersPerBlock) : 62;
-            // The original wetland climate is a terrain input. Keep its cuts and water
-            // planes stable even where the new atmosphere changes habitat or shore ownership.
             var drainage = selection;
             if (independentBiomes && elevation[index] >= 0
                     && (shore.valleyPotential(index) > 0 || shore.marinePotential(index) > 0)) {
-                drainage = EcologyClassifier.classify(x, z, elevation[index], slopes[index],
+                drainage = EcologyClassifier.drainage(selection, naturalTerrainProfile, x, z, elevation[index], slopes[index],
                         broad.temperature(), broad.precipitation(), broad.elevation(),
                         shore.waterDistanceBlocks(index), shore.openWaterFraction(index), shore.reliefSlope(index),
-                        shore.valleyPotential(index), shore.marinePotential(index), shore.alpineRelief(index), true,
-                        EcologyClassifier.localTemperature(elevation[index], broad.temperature(), broad.elevation()));
+                        shore.valleyPotential(index), shore.marinePotential(index), shore.alpineRelief(index));
             }
             var shaped = WetlandTerrain.shape(original, boundary, drainage.sample(), drainage.terrainBiomeId(),
                     x, z, seed, metersPerBlock, shore.wetlandTerrain(), c, r);

@@ -43,6 +43,7 @@ public final class SurfaceRiverProbe {
     private static final java.util.Set<BlockPos> centers = new java.util.HashSet<>();
     private static Map<BlockPos, Integer> expected;
     private static RealismAudit realism;
+    private static BiomeSurvey biomeSurvey;
     private static int tickingTicks, elapsed;
     private static ItemEntity item;
     private static Vec3 origin, direction;
@@ -71,6 +72,12 @@ public final class SurfaceRiverProbe {
                         .map(b -> b.unwrapKey().orElseThrow().location().toString()).sorted().toList());
             }
             report.put("structures", level.getServer().getWorldData().worldGenOptions().generateStructures());
+            String surveyFile = System.getProperty("td.biomeSurvey");
+            if (surveyFile != null) {
+                if (td == null || !td.independentBiomes()) throw new AssertionError("independent biomes required");
+                biomeSurvey = BiomeSurvey.begin(level, report, surveyFile);
+                return;
+            }
             String window = System.getProperty("td.surfaceWindow");
             if (window != null) {
                 Thread.ofPlatform().daemon().name("td-river-tile-audit").start(() -> {
@@ -215,9 +222,13 @@ public final class SurfaceRiverProbe {
     }
 
     @SubscribeEvent public static void tick(ServerTickEvent.Post event) {
-        if (target == null) return;
+        if (target == null && biomeSurvey == null) return;
         var level = event.getServer().overworld();
         try {
+            if (biomeSurvey != null) {
+                if (biomeSurvey.tick(level)) finish(level, null);
+                return;
+            }
             if (++elapsed > 2400) throw new AssertionError("chunk tick timeout");
             for (var pos : sites) if (!level.getChunkSource().isPositionTicking(pos.toLong())
                     || !level.isPositionEntityTicking(new BlockPos(pos.getMiddleBlockX(), 64, pos.getMiddleBlockZ()))) return;
@@ -262,6 +273,14 @@ public final class SurfaceRiverProbe {
 
     private static void finish(ServerLevel level, Throwable failure) {
         var server = level.getServer();
+        if (biomeSurvey != null) {
+            try { biomeSurvey.close(level); }
+            catch (Throwable error) {
+                if (failure == null) failure = error;
+                else failure.addSuppressed(error);
+            }
+            biomeSurvey = null;
+        }
         try {
             if (item != null && !item.isRemoved()) item.discard();
             for (var pos : forced) level.setChunkForced(pos.x, pos.z, false);

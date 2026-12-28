@@ -231,6 +231,21 @@ public final class SurfaceRiverAtlasTest {
                 assert expected.getMessage().contains("Mismatched infinite river data");
             }
         }
+        var joined = new SurfaceRiverTiles.Settings(SETTINGS.seed(), 1, 1, 30, 6);
+        Path connectedDirectory = root.resolve("connected");
+        for (boolean fresh : new boolean[]{true, false}) {
+            var tiles = new SurfaceRiverTiles(connectedDirectory, joined, source, fresh);
+            assert tiles.version == 12;
+            tiles.get(0, 0);
+            assert fresh || tiles.generated == 0;
+            try {
+                new SurfaceRiverTiles(fresh ? cliffDirectory : connectedDirectory,
+                        fresh ? joined : cliffs, source, false);
+                throw new AssertionError("v11 and v12 cannot share a world");
+            } catch (IOException expected) {
+                assert expected.getMessage().contains("Mismatched infinite river data");
+            }
+        }
         // An existing profile-3 marker keeps its old drainage algorithm.
         var saved = root.resolve("p3-before-lakes");
         new SurfaceRiverTiles(saved, settings, source, true);

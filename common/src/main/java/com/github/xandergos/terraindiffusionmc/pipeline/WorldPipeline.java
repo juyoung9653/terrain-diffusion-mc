@@ -122,7 +122,7 @@ public final class WorldPipeline implements AutoCloseable {
     private WorldPipeline(long seed, PipelineModels models, boolean ownsModels, boolean river, int profile) {
         this.seed = seed;
         this.terrainProfile = profile;
-        this.realistic = profile >= 3 && profile <= 5;
+        this.realistic = profile >= 3 && profile <= 6;
         this.models = models;
         this.ownsModels = ownsModels;
         this.river = river;
@@ -177,7 +177,7 @@ public final class WorldPipeline implements AutoCloseable {
     }
 
     public void setSeed(long newSeed, int naturalTerrainProfile) {
-        boolean nextRealistic = naturalTerrainProfile >= 3 && naturalTerrainProfile <= 5;
+        boolean nextRealistic = naturalTerrainProfile >= 3 && naturalTerrainProfile <= 6;
         if (newSeed == seed && terrainProfile == naturalTerrainProfile) return;
         SyntheticMapFactory next = new SyntheticMapFactory(newSeed, nextRealistic);
         discardRiverInputs();
@@ -703,7 +703,7 @@ public final class WorldPipeline implements AutoCloseable {
         }
         return new RealisticTerrain.Input(seed, j1, i1, j2 - j1, i2 - i1,
                 WorldPipelineModelConfig.nativeResolution(), elevation, temperature, rain,
-                terrainProfile >= 4, terrainProfile == 5);
+                terrainProfile >= 4, terrainProfile >= 5);
     }
 
     /**

@@ -1,4 +1,4 @@
-"""Shared checks for newly generated infinite profile-3/4/5 surface-river worlds."""
+"""Shared checks for newly generated infinite profile-3/4/5/6 surface-river worlds."""
 from collections import Counter
 import json
 
@@ -33,8 +33,8 @@ def probe_preset(run, profile, scale):
 
 def validate(data):
     """Both phases must independently contain the measured blocks, even when counts are zero."""
-    require((data["version"], data["naturalProfile"]) in ((10, 3), (11, 4), (11, 5)) and data["tickingTicks"] >= 100,
-            "설정 3에는 강 버전 10, 설정 4와 5에는 강 버전 11로 100틱을 검사한 자료가 필요합니다.")
+    require((data["version"], data["naturalProfile"]) in ((10, 3), (11, 4), (11, 5), (12, 6)) and data["tickingTicks"] >= 100,
+            "설정 3에는 강 버전 10, 설정 4와 5에는 강 버전 11, 설정 6에는 강 버전 12로 100틱을 검사한 자료가 필요합니다.")
     require(data["stillWaterInRiverChunks"] >= 0, "호수와 강을 분리한 수치가 없습니다.")
     sites = {tuple(pair) for pair in data["geologySites"]}
     required = {tuple(pair) for pair in data["sites"]}

@@ -225,7 +225,7 @@ def same(left, right, keys, where):
 
 def realism_keys(data):
     keys = [key for key in REALISM_KEYS if key in data]
-    if data['version'] == 11:
+    if data['version'] in (11, 12):
         keys.append('surfaceCensus')
     return keys
 
@@ -272,9 +272,9 @@ def read_realism(world, data):
                             witnesses[material] = [x, y, z]
         require(found == Counter(row['ores'] | row['minerals']) and witnesses == row['witnesses'],
                 f'저장한 지하 광물 수 또는 표본 위치 불일치 {cx}, {cz}')
-        if data['version'] == 11:
+        if data['version'] in (11, 12):
             count_surface(c, row, surface)
-    if data['version'] == 11:
+    if data['version'] in (11, 12):
         require(dict(surface) == data['surfaceCensus']['blocks'], '저장한 지표 블록 수 불일치')
         summary['savedSurface'] = dict(columns=len(data['geology'])*256, blocks=dict(surface))
     if data['lakeFound']:
@@ -376,7 +376,7 @@ def audit(run, downstream=()):
     fresh, first = receipt(run, 'fresh', digest(manifest))
     restart, last = receipt(run, 'restart', digest(manifest))
     same(first, last, ('sourceFingerprint', 'diagnosticInputsSha256'), '재접속 소스')
-    require(restart.get('version') in range(3, 12) and restart['structures'] and restart['sharedCurves'] > 0
+    require(restart.get('version') in range(3, 13) and restart['structures'] and restart['sharedCurves'] > 0
             and restart['plannedWetColumns'] == len(restart['samples']) and restart['metrics']['tilesLoaded'] > 0,
             '이 검사는 구조물을 켠 무한 하천의 새 월드 및 재접속 성공 자료가 필요합니다.')
     same(restart, inputs, ('seed', 'scale', 'naturalProfile'), '월드 입력')

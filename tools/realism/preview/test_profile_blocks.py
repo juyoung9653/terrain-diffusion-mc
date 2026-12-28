@@ -1,5 +1,6 @@
 """Small offline checks for the saved-profile extractor. No game files required."""
 from pathlib import Path
+import json
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -10,6 +11,32 @@ from tools.realism.preview import profile_blocks as blocks
 
 
 class ProfileBlocksTest(unittest.TestCase):
+    def test_archived_mods_require_matching_fixture_and_intact_objects(self):
+        from tools.probe_storage import GUARD, RUNTIME_ARCHIVE_SCHEMA
+        from tools.runtime_inputs import object_path
+        with tempfile.TemporaryDirectory() as tmp, patch.object(blocks, 'ROOT', Path(tmp)):
+            run = blocks.ROOT / 'build/structure-density/closed'
+            (run / 'mods').mkdir(parents=True)
+            source = run / 'original'
+            source.write_bytes(b'mod')
+            digest = blocks.sha256(source)
+            row = dict(path='mods/sample.jar', bytes=3, sha256=digest, mtime_ns=10, pool='runtime-objects')
+            manifest = dict(mods=['sample.jar'], sha256={row['path']:digest})
+            marker = dict(schema=RUNTIME_ARCHIVE_SCHEMA, kind='probe-input-archive',
+                          fixture=run.relative_to(blocks.ROOT).as_posix(), runtime_inputs=[row])
+            (run / GUARD).write_text(json.dumps(marker))
+            backup = object_path(blocks.ROOT, row, write=True)
+            backup.parent.mkdir(parents=True)
+            backup.write_bytes(source.read_bytes())
+            blocks._check_mods(run, manifest)
+            backup.write_bytes(b'bad')
+            with self.assertRaises(ValueError):
+                blocks._check_mods(run, manifest)
+            backup.write_bytes(source.read_bytes())
+            (run / GUARD).write_text(json.dumps(dict(marker, fixture='elsewhere')))
+            with self.assertRaises(ValueError):
+                blocks._check_mods(run, manifest)
+
     def test_optional_mods_must_match_the_recorded_list_and_hashes(self):
         with tempfile.TemporaryDirectory() as tmp:
             run = Path(tmp)

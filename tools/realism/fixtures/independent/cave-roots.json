@@ -1,0 +1,16 @@
+{
+  "seed": 8984794872968810960,
+  "windows": [],
+  "sites": [
+    [10137, -625],
+    [10151, -628],
+    [10143, -612],
+    [2680, 15179],
+    [-7796, -4340],
+    [3113, -1056]
+  ],
+  "want": [
+    "terrain-diffusion-mc:ecology/mangrove_swamp",
+    "minecraft:deep_dark"
+  ]
+}

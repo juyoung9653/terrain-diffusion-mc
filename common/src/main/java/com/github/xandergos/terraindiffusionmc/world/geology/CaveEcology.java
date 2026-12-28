@@ -14,6 +14,7 @@ public final class CaveEcology {
 
     private final float resolution;
     private final boolean regionalStrata;
+    private final boolean dryBasement;
     // One 4x4 quart footprint, private to a sampling thread. Minecraft revisits
     // these columns at every altitude. Never retain a source, tile or world.
     private final Site[] sites = new Site[16];
@@ -24,8 +25,13 @@ public final class CaveEcology {
     public CaveEcology(float resolution) { this(resolution, false); }
 
     public CaveEcology(float resolution, boolean regionalStrata) {
+        this(resolution, regionalStrata, false);
+    }
+
+    public CaveEcology(float resolution, boolean regionalStrata, boolean dryBasement) {
         this.resolution = resolution;
         this.regionalStrata = regionalStrata;
+        this.dryBasement = dryBasement;
     }
 
     public Habitat select(long seed, int x, int y, int z, int scale, int minY, int groundY,
@@ -50,12 +56,12 @@ public final class CaveEcology {
             s = sites[i] = new Site(x, z, groundY, metres, temperature, moisture, slope, depth, beds,
                     model.caveSite(x, z, groundY, depth));
         }
-        return s.habitat(y, minY == -64 ? 1 : scale, model.normalizedY(y));
+        return s.habitat(y, minY == -64 ? 1 : scale, model.normalizedY(y), dryBasement);
     }
 
     private record Site(int x, int z, int ground, short metres, float temperature, float moisture, float slope,
                         float depth, RockColumn beds, CaveSite site) {
-        Habitat habitat(int y, int scale, double gy) {
+        Habitat habitat(int y, int scale, double gy, boolean dryBasement) {
             int above = y - site.waterY(), cover = ground - y;
             double fracture = site.rock().fracture(gy);
             int host = beds == null ? 0 : beds.host(y);
@@ -67,8 +73,11 @@ public final class CaveEcology {
                 if (mineral == SULFUR) return Habitat.SULFUR;
             }
             // Restrict the sculk biome to massive, poorly fractured basement in dry provinces.
-            if (host == ROCK_DEEPSLATE && gy < -295 && depth > 27 && fracture < .15
-                    && site.rock().facies() < -.35) return Habitat.DEEP_DARK;
+            // A dry surface can sit on a flooded basement. Keep one quart above
+            // the local head and follow uplifted deepslate into the dry zone.
+            if (host == ROCK_DEEPSLATE && depth > 27 && fracture < .15
+                    && (dryBasement ? metres >= 0 && above >= 4 && gy < -210 && site.rock().facies() < -.15
+                                    : gy < -295 && site.rock().facies() < -.35)) return Habitat.DEEP_DARK;
             if (above <= 0 || metres < 0) return Habitat.AQUIFER;
             if (depth < 18 && above < 20 * scale && site.alteration() > .14) return Habitat.FUNGAL;
             // Prefer mineral-rich seepage on carbonate beds, roots and vines in

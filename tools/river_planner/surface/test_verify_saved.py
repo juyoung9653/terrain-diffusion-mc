@@ -17,7 +17,7 @@ class SavedProfileTest(unittest.TestCase):
     def report(profile=5):
         row = dict(cx=-1, cz=0, minY=-16, maxY=-16, scanned=256, ores={}, witnesses={},
                    minerals=dict.fromkeys(verify_saved.MINERALS, 0))
-        return dict(seed=103, scale=1, naturalProfile=profile, version=11, tickingTicks=100,
+        return dict(seed=103, scale=1, naturalProfile=profile, version=12 if profile == 6 else 11, tickingTicks=100,
                     structures=True, tileSize=512, order=[dict(x=-1, z=0), dict(x=0, z=0)],
                     plan=[], curves=[], sharedCurves=1,
                     crossings=[], samplePoints=[], sites=[[-1, 0]], chunk=[-1, 0], plannedWetColumns=1,
@@ -57,7 +57,7 @@ class SavedProfileTest(unittest.TestCase):
             return verify_saved.audit(Path(tmp))[0]
 
     def test_profiles_recheck_saved_surface_and_ores(self):
-        for profile in (4, 5):
+        for profile in (4, 5, 6):
             d = self.report(profile)
             result = self.audit(d, d)
             self.assertEqual(result['realism']['savedSurface']['blocks'], d['surfaceCensus']['blocks'])

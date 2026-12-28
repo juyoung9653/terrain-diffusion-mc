@@ -19,7 +19,12 @@ public final class SurfaceRiverPlan {
     private static final double SOURCE = 2.0, MAX_WIDTH = 18.0;
     private final List<Segment> segments;
     record ReachHydraulics(double openHalfWidth1, double openHalfWidth2, double mouthSide1, double mouthSide2,
-                           SurfaceRiverMouth mouth) {
+                           SurfaceRiverMouth mouth, boolean inlandEnd) {
+        ReachHydraulics(double openHalfWidth1, double openHalfWidth2, double mouthSide1, double mouthSide2,
+                        SurfaceRiverMouth mouth) {
+            this(openHalfWidth1, openHalfWidth2, mouthSide1, mouthSide2, mouth, false);
+        }
+
         ReachHydraulics(double openHalfWidth1, double openHalfWidth2, double mouthSide1, double mouthSide2) {
             this(openHalfWidth1, openHalfWidth2, mouthSide1, mouthSide2, null);
         }
@@ -53,7 +58,15 @@ public final class SurfaceRiverPlan {
     public record Sample(Column column, double downstreamX, double downstreamZ, double slope,
                          double normalizedOffset, double bend, int scale, double confinement,
                          double riffle, boolean rockLedge, SurfaceRiverShore.Bank shore, double deposition,
-                         boolean rapids, SurfaceRiverMouth mouth, float oceanMix, boolean variedBanks) {
+                         boolean rapids, SurfaceRiverMouth mouth, float oceanMix, boolean variedBanks, float inlandMix) {
+        public Sample(Column column, double downstreamX, double downstreamZ, double slope,
+                      double normalizedOffset, double bend, int scale, double confinement,
+                      double riffle, boolean rockLedge, SurfaceRiverShore.Bank shore, double deposition,
+                      boolean rapids, SurfaceRiverMouth mouth, float oceanMix, boolean variedBanks) {
+            this(column, downstreamX, downstreamZ, slope, normalizedOffset, bend, scale, confinement,
+                    riffle, rockLedge, shore, deposition, rapids, mouth, oceanMix, variedBanks, 0);
+        }
+
         public Sample(Column column, double downstreamX, double downstreamZ, double slope,
                       double normalizedOffset, double bend, int scale, double confinement,
                       double riffle, boolean rockLedge, SurfaceRiverShore.Bank shore, double deposition,
@@ -789,6 +802,7 @@ public final class SurfaceRiverPlan {
         double riffle = 0;
         double deposition = 0;
         boolean shallowMouth = false;
+        float inlandMix = 0;
         SurfaceRiverMouth coast = water == SEA && center.hydraulics != null ? center.hydraulics.mouth : null;
         if (coast != null && original == SEA && distance > width) {
             // Flood only the low shelf on the selected reach. This cannot
@@ -808,6 +822,15 @@ public final class SurfaceRiverPlan {
                 int limit = Math.max(1, Math.min(5 + scale, MAX_CUT * scale + water - original));
                 if (center.hydraulics != null) {
                     double fraction = (nearest - 1 + along) / (center.path.size() - 1);
+                    if (center.hydraulics.inlandEnd) {
+                        // Spread the settling reach over roughly one and a half channel
+                        // widths. Leave the upstream join and the water level untouched.
+                        var first = center.path.getFirst();
+                        var end = center.path.getLast();
+                        double length = Math.max(1, Math.hypot(end.x() - first.x(), end.z() - first.z()));
+                        double span = Math.min(.85, 3 * end.width() / length);
+                        inlandMix = (float) SurfaceRiverMorphology.smooth(1 - span, 1, fraction);
+                    }
                     double openWidth = Math.max(width, center.hydraulics.openHalfWidth1 + fraction
                             * (center.hydraulics.openHalfWidth2 - center.hydraulics.openHalfWidth1));
                     confinement = SurfaceRiverHydraulics.confinement(openWidth, width);
@@ -852,6 +875,10 @@ public final class SurfaceRiverPlan {
                     depth = Math.clamp((int) Math.round(core * (1 - f * f) * (1 - .85 * inside)), 1, limit);
                 }
             }
+            // Keep full depth across every upstream drop. Thinning the top of a
+            // one-block step can leave its water touching the lower pool only diagonally.
+            if (inlandMix > 0 && rapid == 0 && water == center.path.getLast().water())
+                depth = 1 + (int) Math.round((depth - 1) * (1. - inlandMix));
             ground = water - depth;
             if (coast != null) {
                 // Width includes scalloping only near the edge. Use the
@@ -919,6 +946,6 @@ public final class SurfaceRiverPlan {
         return new Sample(new Column(true, ground, surface, original, width, ground - 3),
                 dirX, dirZ, slope, offset, turn, scale, confinement, riffle, rockLedge, shore, deposition,
                 rapid > 0, coast, coast == null || original >= water ? 0 : coast.oceanMix(x, z),
-                variedBanks && water > SEA + 1);
+                variedBanks && water > SEA + 1, inlandMix);
     }
 }

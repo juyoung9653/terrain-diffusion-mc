@@ -148,6 +148,29 @@ for(const m of ['all','surface','terrain','plants']){
 }
 """)
 
+    def test_profile_six_water_closeups_keep_same_camera(self):
+        source = fixture()
+        source["profiles"] = [5, 6]
+        source["sites"] = {}
+        for name, x, z, y in [('lake',1554,-145,104), ('coast',-6850,11711,57)]:
+            site = dict(x0=x-8, z0=z-8, x=x, z=z, size=16)
+            for choice in ('old', 'new'):
+                site[choice] = dict(ground=[y-1]*256, material=[0]*256, cliffBlocks=[],
+                                    water=[8*16+8, y, 4] if choice == 'new' else [])
+            source['sites'][name] = site
+        self.run_viewer(source, """
+draw();
+if(key!=='lake'||!$('water').checked||rev!==1)throw Error('first view');
+if(!$('before').textContent.endsWith('5')||!$('after').textContent.endsWith('6'))throw Error('profiles');
+$('cliff-1').onclick();draw();
+if(key!=='coast'||$('water').checked)throw Error('expose seabed');
+const camera=()=>JSON.stringify([az,tilt,zoom,px,py,state.center,state.projection]), start=camera();
+$('before').onclick();draw();
+if(rev!==0||camera()!==start)throw Error('comparison moved camera');
+$('cliff-0').onclick();draw();
+if(key!=='lake'||!$('water').checked)throw Error('restore water');
+""")
+
     def test_cliff_preset_pick_and_rotation_lock(self):
         source = cliff_fixture()
         for name, x, z, y in (("coast", -6797, 11696, 86), ("winter", -7483, -2657, 133)):

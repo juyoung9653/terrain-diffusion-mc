@@ -672,7 +672,7 @@ not evidence of compatibility with every mod in the player's full instance.
 
 ## 독립형 자연 지형 (1.21.1)
 
-새 월드에서 **Terrain Diffusion · 자연 지형 (독립형)** 팩을 켜면 설정 5로 자체 숲과 동굴, 기본 바다와 해안을 사용한다. 지역마다 암반과 지층이 달라지고 절벽에서는 약한 층이 더 많이 깎인다. 기존 월드는 설정 1~4와 사용하던 모드·팩을 그대로 둔다. RPG 구성의 별도 구조물 목록과 비교 절차는 [현실 지형 안내](tools/realism/README.md)를 따른다.
+새 월드에서 **Terrain Diffusion · 자연 지형 (독립형)** 팩을 켜면 설정 6으로 자체 숲과 동굴, 기본 바다와 해안을 사용한다. 지역마다 암반과 지층이 달라지고 절벽에서는 약한 층이 더 많이 깎인다. 기존 월드는 설정 1~5와 사용하던 모드·팩을 그대로 둔다. RPG 구성의 별도 구조물 목록과 비교 절차는 [현실 지형 안내](tools/realism/README.md)를 따른다.
 
 ## Terralith compatibility (1.21.1)
 
@@ -2463,6 +2463,10 @@ all six scales; the nine-profile model atlas covered three seeds at scales
 
 ### Biome fix iteration
 
+For a broad pass use the [full biome checks](tools/realism/README.md#전체-바이옴을-다시-검사하기).
+Keep the original failure and its control in the sample when adding sites
+for previously unobserved biomes.
+
 1. **Reproduce the report.** Record seed, scale, settings, X/Z, failing block
    and a healthy control that must survive. Inspect saved columns first. Separate
    the water writer, bed writer, vegetation feature and shader appearance. If the
@@ -2960,7 +2964,7 @@ for development, but has no validated-install permission.
 python -X utf8 -B tools/realism/compare/run.py
 ```
 
-기본 비교는 독립형 **설정 4 → 5**다. 해안 절벽에서 시작한다. 마우스로 끌어 돌리고 휠로 확대한 뒤 스페이스를 눌러 같은 자리에서 전후를 바꾼다. 화면의 설정 번호와 비교할 변경이 일치하는지 확인한다. 이전 설정 3 → 4는 [시험 폴더를 직접 지정](tools/realism/README.md#독립형을-빠르게-확인하기)한다. 평면 지도와 단면도는 필요할 때 덧붙인다.
+기본 비교는 독립형 **설정 5 → 6**이다. 호수와 강 끝을 함께 조사했으면 두 물길도 전환할 수 있다. 마우스로 끌어 돌리고 휠로 확대한 뒤 스페이스를 눌러 같은 자리에서 전후를 바꾼다. 화면의 설정 번호와 비교할 변경이 일치하는지 확인한다. 이전 설정 3 → 4와 4 → 5는 [시험 폴더를 직접 지정](tools/realism/README.md#독립형을-빠르게-확인하기)한다. 평면 지도와 단면도는 필요할 때 덧붙인다.
 
 이전 기후·숲 실험은 위 명령 뒤에 `simulate --climate`를 붙여 선택한다. 지면을 누르면 다른 지역의 같은 Y에서 기온과 예상 눈 덮임을 비교할 수 있다. 두 화면의 실험 기록인 `experiment.json`은 설치 승인에 사용할 수 없다. 실행 중 모드 충돌, 저장과 재시작, 셰이더 동작은 각 검사로 확인한다.
 

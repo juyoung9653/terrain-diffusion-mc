@@ -16,6 +16,8 @@ gradle.projectsEvaluated {
             if (argsMap['tdSurfaceSamples']) systemProperty 'td.surfaceSamples', argsMap['tdSurfaceSamples']
             if (argsMap['tdSurfaceLake']) systemProperty 'td.surfaceLake', argsMap['tdSurfaceLake']
             if (argsMap['tdSurfaceGeology']) systemProperty 'td.surfaceGeology', argsMap['tdSurfaceGeology']
+            if (argsMap['tdSurfaceWitness']) systemProperty 'td.surfaceWitness', argsMap['tdSurfaceWitness']
+            if (argsMap['tdBiomeSurvey']) systemProperty 'td.biomeSurvey', argsMap['tdBiomeSurvey']
         }
         argsMap.findAll { k, v -> k.startsWith('tdRiver.') }.each { k, v ->
             systemProperty "td.rivers.${k.substring('tdRiver.'.length())}", v.toString()

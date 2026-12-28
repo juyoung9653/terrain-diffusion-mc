@@ -70,7 +70,7 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
                             .forGetter(source -> source.undergroundRiverVersion),
                     Codec.intRange(1, 2).optionalFieldOf("underground_profile_version", 1)
                             .forGetter(source -> source.undergroundProfileVersion),
-                    Codec.intRange(1, 5).optionalFieldOf("biome_profile", 1)
+                    Codec.intRange(1, 6).optionalFieldOf("biome_profile", 1)
                             .forGetter(source -> source.biomeProfile)
             ).apply(instance, instance.stable(TerrainDiffusionBiomeSource::new)));
 
@@ -201,7 +201,7 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
         if (!ecologyShowcase.isEmpty() && (!naturalBiomes || !EcologyClassifier.BIOMES.contains(ecologyShowcase)))
             throw new IllegalArgumentException("ecology_showcase requires natural_biomes and a known ecology biome");
         this.biomeLookup = biomeLookup;
-        if (biomeProfile >= 4 && terralith) throw new IllegalArgumentException("Profiles 4 and 5 require independent biomes");
+        if (biomeProfile >= 4 && terralith) throw new IllegalArgumentException("Profiles 4–6 require independent biomes");
         if (biomeProfile >= 3 && !naturalBiomes) throw new IllegalArgumentException("Realism requires natural_biomes");
         this.terralith = terralith;
         this.naturalBiomes = naturalBiomes;
@@ -241,7 +241,7 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
             entries.put(ShoreClassifier.DEEP_TEMPERATE, biomeLookup.getOrThrow(Biomes.DEEP_OCEAN));
             entries.put(ShoreClassifier.DEEP_LUKEWARM, biomeLookup.getOrThrow(Biomes.DEEP_LUKEWARM_OCEAN));
             this.independentCoasts = Map.copyOf(entries);
-            this.independentCaves = ecologyShowcase.isEmpty() ? new IndependentCaves(biomeLookup, biomeProfile == 5) : null;
+            this.independentCaves = ecologyShowcase.isEmpty() ? new IndependentCaves(biomeLookup, biomeProfile) : null;
             this.terralithBiomes = Map.of();
             this.caveBiomes = Set.of();
             this.biomeIdMap = Map.of();

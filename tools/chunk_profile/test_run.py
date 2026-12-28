@@ -566,16 +566,38 @@ class TdSurfaceRiverFixtureTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'does not match'):
             RUN._td_surface_receipt(self.target, dict(self.manifest, seed=18))
 
-    def test_delta_marker_belongs_only_to_independent_profiles_four_and_five(self):
+    def test_standalone_defaults_to_six_and_keeps_explicit_older_profiles(self):
+        root = 'com/github/xandergos/terraindiffusionmc/'
+        with zipfile.ZipFile(self.candidate, 'a') as jar:
+            for name in ('world/Realism', 'pipeline/RealisticTerrain$TerrainTrace', 'pipeline/RegionalStrata',
+                         'world/river/SurfaceLakes'):
+                jar.writestr(root + name + '.class', b'fixture')
+        self.args.realism_preview = self.args.independent_biomes = True
+        with (patch.object(RUN, '_profile_edit'), patch.object(RUN.independent, 'exclusions', return_value={}),
+              patch.object(RUN, '_independent_companion'), patch.object(RUN.independent, 'level_edits')):
+            with self.assertRaisesRegex(RuntimeError, 'Profile 6'):
+                RUN._td_surface_setup(self.args, self.source, self.source_world)
+            with zipfile.ZipFile(self.candidate, 'a') as jar:
+                jar.writestr(root + 'world/ecology/CanopyPolicy$Crown.class', b'fixture')
+            with self.assertRaisesRegex(RuntimeError, 'Profile 6'):
+                RUN._td_surface_setup(self.args, self.source, self.source_world)
+            with zipfile.ZipFile(self.candidate, 'a') as jar:
+                jar.writestr(root + 'world/river/SurfaceLakes$Fill$Cut.class', b'fixture')
+            for saved, expected, river in ((None, 6, 12), (3, 3, 10), (4, 4, 11), (5, 5, 11), (6, 6, 12)):
+                self.args.preview_profile = saved
+                result = RUN._td_surface_setup(self.args, self.source, self.source_world)
+                self.assertEqual((result['biome_profile'], result['version']), (expected, river))
+
+    def test_marker_must_match_the_selected_natural_profile(self):
         directory = self.world / RUN.TD_SURFACE_CACHE
         tile = directory / '0_0/0_0/input.bin.gz'
         tile.parent.mkdir(parents=True)
         tile.touch()
-        for version, profile in ((10, 3), (11, 4), (11, 5), (10, 4), (11, 3), (9, 4), (9, 5), (10, 5), (11, 6)):
+        for version, profile in ((10, 3), (11, 4), (11, 5), (12, 6), (10, 4), (11, 3), (9, 4), (9, 5), (10, 5), (11, 6), (12, 5)):
             header = RUN.TD_SURFACE_HEADER.pack(0x54445349, version, 17, 1, 1, 30, profile, 256, 32, 512, 1024, 0, 0)
             (directory / 'infinite.bin.gz').write_bytes(gzip.compress(header, mtime=0))
             manifest = dict(self.manifest, td_surface_rivers=dict(version=version, biome_profile=profile))
-            if (version, profile) in ((10, 3), (11, 4), (11, 5)):
+            if (version, profile) in ((10, 3), (11, 4), (11, 5), (12, 6)):
                 self.assertEqual(RUN._td_surface_receipt(self.target, manifest)['natural_profile'], profile)
             else:
                 with self.assertRaisesRegex(RuntimeError, 'does not match'):

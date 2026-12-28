@@ -1,0 +1,15 @@
+{
+  "seed": 0,
+  "windows": [],
+  "sites": [
+    [314376, -284152],
+    [166488, 79288],
+    [-274056, 79848],
+    [166584, 79368]
+  ],
+  "want": [
+    "minecraft:snowy_beach",
+    "minecraft:frozen_ocean",
+    "minecraft:deep_frozen_ocean"
+  ]
+}

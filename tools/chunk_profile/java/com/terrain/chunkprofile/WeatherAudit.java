@@ -65,8 +65,8 @@ public final class WeatherAudit {
         Object source = Class.forName(TD + "world.TerrainDiffusionBiomeSources").getMethod("find", BiomeSource.class)
                 .invoke(null, serverLevel.getChunkSource().getGenerator().getBiomeSource());
         int profile = source == null ? 0 : (int) source.getClass().getMethod("naturalTerrainProfile").invoke(source);
-        if (profile < 3 || profile > 5)
-            throw new IllegalStateException("Weather audit requires profile 3, 4 or 5");
+        if (profile < 3 || profile > 6)
+            throw new IllegalStateException("Weather audit requires profile 3, 4, 5 or 6");
         var snapshot = Class.forName(TD + "client.LocalAtmosphere").getMethod("traceSnapshot");
         var out = new LinkedHashMap<String, Object>();
         out.put("status", "incomplete");

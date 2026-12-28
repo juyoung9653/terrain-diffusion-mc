@@ -1,4 +1,4 @@
-"""Read immutable profile-3 river inputs. Make no writes in the save directory."""
+"""Read immutable profile-3 through profile-6 river inputs without writing in the save."""
 import argparse
 import gzip
 import json
@@ -22,8 +22,9 @@ SOURCES = ('DrainagePlanner RiverGeometry SurfaceRiverPlan SurfaceRiverHydraulic
 def survey(root):
     magic, version, seed, scale, profile, resolution, natural, *dims = struct.unpack(
         '>iiq10i', gzip.decompress((root / 'infinite.bin.gz').read_bytes()))
-    if magic != 0x54445349 or (version, natural) not in ((9, 3), (10, 3), (11, 4), (11, 5)) or dims != [256, 32, 512, 1024, 0, 0]:
-        raise ValueError('Expected a complete profile-3/4/5 river marker (9, 10 or 11)')
+    if (magic != 0x54445349 or (version, natural) not in ((9, 3), (10, 3), (11, 4), (11, 5), (12, 6))
+            or dims != [256, 32, 512, 1024, 0, 0]):
+        raise ValueError('Expected a complete profile-3/4/5/6 river marker (9, 10, 11 or 12)')
     tiles = {tuple(map(int, f.parent.name.split('_'))) for f in root.glob('*/*/input.bin.gz')}
     cores = [(x * 256, z * 256) for x, z in sorted(tiles) if not (x % 2 or z % 2)
              and all((x + i, z + j) in tiles for i in range(-2, 4) for j in range(-2, 4))]
