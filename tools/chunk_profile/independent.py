@@ -19,7 +19,7 @@ PRESET = 'data/terrain-diffusion-mc/worldgen/world_preset/terrain_diffusion.json
 EXPECTED = dict(type='terrain-diffusion-mc:terrain_diffusion', natural_biomes=True, biome_profile=3, terralith=False)
 
 
-def validate_preset(doc, profile=6, habitat_revision=0):
+def validate_preset(doc, profile, habitat_revision):
     generator = doc['dimensions']['minecraft:overworld']['generator']
     biome = generator['biome_source']
     expected = dict(EXPECTED, biome_profile=profile)
@@ -35,7 +35,10 @@ def validate_preset(doc, profile=6, habitat_revision=0):
 
 def exclusions(source, candidate):
     with zipfile.ZipFile(candidate) as archive:
-        validate_preset(json.loads(archive.read('compat/td_independent/' + PRESET)))
+        # Clones use the requested level.dat revision, including with earlier builds.
+        preset = json.loads(archive.read('compat/td_independent/' + PRESET))
+        biome = preset['dimensions']['minecraft:overworld']['generator']['biome_source']
+        validate_preset(preset, 6, biome.get('habitat_revision', 0))
     jars = [p for p in (source / 'mods').glob('*.jar') if p.name.lower().startswith('terralith_')]
     if len(jars) != 1:
         raise ValueError('Expected one installed Terralith for the independent comparison')

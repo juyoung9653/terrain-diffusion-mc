@@ -4,19 +4,19 @@
 
 ## 새 월드에서 선택하기
 
-새 월드의 데이터 팩에서 **Terrain Diffusion · 자연 지형 (독립형)** 을 켜고 월드 유형은 **Terrain Diffusion**을 고른다. 새 설정은 `natural_biomes=true`, `biome_profile=6`, `terralith=false`다. 저장할 때 기본값인 `terralith=false`는 생략될 수 있다. TD 지표 강을 쓸 때는 Streams를 끈다.
+새 월드에서 세계 유형만 **Terrain Diffusion**으로 고른다. 별도 데이터 팩 없이 독립형 설정 6과 생태 설정 2가 적용된다(`natural_biomes=true`, `biome_profile=6`, `habitat_revision=2`, `terralith=false`). 저장할 때 기본값인 `terralith=false`는 생략될 수 있다. TD 지표 강을 쓸 때는 Streams를 끈다.
 
 - 독립형은 자체 육지 23종, 마인크래프트 바다·해안 12종, 자체 동굴 6종과 마인크래프트 동굴 3종을 쓴다. 다른 모드의 식물과 구조물은 해당 바이옴에 계속 생길 수 있다.
-- 기존 월드의 Terralith와 [지표 팩](../../README.md#terralith-compatibility-1211)은 그대로 둔다. 이전 방식으로 새 월드를 만들 때는 기존 지표 팩 위에 **Terrain Diffusion · 현실 지형 (기존 Terralith용)** 을 둔다. 두 설정은 같은 월드 유형을 바꾸므로 함께 켜지 않는다.
-- 이 PC의 RPG 구성은 새 인스턴스에서만 Terralith와 `config/td-rpg-worldgen/terrain-diffusion-terralith-1.21.1.zip`을 제외하고 별도 구조물 목록을 쓴다. 원본 목록에는 Terralith 구조물 다섯 개가 필수로 지정돼 있다. 다른 모드도 쓰는 Lithostitched는 유지한다.
+- 기존 월드에서 쓰는 Terralith와 [지표 팩](../../README.md#terralith-compatibility-1211)은 유지한다. 이전 방식으로 새 월드를 만들 때는 기존 지표 팩 위에 **Terrain Diffusion · 현실 지형 (기존 Terralith용)** 을 둔다. 독립형 팩과 기존 Terralith용 팩은 같은 세계 유형을 바꾸므로 함께 켜지 않는다.
+- 이 PC의 RPG 구성에서는 Terralith와 기존 구조물 목록을 유지한다. 자동으로 켜지는 지표 팩 `config/td-rpg-worldgen/terrain-diffusion-terralith-1.21.1.zip`이 TD 기본 설정을 덮어쓰면 ZIP 안에서 `data/terrain-diffusion-mc/worldgen/world_preset/terrain_diffusion.json`만 제외한다. 지표 규칙과 월드 저장 파일은 그대로 둔다. Terralith를 빼고 별도 구조물 목록을 쓰는 절차는 비교 시험용이다.
 
 ### 독립형 설정 6
 
 새로 만드는 독립형 월드에만 적용한다. 강 버전은 12다. 얕은 호수는 옆 칸으로 이어지게 하고 막힌 강 끝에서는 물살을 늦춘다. 습지와 눈 덮인 해변은 그곳의 기온을 따진다. 절벽의 고립된 돌, 해저 재료 경계, 깊은 어둠의 지하수와 숲 바닥을 조정한다. 새 물길 아래 남는 잔디는 시험에서 줄지 않아 기존 동작을 유지한다. 가문비 가지, 습지 나무, 묘목, 그늘과 해초는 주변 생육 조건을 반영한다.
 
-기존 월드는 설정 1~5를 유지한다. 설정 3은 강 버전 10, 설정 4와 5는 강 버전 11을 쓴다. 저장 설정 번호와 강 자료를 바꾸거나 다른 월드 자료와 섞지 않는다.
+기존 월드는 저장된 설정을 유지한다. 설정 3은 강 버전 10, 설정 4와 5는 강 버전 11을 쓴다. 저장 설정 번호와 강 자료를 바꾸거나 다른 월드 자료와 섞지 않는다.
 
-[설정 6 생태 시험](#설정-6-생태-시험)은 새 독립형 일반 월드에서만 따로 켠다. 시험값이 없는 기존 설정 6은 그대로 유지한다.
+기존 설정 6에 생태 설정이 없으면 0을 쓴다. [설정 6 생태 시험](#설정-6-생태-시험)에서는 비교할 값을 직접 지정한다.
 
 ### 독립형 설정 5
 

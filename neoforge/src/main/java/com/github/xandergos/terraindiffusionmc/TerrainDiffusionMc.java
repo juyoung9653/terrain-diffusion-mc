@@ -7,6 +7,7 @@ import com.github.xandergos.terraindiffusionmc.world.geology.CaveMinerals;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.packs.repository.PackSource;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.fml.loading.FMLPaths;
@@ -26,6 +27,8 @@ public class TerrainDiffusionMc {
     public static final String MOD_ID = "terrain-diffusion-mc";
     public static final String FML_MOD_ID = "terrain_diffusion_mc";
     private static final Logger LOG = LoggerFactory.getLogger(TerrainDiffusionMc.class);
+    // BUILT_IN alone auto-enables newly discovered packs, even when alwaysActive is false.
+    private static final PackSource OPTIONAL_PRESET = PackSource.create(PackSource.BUILT_IN::decorate, false);
     private final boolean nativeStreams;
 
     public TerrainDiffusionMc(IEventBus modEventBus) {
@@ -76,13 +79,13 @@ public class TerrainDiffusionMc {
         event.addPackFinders(ResourceLocation.fromNamespaceAndPath(FML_MOD_ID, "compat/td_independent"),
                 net.minecraft.server.packs.PackType.SERVER_DATA,
                 net.minecraft.network.chat.Component.translatable("pack.terrain-diffusion-mc.independent"),
-                net.minecraft.server.packs.repository.PackSource.BUILT_IN, false,
+                OPTIONAL_PRESET, false,
                 net.minecraft.server.packs.repository.Pack.Position.TOP);
         if (net.neoforged.fml.ModList.get().isLoaded("terralith")) {
             event.addPackFinders(ResourceLocation.fromNamespaceAndPath(FML_MOD_ID, "compat/td_realism"),
                     net.minecraft.server.packs.PackType.SERVER_DATA,
                     net.minecraft.network.chat.Component.translatable("pack.terrain-diffusion-mc.realism_legacy"),
-                    net.minecraft.server.packs.repository.PackSource.BUILT_IN, false,
+                    OPTIONAL_PRESET, false,
                     net.minecraft.server.packs.repository.Pack.Position.TOP);
         }
         // T&T replaces these vanilla tags after TD's ordinary mod resources load.

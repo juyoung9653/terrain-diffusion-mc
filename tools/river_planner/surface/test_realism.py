@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+import zipfile
 from unittest.mock import patch
 from types import SimpleNamespace
 
@@ -185,8 +186,9 @@ class RealismTest(unittest.TestCase):
                 self.assertFalse((folder / original).exists())
                 self.assertIn('level-type=terrain-diffusion-mc:td_surface_probe',
                               (folder / 'server.properties').read_text().splitlines())
-                self.assertEqual(settings['dimensions']['minecraft:overworld']['generator']
-                                 ['biome_source'].pop('biome_profile'), profile)
+                biome = settings['dimensions']['minecraft:overworld']['generator']['biome_source']
+                self.assertNotIn('habitat_revision', biome)
+                self.assertEqual(biome.pop('biome_profile'), profile)
                 meta = json.loads((folder / 'input-manifest.json').read_bytes())
                 self.assertEqual((meta.pop('naturalProfile'), meta['seed'], meta['mods']),
                                  (profile, 95137, ['example.jar']))
@@ -214,7 +216,7 @@ class RealismTest(unittest.TestCase):
             self.assertEqual(meta['sha256'].pop(run.PROBE_PRESET), run._sha256(hab / run.PROBE_PRESET))
             self.assertEqual(meta, pair[3][1])
             with self.assertRaises(ValueError):
-                run.validate_preset(settings, 6)
+                run.validate_preset(settings, 6, 0)
             biome = settings['dimensions']['minecraft:overworld']['generator']['biome_source']
             for changed in (dict(ecology_showcase='desert'), dict(terralith=True), dict(habitat_revision=True),
                             dict(natural_biomes=False), dict(biome_profile=5)):
@@ -229,9 +231,75 @@ class RealismTest(unittest.TestCase):
                 folder = Path(tmp) / f'legacy-{profile}-{infinite}'
                 run.prepare(source, folder, 95137, 2, infinite, mods, profile)
                 self.assertTrue((folder / original).is_file())
+                settings = json.loads((folder / original).read_bytes())
+                expected = dict(type='terrain-diffusion-mc:terrain_diffusion', biome_profile=2)
+                if infinite:
+                    expected.update(natural_biomes=True, biome_profile=profile, terralith=bool(mods))
+                self.assertEqual(settings['dimensions']['minecraft:overworld']['generator']['biome_source'], expected)
                 self.assertFalse((folder / run.PROBE_PRESET).exists())
                 self.assertIn('level-type=terrain-diffusion-mc:terrain_diffusion',
                               (folder / 'server.properties').read_text().splitlines())
+
+            for name in ('config/simple_datapacks.json', 'config/td-rpg-worldgen/compat.zip',
+                         'mods/simple-datapacks-test.jar'):
+                path = source / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(name.encode())
+            for simple in (False, True):
+                folder = Path(tmp) / f'bundled-{simple}'
+                mods = ['Terralith_test.jar'] + (['simple-datapacks-test.jar'] if simple else [])
+                run.prepare(source, folder, 95137, 2, True, mods, 6, 2, bundled_default=True)
+                self.assertFalse((folder / 'world').exists())
+                self.assertIn('level-type=terrain-diffusion-mc:terrain_diffusion',
+                              (folder / 'server.properties').read_text().splitlines())
+                meta = json.loads((folder / 'input-manifest.json').read_bytes())
+                self.assertIs(meta['bundledDefault'], True)
+                self.assertEqual((meta['scale'], meta['naturalProfile'], meta['habitatRevision']), (2, 6, 2))
+                for key in ('config/simple_datapacks.json', 'config/td-rpg-worldgen/compat.zip'):
+                    self.assertNotIn(key, meta['sha256'])
+            with self.assertRaises(ValueError):
+                run.prepare(source, Path(tmp) / 'invalid', 95137, 2, True, [], 6, 0, bundled_default=True)
+
+    def test_bundled_surface_pack_and_reuse(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / 'source'
+            for name in ('config/terrain-diffusion-mc.properties', 'config/terrain-diffusion-structures.json',
+                         *('terrain-diffusion-models/' + f for f in (
+                             'base_model.onnx', 'coarse_model.onnx', 'decoder_model.onnx',
+                             'pipeline_data.json', 'world_pipeline_config.json'))):
+                path = source / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(name.encode())
+            pack = root / 'surface.zip'
+            with zipfile.ZipFile(pack, 'w') as archive:
+                archive.writestr('pack.mcmeta', '{"pack":{"pack_format":48}}')
+                archive.writestr('data/terrain-diffusion-mc/worldgen/noise_settings/terrain_diffusion.json', '{}')
+            folder = root / 'build/structure-density/bundled'
+            with self.assertRaises(ValueError):
+                run.prepare(source, folder, 95137, 2, True, [], 6, 2, surface_pack=pack)
+            run.prepare(source, folder, 95137, 2, True, [], 6, 2, bundled_default=True, surface_pack=pack)
+            meta = json.loads((folder / 'input-manifest.json').read_bytes())
+            key = 'world/datapacks/surface.zip'
+            self.assertEqual(meta['sha256'][key], run._sha256(pack))
+            self.assertEqual((folder / key).read_bytes(), pack.read_bytes())
+            argv = ['run.py', 'bundled', '--source', str(source), '--java-home', tmp, '--seed', '95137',
+                    '--bundled-default', '--with-surface-pack', str(pack)]
+            with (patch.object(run, 'ROOT', root), patch.object(run.sys, 'argv', argv),
+                  patch.object(run, 'environment'), patch.object(run, 'exclusive_lock'),
+                  patch.object(run, 'gradle_command'), patch.object(run, 'run_suite', return_value=7) as suite):
+                self.assertEqual(run.main(), 7)
+                with zipfile.ZipFile(pack, 'a') as archive:
+                    archive.writestr('compat-manifest.json', '{}')
+                with self.assertRaisesRegex(ValueError, 'matching surface pack'):
+                    run.main()
+                with zipfile.ZipFile(pack, 'a') as archive:
+                    archive.writestr(run.PRESET, '{}')
+                with self.assertRaisesRegex(ValueError, 'without world presets'):
+                    run.main()
+                suite.assert_called_once()
+            with self.assertRaisesRegex(ValueError, 'without world presets'):
+                run.prepare(source, root / 'reject', 95137, 2, True, [], 6, 2, bundled_default=True, surface_pack=pack)
 
     def test_still_water_is_not_a_current(self):
         d = receipt()

@@ -4,6 +4,7 @@
       "generator": {
         "biome_source": {
           "biome_profile": 6,
+          "habitat_revision": 2,
           "natural_biomes": true,
           "terralith": false,
           "type": "terrain-diffusion-mc:terrain_diffusion"

@@ -338,6 +338,9 @@ def build_pack(jar_path: Path, repo_root: Path, output: Path) -> dict[str, Any]:
     }
     generated_preset = copy.deepcopy(td_preset)
     generated_biome_source = generated_preset["dimensions"]["minecraft:overworld"]["generator"]["biome_source"]
+    # The compatibility pack keeps its own profile across independent TD updates.
+    generated_biome_source.pop("habitat_revision", None)
+    generated_biome_source["biome_profile"] = 2
     generated_biome_source["terralith"] = True
     generated_biome_source["natural_biomes"] = True
 

@@ -672,11 +672,13 @@ not evidence of compatibility with every mod in the player's full instance.
 
 ## 독립형 자연 지형 (1.21.1)
 
-새 월드에서 **Terrain Diffusion · 자연 지형 (독립형)** 팩을 켜면 설정 6으로 자체 숲과 동굴, 기본 바다와 해안을 사용한다. 지역마다 암반과 지층이 달라지고 절벽에서는 약한 층이 더 많이 깎인다. 기존 월드는 설정 1~5와 사용하던 모드·팩을 그대로 둔다. RPG 구성의 별도 구조물 목록과 비교 절차는 [현실 지형 안내](tools/realism/README.md)를 따른다.
+새 월드에서 세계 유형을 **Terrain Diffusion**으로 고르면 독립형 설정 6과 생태 설정 2가 적용된다. 별도 데이터 팩은 필요 없다. 기존 월드는 저장된 설정을 유지하며, 생태 설정이 없으면 종전 값 0을 쓴다. 이 PC의 RPG 구성에서는 Terralith와 구조물 목록을 유지한다. 예전 지표 팩이 세계 유형을 덮어쓸 때는 [현실 지형 안내](tools/realism/README.md#새-월드에서-선택하기)를 따른다.
+
+독립형은 자체 숲과 동굴, 기본 바다와 해안을 사용한다. 지역마다 암반과 지층이 달라지고 절벽에서는 약한 층이 더 많이 깎인다.
 
 ## Terralith compatibility (1.21.1)
 
-The base TD preset saves `biome_profile: 2` in the overworld biome source.
+The previous base TD preset saved `biome_profile: 2` in the overworld biome source.
 On the legacy climate map, ID 31 selects `terrain-diffusion-mc:dry_grove`,
 which retains TD's warm, dry grove and its spruce features. Vanilla worlds use
 Minecraft's snowy `minecraft:grove`. Existing TD worlds without the field
@@ -1924,8 +1926,8 @@ with the populated repository `.gradle` directory as `GRADLE_USER_HOME` and
 normal project configuration. The native probe runners use the same cached
 loader version and offline resolution.
 
-Enable the generated pack in
-`compat/terralith/terrain-diffusion-terralith-surface` **when creating a new world**,
+To create a new world with the legacy Terralith biome selection, enable the generated pack in
+`compat/terralith/terrain-diffusion-terralith-surface` with its original world preset,
 then select the **Terrain Diffusion** world type. The pack supplies the surface
 rules and enables `terralith: true` and `natural_biomes: true` in the preset's biome-source settings. Put it
 above the source packs in the data-pack priority list. Terralith and Lithostitched

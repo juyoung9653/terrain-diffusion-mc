@@ -54,6 +54,9 @@ class GenerateCompatTest(unittest.TestCase):
                          source_overworld["generator"]["settings"])
         self.assertEqual(source_overworld["generator"]["settings"],
                          compat_overworld["generator"]["settings"])
+        compat_source = compat_overworld["generator"]["biome_source"]
+        self.assertEqual(compat_source["biome_profile"], 2)
+        self.assertNotIn("habitat_revision", compat_source)
         for biome_source in (source_overworld["generator"]["biome_source"],
                              compat_overworld["generator"]["biome_source"]):
             for field in ("underground", "underground_rivers", "underground_profile_version",
@@ -82,7 +85,7 @@ class GenerateCompatTest(unittest.TestCase):
         underground_v2["noise_router"]["initial_density_without_jaggedness"]["terrain_profile"] = 2
         underground_v2["noise_router"]["final_density"]["terrain_profile"] = 2
         underground_v2_noise.write_text(json.dumps(underground_v2))
-        preset.write_text(json.dumps({"dimensions": {"minecraft:overworld": {"type": "terrain-diffusion-mc:terrain_diffusion_scale_2", "generator": {"settings": "terrain-diffusion-mc:terrain_diffusion", "biome_source": {"type": "terrain-diffusion-mc:terrain_diffusion"}}}, "minecraft:the_end": {"generator": {}}}}))
+        preset.write_bytes((SCRIPT.parents[2] / MODULE.TD_WORLD_PRESET).read_bytes())
         jar = root / "terralith.jar"
         source_base = {"type": "minecraft:condition", "if_true": {"type": "minecraft:vertical_gradient", "random_name": "minecraft:bedrock_floor"}, "then_run": {"type": "minecraft:block", "result_state": {"Name": "minecraft:bedrock"}}}
         source_deep = {"type": "minecraft:condition", "if_true": {"type": "minecraft:vertical_gradient", "random_name": "minecraft:deepslate"}, "then_run": {"type": "minecraft:block", "result_state": {"Name": "minecraft:deepslate"}}}
@@ -138,6 +141,8 @@ class GenerateCompatTest(unittest.TestCase):
             self.assertTrue(preset["dimensions"]["minecraft:overworld"]["generator"]["biome_source"]["terralith"])
             self.assertTrue(preset["dimensions"]["minecraft:overworld"]["generator"]["biome_source"]["natural_biomes"])
             source = preset["dimensions"]["minecraft:overworld"]["generator"]["biome_source"]
+            self.assertEqual(source["biome_profile"], 2)
+            self.assertNotIn("habitat_revision", source)
             self.assertNotIn("underground", source)
             self.assertNotIn("underground_rivers", source)
             self.assertNotIn("underground_profile_version", source)

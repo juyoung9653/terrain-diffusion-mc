@@ -82,12 +82,14 @@ class IndependentTest(unittest.TestCase):
         path = ROOT / 'neoforge/src/main/resources/compat'
         preset = json.loads((path / 'td_independent' / variant.PRESET).read_bytes())
         legacy = json.loads((path / 'td_realism' / variant.PRESET).read_bytes())
-        variant.validate_preset(preset)
+        default = json.loads((ROOT / 'common/src/main/resources' / variant.PRESET).read_bytes())
+        variant.validate_preset(default, 6, 2)
+        self.assertEqual(preset, default)
         with self.assertRaises(ValueError):
-            variant.validate_preset(legacy)
+            variant.validate_preset(legacy, 6, 2)
         preset['dimensions']['minecraft:overworld']['generator']['biome_source']['terralith'] = True
         source = preset['dimensions']['minecraft:overworld']['generator']['biome_source']
-        self.assertEqual(source['biome_profile'], 6)
+        self.assertEqual(source.pop('habitat_revision'), 2)
         source['biome_profile'] = 3
         self.assertEqual(preset, legacy)
         for lang in ('en_us', 'ko_kr'):

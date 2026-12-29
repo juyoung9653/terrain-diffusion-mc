@@ -3,6 +3,7 @@ import argparse
 import json
 import re
 import sys
+import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -18,11 +19,38 @@ else:
     from realism_receipt import validate, REALISM_KEYS, PROBE_ID, PROBE_PRESET, probe_preset
 
 
-def prepare(source, target, seed, scale, infinite, mods, profile, habitat_revision=0):
+def surface_inputs(pack):
+    """Only the surface compatibility ZIP may accompany a fresh bundled preset."""
+    if pack is None:
+        return {}
+    pack = Path(pack)
+    noise = 'data/terrain-diffusion-mc/worldgen/noise_settings/'
+    required = {'pack.mcmeta', noise + 'terrain_diffusion.json'}
+    allowed = required | {'compat-manifest.json', 'terralith-biome-inventory.json',
+                          noise + 'underground.json', noise + 'underground_v2.json'}
+    if pack.suffix != '.zip' or not pack.is_file():
+        raise ValueError('Expected a surface compatibility ZIP')
+    digest = _sha256(pack)
+    with zipfile.ZipFile(pack) as archive:
+        names = {entry.orig_filename for entry in archive.infolist()}
+        if (len(names) != len(archive.infolist()) or not required <= names <= allowed
+                or set(json.loads(archive.read('pack.mcmeta'))) != {'pack'} or archive.testzip() is not None):
+            raise ValueError('Expected only surface compatibility resources without world presets')
+    return {'world/datapacks/' + pack.name: digest}
+
+
+def prepare(source, target, seed, scale, infinite, mods, profile, habitat_revision=0, *, bundled_default=False,
+            surface_pack=None):
     # A level.dat clone cannot exercise the new-world gate. Use the same verified
-    # fixture copier for assets, then create only a scale marker and a fresh preset.
+    # fixture copier for assets and leave the bundled world settings untouched.
+    if surface_pack is not None and not bundled_default:
+        raise ValueError('A surface pack requires --bundled-default')
+    surface = surface_inputs(surface_pack)
+    if bundled_default and (not infinite or (scale, profile, habitat_revision) != (2, 6, 2)):
+        raise ValueError('The bundled default requires scale 2 and independent profile 6 revision 2')
+    terralith = not bundled_default and any(m.lower().startswith('terralith_') for m in mods)
     if (type(habitat_revision) is not int or habitat_revision not in (0, 1, 2)
-            or habitat_revision and (not infinite or profile != 6 or any(m.lower().startswith('terralith_') for m in mods))):
+            or habitat_revision and (not infinite or profile != 6 or terralith)):
         raise ValueError('Habitat changes require a fresh independent profile 6 world')
     models = source / 'terrain-diffusion-models'
     config = source / 'config/terrain-diffusion-mc.properties'
@@ -49,9 +77,10 @@ def prepare(source, target, seed, scale, infinite, mods, profile, habitat_revisi
         (target / folder).mkdir()
     for path in inputs:
         _atomic_copy(path, target / path.relative_to(source), _sha256(path))
+    for name, digest in surface.items():
+        _atomic_copy(surface_pack, target / name, digest)
     (target / 'eula.txt').write_text('eula=true\n', encoding='ascii')
-    terralith = any(name.lower().startswith('terralith_') for name in mods)
-    independent = infinite and profile in (3, 4, 5, 6) and not terralith
+    independent = not bundled_default and infinite and profile in (3, 4, 5, 6) and not terralith
     level_type = PROBE_ID if independent else 'terrain-diffusion-mc:terrain_diffusion'
     (target / 'server.properties').write_text(
         'server-ip=127.0.0.1\nserver-port=0\nonline-mode=false\nlevel-name=world\n'
@@ -59,19 +88,20 @@ def prepare(source, target, seed, scale, infinite, mods, profile, habitat_revisi
         f'generate-structures={str(infinite).lower()}\n'
         f'level-seed={seed}\nspawn-protection=0\nview-distance=2\nsimulation-distance=2\n'
         'max-tick-time=-1\nallow-nether=false\nspawn-animals=false\nspawn-monsters=false\n', encoding='ascii')
-    write_fresh_scale_marker(target / 'world/data/terrain_diffusion_world_settings.dat', scale)
-    preset = write_world_preset(target / 'world/datapacks/td-probe-world-preset', scale=scale, fixed_biome=None)
-    if infinite:
-        # Match the natural TD worlds used for this test. The bare server preset is legacy.
+    if not bundled_default:
+        write_fresh_scale_marker(target / 'world/data/terrain_diffusion_world_settings.dat', scale)
+        preset = write_world_preset(target / 'world/datapacks/td-probe-world-preset', scale=scale, fixed_biome=None)
         settings = json.loads(preset.read_text(encoding='utf-8'))
         if independent:
             bundled = ROOT / 'neoforge/src/main/resources/compat/td_independent' / PRESET
             selected = json.loads(bundled.read_text(encoding='utf-8'))
-            validate_preset(selected)
+            validate_preset(selected, 6, 2)
             biome = selected['dimensions']['minecraft:overworld']['generator']['biome_source']
             biome['biome_profile'] = profile
             if habitat_revision:
                 biome['habitat_revision'] = habitat_revision
+            else:
+                del biome['habitat_revision']
             # Exercise the shipped preset with the requested historical or current profile and scale.
             selected['dimensions']['minecraft:overworld']['type'] = settings['dimensions']['minecraft:overworld']['type']
             settings = selected
@@ -79,13 +109,21 @@ def prepare(source, target, seed, scale, infinite, mods, profile, habitat_revisi
             preset = preset.rename(target / PROBE_PRESET)
         else:
             biome = settings['dimensions']['minecraft:overworld']['generator']['biome_source']
-            biome.update(natural_biomes=True, biome_profile=profile, terralith=terralith)
+            # Reproduce historical finite and Terralith runs without inheriting new defaults.
+            biome.pop('habitat_revision', None)
+            if infinite:
+                biome.update(natural_biomes=True, biome_profile=profile, terralith=terralith)
+            else:
+                biome.pop('natural_biomes', None)
+                biome.pop('terralith', None)
+                biome['biome_profile'] = 2
         atomic_json(preset, settings)
         if independent:
             validate_preset(probe_preset(target, profile, scale), profile, habitat_revision)
     hashes = {p.relative_to(target).as_posix(): _sha256(p) for p in _walk_files(target)}
     atomic_json(target / 'input-manifest.json', dict(version=1, seed=seed, scale=scale, mods=mods,
                 generateStructures=infinite, naturalProfile=profile if infinite else 0,
+                **({'bundledDefault': True} if bundled_default else {}),
                 cacheMode='fresh river cache; fresh chunks', sha256=hashes,
                 **({'habitatRevision': habitat_revision} if habitat_revision else {})))
     for name, digest in hashes.items():
@@ -324,11 +362,14 @@ def main():
     parser.add_argument('--java-home', required=True)
     parser.add_argument('--neoforge-version', default='21.1.249')
     parser.add_argument('--seed', type=int, default=8984794872968810960)
-    parser.add_argument('--scale', type=int, choices=range(1, 7), default=1)
+    parser.add_argument('--scale', type=int, choices=range(1, 7))
     parser.add_argument('--infinite', action='store_true', help='Enable structures and test adjacent river tiles')
-    parser.add_argument('--biome-profile', type=int, choices=(1, 2, 3, 4, 5, 6), default=1, help='Natural biome version for --infinite')
-    parser.add_argument('--habitat-revision', type=int, choices=(0, 1, 2), default=0,
-                        help='Opt in only for a new independent profile 6 world')
+    parser.add_argument('--bundled-default', action='store_true',
+                        help='Use the TD preset without a probe pack or scale marker. Expect infinite scale 2, profile 6, revision 2')
+    parser.add_argument('--with-surface-pack', type=Path, help='Install a surface-only compatibility ZIP with --bundled-default')
+    parser.add_argument('--biome-profile', type=int, choices=(1, 2, 3, 4, 5, 6), help='Natural biome version for --infinite')
+    parser.add_argument('--habitat-revision', type=int, choices=(0, 1, 2),
+                        help='Revision for independent profile 6 comparisons (default 0, bundled default 2)')
     parser.add_argument('--habitat-trace', action='store_true',
                         help='Trace selected XYZ columns from the survey watch list or --witness')
     parser.add_argument('--soil-trace', action='store_true',
@@ -352,6 +393,18 @@ def main():
     parser.add_argument('--size', type=int, default=2048)
     parser.add_argument('--spacing', type=int, default=32)
     args = parser.parse_args()
+    if args.with_surface_pack and not args.bundled_default:
+        parser.error('--with-surface-pack requires --bundled-default')
+    if args.bundled_default:
+        if args.scale not in (None, 2) or args.biome_profile not in (None, 6) or args.habitat_revision not in (None, 2):
+            parser.error('--bundled-default requires scale 2, profile 6 and revision 2')
+        args.infinite, args.scale, args.biome_profile, args.habitat_revision = True, 2, 6, 2
+    else:
+        args.scale = args.scale or 1
+        args.biome_profile = args.biome_profile or 1
+        args.habitat_revision = args.habitat_revision or 0
+    terralith = not args.bundled_default and any(m.lower().startswith('terralith_') for m in args.with_mod)
+    independent = args.infinite and args.biome_profile >= 3 and not terralith
     if args.infinite and (args.origin_x is not None or args.origin_z is not None or
                           args.spacing != 32 or args.size != 2048):
         parser.error('Use --window to select the infinite-world test area')
@@ -363,9 +416,7 @@ def main():
         parser.error('Use valid world coordinates and no more than 32 witness points')
     survey = None
     if args.biome_survey:
-        if (not args.infinite or args.biome_profile < 3 or args.sample or args.geology or args.lake
-                or args.witness or args.window or
-                any(m.lower().startswith('terralith_') for m in args.with_mod)):
+        if not independent or args.sample or args.geology or args.lake or args.witness or args.window:
             parser.error('--biome-survey requires an independent infinite world with no river test options')
         args.biome_survey = args.biome_survey.resolve()
         if not args.biome_survey.is_relative_to(ROOT) or not args.biome_survey.is_file():
@@ -382,7 +433,7 @@ def main():
         parser.error('--soil-trace requires --habitat-trace with 1 to 9 watch points')
     if len(args.geology) > 4 or any(abs(n) > 29_990_000 for pair in [args.lake or [], *args.geology] for n in pair):
         parser.error('Use valid world coordinates and no more than four additional geology points')
-    if args.biome_profile >= 4 and (not args.infinite or any(m.lower().startswith('terralith_') for m in args.with_mod)):
+    if args.biome_profile >= 4 and not independent:
         parser.error('Profiles 4–6 require an independent infinite world')
     if args.infinite:
         args.window = args.window or [3, 0, 2, 2]
@@ -408,6 +459,7 @@ def main():
                       if p != run / 'input-manifest.json'}
             if (manifest.get('seed') != args.seed or manifest.get('scale') != args.scale or manifest.get('mods') != mods or
                     manifest.get('generateStructures', False) != args.infinite or
+                    manifest.get('bundledDefault', False) is not args.bundled_default or
                     manifest.get('naturalProfile', 0) != (args.biome_profile if args.infinite else 0) or
                     manifest.get('habitatRevision', 0) != args.habitat_revision or
                     'world/level.dat' in inputs or 'launcher-output.txt' in inputs or
@@ -415,12 +467,16 @@ def main():
                     any(_sha256(args.source / key) != value for key, value in inputs.items()
                         if key.startswith(('config/', 'terrain-diffusion-models/', 'mods/')))):
                 raise ValueError('Expected a new or identical unrun fixture')
-            if (args.infinite and args.biome_profile in (3, 4, 5, 6)
-                    and not any(name.lower().startswith('terralith_') for name in mods)):
+            if args.bundled_default:
+                world = {key: value for key, value in inputs.items() if key.startswith('world/')}
+                if (world != surface_inputs(args.with_surface_pack) or
+                        'level-type=terrain-diffusion-mc:terrain_diffusion' not in (run / 'server.properties').read_text().splitlines()):
+                    raise ValueError('Expected the default TD level type and matching surface pack inputs')
+            elif independent:
                 validate_preset(probe_preset(run, args.biome_profile, args.scale), args.biome_profile, args.habitat_revision)
         else:
             prepare(args.source.resolve(), run, args.seed, args.scale, args.infinite, mods, args.biome_profile,
-                    args.habitat_revision)
+                    args.habitat_revision, bundled_default=args.bundled_default, surface_pack=args.with_surface_pack)
     for phase in ('fresh', 'restart'):
         prepared_run(ROOT, family, str(run), 'server.properties')
         options = ['-I', 'tools/river_planner/surface/probe.init.gradle',
@@ -453,8 +509,7 @@ def main():
         job = Job(run, gradle_command(ROOT, options, False, args.neoforge_version), run / f'world/surface-{phase}.json',
                   lambda path: check(path, args.seed, phase, args.scale, args.infinite, args.biome_profile,
                                      args.sample, args.lake, args.geology,
-                                     args.infinite and args.biome_profile >= 3
-                                     and not any(m.lower().startswith('terralith_') for m in mods),
+                                     independent,
                                      args.witness, survey, args.habitat_revision, trace, args.reverse),
                   diagnostic_inputs=(HERE / 'java', HERE / 'probe.init.gradle', Path(__file__).resolve(),
                                      HERE / 'realism_receipt.py', ROOT / 'tools/chunk_profile/independent.py')
