@@ -3,6 +3,7 @@
   "minVersion": "0.8",
   "package": "com.github.xandergos.terraindiffusionmc.diagnostic.mixin",
   "compatibilityLevel": "JAVA_21",
-  "mixins": ["ProtoChunkIceTraceMixin", "LevelChunkIceTraceMixin"],
+  "mixins": ["ProtoChunkIceTraceMixin", "LevelChunkIceTraceMixin", "HabitatSurfaceTraceMixin", "HabitatSnowTraceMixin",
+             "HabitatWaterQueriesMixin", "HabitatPlacedFeatureMixin", "HabitatEnvironmentScanMixin"],
   "injectors": {"defaultRequire": 1}
 }

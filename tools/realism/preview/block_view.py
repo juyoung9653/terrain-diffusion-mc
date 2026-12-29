@@ -30,6 +30,14 @@ def cliff_layers(ground, half, size):
             yield i, height
 
 
+def check_pair(profiles, revisions):
+    if (not isinstance(profiles, list) or not isinstance(revisions, list)
+            or any(type(v) is not int for v in profiles + revisions)
+            or not ((profiles in ([3, 4], [4, 5], [5, 6]) and revisions == [0, 0])
+                    or (profiles == [6, 6] and revisions in ([0, 1], [1, 2])))):
+        raise ValueError("이웃한 설정 3~6을 낮은 쪽부터 또는 설정 6의 기존 월드와 생태 개선안을 순서대로 지정하세요.")
+
+
 def scene(blocks):
     """Keep display data only, never local save paths or unrelated run metadata."""
     if (not isinstance(blocks, dict) or not isinstance(blocks.get("sites"), dict)
@@ -40,8 +48,11 @@ def scene(blocks):
         raise ValueError("블록 이름 목록을 확인하세요.")
     result = dict(seed=str(blocks["seed"]), scale=blocks.get("scale", 1), palette=palette,
                   profiles=blocks.get("profiles"), sites={})
-    if result["profiles"] is not None and result["profiles"] not in ([3, 4], [4, 5], [5, 6]):
-        raise ValueError("설정 3부터 6까지 이웃한 두 설정을 낮은 쪽부터 지정하세요.")
+    if result["profiles"] is not None or "habitatRevisions" in blocks:
+        revisions = blocks.get("habitatRevisions", [0, 0])
+        check_pair(result["profiles"], revisions)
+        if revisions in ([0, 1], [1, 2]):
+            result["habitatRevisions"] = revisions
     for key, src in blocks["sites"].items():
         if not isinstance(key, str) or not isinstance(src, dict):
             raise ValueError("비교할 장소를 확인하세요.")

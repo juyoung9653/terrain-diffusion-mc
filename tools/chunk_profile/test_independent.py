@@ -36,6 +36,23 @@ def example():
 
 
 class IndependentTest(unittest.TestCase):
+    def test_habitat_tag_has_the_saved_type_and_profile(self):
+        tag = variant.SOURCE + ('habitat_revision',)
+        showcase = variant.SOURCE + ('ecology_showcase',)
+        for profile in range(1, 7):
+            variant.verify_habitat({}, profile, 0)
+            variant.verify_habitat({tag: (3, 0, 4, 0)}, profile, 0)
+        trial = {tag: (3, 0, 4, 1)}
+        variant.verify_habitat(trial, 6, 1)
+        variant.verify_habitat({tag: (3, 0, 4, 2)}, 6, 2)
+        variant.verify_habitat({**trial, showcase: (8, 4, 6, '')}, 6, 1)
+        for args in [({}, 6, 1), (trial, 6, 0), (trial, 5, 1), (trial, 6, True),
+                     ({tag: (1, 0, 1, 1)}, 6, 1), ({tag: (3, 0, 4, 3)}, 6, 3),
+                     ({tag: (3, 0, 4, 2)}, 5, 2), ({tag: (3, 0, 4, 1)}, 6, 2),
+                     ({**trial, showcase: (8, 4, 12, 'desert')}, 6, 1)]:
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                variant.verify_habitat(*args)
+
     def test_startup_monitor_only_stops_after_confirmed_world_open_failure(self):
         with tempfile.TemporaryDirectory() as temp:
             log = Path(temp) / 'launcher.log'

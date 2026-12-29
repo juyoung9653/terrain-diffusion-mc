@@ -18,9 +18,12 @@ else:
     from realism_receipt import validate, REALISM_KEYS, PROBE_ID, PROBE_PRESET, probe_preset
 
 
-def prepare(source, target, seed, scale, infinite, mods, profile):
+def prepare(source, target, seed, scale, infinite, mods, profile, habitat_revision=0):
     # A level.dat clone cannot exercise the new-world gate. Use the same verified
     # fixture copier for assets, then create only a scale marker and a fresh preset.
+    if (type(habitat_revision) is not int or habitat_revision not in (0, 1, 2)
+            or habitat_revision and (not infinite or profile != 6 or any(m.lower().startswith('terralith_') for m in mods))):
+        raise ValueError('Habitat changes require a fresh independent profile 6 world')
     models = source / 'terrain-diffusion-models'
     config = source / 'config/terrain-diffusion-mc.properties'
     names = ['base_model.onnx', 'coarse_model.onnx', 'decoder_model.onnx',
@@ -32,7 +35,10 @@ def prepare(source, target, seed, scale, infinite, mods, profile):
         inputs.append(source / 'config/terrain-diffusion-structures.json')
     inputs.extend(source / 'mods' / name for name in mods)
     for prefix, rel in [('c2me-', 'c2me.toml'), ('lithostitched-', 'lithostitched.json'),
-                        ('moogsstructurelib-', 'moogs_structures.json'), ('t_and_t-', 'towns_and_towers')]:
+                        ('moogsstructurelib-', 'moogs_structures.json'), ('t_and_t-', 'towns_and_towers'),
+                        ('snowrealmagic-', 'snowrealmagic-common.yaml'), ('kiwi-', 'kiwi-common.yaml'),
+                        ('snowundertrees-', 'snowundertrees-common.toml'), ('simple_snowy_fix-', 'simple_snowy_fix_common.json'),
+                        ('lush-neoforge-', 'lush.json')]:
         if any(name.lower().startswith(prefix) for name in mods):
             path = source / 'config' / rel
             inputs.extend(_walk_files(path) if path.is_dir() else [path])
@@ -62,7 +68,10 @@ def prepare(source, target, seed, scale, infinite, mods, profile):
             bundled = ROOT / 'neoforge/src/main/resources/compat/td_independent' / PRESET
             selected = json.loads(bundled.read_text(encoding='utf-8'))
             validate_preset(selected)
-            selected['dimensions']['minecraft:overworld']['generator']['biome_source']['biome_profile'] = profile
+            biome = selected['dimensions']['minecraft:overworld']['generator']['biome_source']
+            biome['biome_profile'] = profile
+            if habitat_revision:
+                biome['habitat_revision'] = habitat_revision
             # Exercise the shipped preset with the requested historical or current profile and scale.
             selected['dimensions']['minecraft:overworld']['type'] = settings['dimensions']['minecraft:overworld']['type']
             settings = selected
@@ -73,11 +82,12 @@ def prepare(source, target, seed, scale, infinite, mods, profile):
             biome.update(natural_biomes=True, biome_profile=profile, terralith=terralith)
         atomic_json(preset, settings)
         if independent:
-            validate_preset(probe_preset(target, profile, scale), profile)
+            validate_preset(probe_preset(target, profile, scale), profile, habitat_revision)
     hashes = {p.relative_to(target).as_posix(): _sha256(p) for p in _walk_files(target)}
     atomic_json(target / 'input-manifest.json', dict(version=1, seed=seed, scale=scale, mods=mods,
                 generateStructures=infinite, naturalProfile=profile if infinite else 0,
-                cacheMode='fresh river cache; fresh chunks', sha256=hashes))
+                cacheMode='fresh river cache; fresh chunks', sha256=hashes,
+                **({'habitatRevision': habitat_revision} if habitat_revision else {})))
     for name, digest in hashes.items():
         if _sha256(target / name) != digest:
             raise ValueError('Changed input: ' + name)
@@ -98,7 +108,7 @@ def independent_palette():
 
 def survey_plan(path, seed):
     data = json.loads(path.read_bytes())
-    if set(data) != {'seed', 'windows', 'sites', 'want'} or data['seed'] != seed:
+    if set(data) - {'watch', 'reefSearch'} != {'seed', 'windows', 'sites', 'want'} or data['seed'] != seed:
         raise ValueError('Survey must name this seed, windows, sites and want')
     for key, limit in (('windows', 32), ('sites', 64)):
         points = data[key]
@@ -110,10 +120,27 @@ def survey_plan(path, seed):
     if (not data['sites'] or not isinstance(data['want'], list) or
             not set(data['want']) <= set(independent_palette()) or len(set(data['want'])) != len(data['want'])):
         raise ValueError('Provide a control site and unique, registered biome names')
+    if 'reefSearch' in data:
+        windows = data['windows']
+        if (data['reefSearch'] is not True or data['want'] != ['minecraft:warm_ocean']
+                or not 1 <= len(windows) <= 8):
+            raise ValueError('Use reefSearch=true with warm_ocean and 1..8 reef windows')
+        for i, (x, z) in enumerate(windows):
+            if max(x, z) + 1023 > 29_990_000 or any(
+                    abs(x-a) < 1024 and abs(z-b) < 1024 for a, b in windows[:i]):
+                raise ValueError('Reef windows must not overlap or exceed world bounds')
+    if 'watch' in data:
+        points = data['watch']
+        fixed = {(x // 16, z // 16) for x, z in data['sites']}
+        if (not isinstance(points, list) or not 1 <= len(points) <= 128
+                or any(not isinstance(p, list) or len(p) != 3 or any(type(v) is not int for v in p)
+                       or (p[0] // 16, p[2] // 16) not in fixed for p in points)
+                or len(set(map(tuple, points))) != len(points)):
+            raise ValueError('Watch points must be unique XYZ values in fixed survey chunks')
     return data
 
 
-def check_survey(data, plan, phase, path):
+def check_survey(data, plan, phase, path, reverse=False):
     for key in ('sites', 'windows', 'want'):
         if data['survey' + key.title()] != plan[key]:
             return 'changed_survey_' + key
@@ -127,6 +154,60 @@ def check_survey(data, plan, phase, path):
                                            for a, b in plan['windows']):
             return 'prediction_outside_survey'
     expected = fixed | {(x, z) for x, z, _ in predicted.values()}
+    if plan.get('reefSearch'):
+        windows, samples = data.get('reefWindows', []), data.get('reefSamples')
+        if (predicted or len(windows) != len(plan['windows']) or not isinstance(samples, list)
+                or data['naturalProfile'] != 6 or data['scale'] != 1):
+            return 'invalid_reef_survey'
+        required = set()
+        for (a, b), row in zip(plan['windows'], windows):
+            deep, chunks, hits = row['depth10to12'], row['candidateChunks'], row['hits']
+            calm, calm_chunks, calm_hits = row['calm'], row['calmChunks'], row['calmHits']
+            count_hits, count_calm = row['byCountHits'], row['byCountCalmHits']
+            if ([row['x0'], row['z0']] != [a, b] or row['sampled'] != 65536
+                    or not 0 <= deep <= row['warm'] <= row['marine'] <= 65536
+                    or not 0 <= chunks <= deep <= chunks * count_hits
+                    or not 0 <= calm_chunks <= calm <= calm_chunks * calm_hits
+                    or calm > deep or calm_chunks > chunks or not 0 <= hits <= count_hits <= min(16, deep)
+                    or not 0 <= count_calm <= calm_hits <= min(hits, calm) or bool(hits) != bool(deep)
+                    or row['otherCandidateChunk'] != (chunks > 1)
+                    or row['selectionChanged'] != (row['selected'] != row['byCount'])
+                    or row['selectionChanged'] != (calm_hits > count_calm)
+                    or len(row['byCount']) != int(deep > 0) or len(row['selected']) != int(deep > 0)):
+                return 'invalid_reef_counts'
+            for point in row['selected'] + row['byCount']:
+                x, z = point['x'], point['z']
+                if (x % 4 or z % 4 or not a <= x < a+1024 or not b <= z < b+1024
+                        or not 50 <= point['bedY'] <= 52 or not 0 <= point['exposure'] <= 1
+                        or not point['temperature'] >= 23):
+                    return 'invalid_reef_point'
+            for point in row['selected']:
+                x, z = point['x'], point['z']
+                if ((point['exposure'] < 0.4) != bool(calm_hits)
+                        or (row['byCount'][0]['exposure'] < 0.4) != bool(count_calm)):
+                    return 'wrong_reef_exposure'
+                expected.add((x // 16, z // 16))
+                required.update((stage, x, z) for stage in ('initial', 'tick100'))
+        if (len(samples) != len(required) or {(s['stage'], s['x'], s['z']) for s in samples} != required
+                or any(len(s['floorToPlusFour']) != 5 or not 0 <= s['waterMask'] <= 15
+                       or not 0 <= s['waterDepthCapped13'] <= 13
+                       or (s['waterDepthCapped13'] >= 4) != (s['waterMask'] == 15)
+                       or type(s['floorY']) is not int or s['biome'] not in data['independentPalette']
+                       for s in samples)):
+            return 'incomplete_reef_samples'
+    order = sorted(expected, key=lambda p: (p[1] >> 5, p[0] >> 5, p[1], p[0]), reverse=reverse)
+    if list(map(tuple, actual)) != order:
+        return 'wrong_survey_order'
+    if 'habitatTrace' in data:
+        currents = data.get('habitatCurrents', [])
+        required = {(stage, cx, cz) for stage in ('initial', 'tick100') for cx, cz in order}
+        if len(currents) != len(required) or {(c['phase'], c['cx'], c['cz']) for c in currents} != required:
+            return 'missing_current_observation'
+        for c in currents:
+            if (any(c[k] != sorted(set(c[k])) or any(type(i) is not int or not 0 <= i < 256 for i in c[k])
+                    for k in ('moving', 'water', 'ice'))
+                    or not set(c['water'] + c['ice']) <= set(c['moving']) or set(c['water']) & set(c['ice'])):
+                return 'invalid_current_observation'
     rows, height = data['surveyMeasurements'], data['surveyHeight']
     if (not data['structures'] or height <= 0 or height % 16 or len(expected) != len(actual)
             or set(map(tuple, actual)) != expected or [[r['cx'], r['cz']] for r in rows] != actual):
@@ -144,6 +225,8 @@ def check_survey(data, plan, phase, path):
         return 'unaccounted_biome'
     if phase == 'restart':
         first = json.loads((path.parent / 'surface-fresh.json').read_bytes())
+        if plan.get('reefSearch') and first.get('reefWindows') != windows:
+            return 'changed_reef_targets'
         if (first['surveyChunks'] != actual or first['predictedChunks'] != predicted or
                 [r['quartBiomes'] for r in first['surveyMeasurements']] != [r['quartBiomes'] for r in rows]):
             return 'changed_saved_biomes'
@@ -152,18 +235,35 @@ def check_survey(data, plan, phase, path):
 
 
 def check(path, seed, phase, scale, infinite, profile, sample_points, lake=None, geology=(),
-          independent=False, witness=(), survey=None):
+          independent=False, witness=(), survey=None, habitat_revision=0, trace=(), reverse=False):
     data = json.loads(path.read_text(encoding='utf-8'))
     if (data.get('success') is not True or data['seed'] != seed or data['phase'] != phase
             or data['scale'] != scale or data['tickingTicks'] < 100):
         return 'invalid_surface_result'
     if independent and (data.get('independentPalette') != independent_palette() or not data.get('biomeSource')):
         return 'invalid_independent_palette'
+    if (type(habitat_revision) is not int or habitat_revision not in (0, 1, 2)
+            or type(data.get('habitatRevision', 0)) is not int
+            or data.get('habitatRevision', 0) != habitat_revision):
+        return 'wrong_habitat_revision'
+    if trace:
+        if data.get('habitatCodec') != dict(legacyRoundTrips=list(range(1, 7)), trialRoundTrips=[1, 2], rejected=8):
+            return 'invalid_habitat_codec'
+        rows = data.get('habitatTrace', [])
+        if (data.get('habitatWatch') != trace or data.get('habitatDropped') != 0 or not rows
+                or any(row['seq'] != i for i, row in enumerate(rows, 1))):
+            return 'incomplete_habitat_trace'
+        for stage in ('initial', 'tick100'):
+            samples = [[r['x'], r['y'], r['z']] for r in rows if r['stage'] == 'sample.' + stage]
+            if sorted(samples) != sorted(trace):
+                return 'incomplete_habitat_' + stage
+    elif 'habitatTrace' in data:
+        return 'unexpected_habitat_trace'
     if survey is not None:
         if (not independent or data['naturalProfile'] != profile
                 or data['version'] != {3: 10, 4: 11, 5: 11, 6: 12}[profile]):
             return 'wrong_survey_profile'
-        return check_survey(data, survey, phase, path)
+        return check_survey(data, survey, phase, path, reverse)
     if (not data['samples'] or data['projection'] <= 0 or data['initialCount'] != len(data['samples'])
             or data['checkedCenters'] < 2):
         return 'invalid_surface_result'
@@ -227,6 +327,12 @@ def main():
     parser.add_argument('--scale', type=int, choices=range(1, 7), default=1)
     parser.add_argument('--infinite', action='store_true', help='Enable structures and test adjacent river tiles')
     parser.add_argument('--biome-profile', type=int, choices=(1, 2, 3, 4, 5, 6), default=1, help='Natural biome version for --infinite')
+    parser.add_argument('--habitat-revision', type=int, choices=(0, 1, 2), default=0,
+                        help='Opt in only for a new independent profile 6 world')
+    parser.add_argument('--habitat-trace', action='store_true',
+                        help='Trace selected XYZ columns from the survey watch list or --witness')
+    parser.add_argument('--soil-trace', action='store_true',
+                        help='Record first material choices within one chunk of up to nine watched positions')
     parser.add_argument('--window', type=int, nargs=4, metavar=('X', 'Z', 'NX', 'NZ'),
                         help='Minimum tile coordinates and tile counts for the infinite-world audit')
     parser.add_argument('--reverse', action='store_true', help='Request tiles in reverse order on first launch')
@@ -258,13 +364,22 @@ def main():
     survey = None
     if args.biome_survey:
         if (not args.infinite or args.biome_profile < 3 or args.sample or args.geology or args.lake
-                or args.witness or args.reverse or args.window or
+                or args.witness or args.window or
                 any(m.lower().startswith('terralith_') for m in args.with_mod)):
             parser.error('--biome-survey requires an independent infinite world with no river test options')
         args.biome_survey = args.biome_survey.resolve()
         if not args.biome_survey.is_relative_to(ROOT) or not args.biome_survey.is_file():
             parser.error('Survey plan must be a file in this workspace')
         survey = survey_plan(args.biome_survey, args.seed)
+        if survey.get('reefSearch') and (args.biome_profile != 6 or args.scale != 1):
+            parser.error('Reef surveys require --biome-profile 6 --scale 1')
+    if (args.habitat_revision or args.habitat_trace) and (not args.infinite or args.biome_profile != 6):
+        parser.error('Habitat tests require --infinite --biome-profile 6')
+    trace = (survey.get('watch') if survey else args.witness) if args.habitat_trace else []
+    if args.habitat_trace and not trace:
+        parser.error('--habitat-trace requires a survey watch list or --witness')
+    if args.soil_trace and (not trace or len(trace) > 9):
+        parser.error('--soil-trace requires --habitat-trace with 1 to 9 watch points')
     if len(args.geology) > 4 or any(abs(n) > 29_990_000 for pair in [args.lake or [], *args.geology] for n in pair):
         parser.error('Use valid world coordinates and no more than four additional geology points')
     if args.biome_profile >= 4 and (not args.infinite or any(m.lower().startswith('terralith_') for m in args.with_mod)):
@@ -294,6 +409,7 @@ def main():
             if (manifest.get('seed') != args.seed or manifest.get('scale') != args.scale or manifest.get('mods') != mods or
                     manifest.get('generateStructures', False) != args.infinite or
                     manifest.get('naturalProfile', 0) != (args.biome_profile if args.infinite else 0) or
+                    manifest.get('habitatRevision', 0) != args.habitat_revision or
                     'world/level.dat' in inputs or 'launcher-output.txt' in inputs or
                     manifest.get('sha256') != inputs or
                     any(_sha256(args.source / key) != value for key, value in inputs.items()
@@ -301,15 +417,16 @@ def main():
                 raise ValueError('Expected a new or identical unrun fixture')
             if (args.infinite and args.biome_profile in (3, 4, 5, 6)
                     and not any(name.lower().startswith('terralith_') for name in mods)):
-                validate_preset(probe_preset(run, args.biome_profile, args.scale), args.biome_profile)
+                validate_preset(probe_preset(run, args.biome_profile, args.scale), args.biome_profile, args.habitat_revision)
         else:
-            prepare(args.source.resolve(), run, args.seed, args.scale, args.infinite, mods, args.biome_profile)
+            prepare(args.source.resolve(), run, args.seed, args.scale, args.infinite, mods, args.biome_profile,
+                    args.habitat_revision)
     for phase in ('fresh', 'restart'):
         prepared_run(ROOT, family, str(run), 'server.properties')
         options = ['-I', 'tools/river_planner/surface/probe.init.gradle',
                    f'-PtdSurfaceDir={run}', f'-PtdSurfaceAudit={phase}']
         if args.infinite:
-            reverse = (phase == 'restart') != args.reverse
+            reverse = args.reverse if survey else (phase == 'restart') != args.reverse
             options.extend(['-PtdSurfaceWindow=' + ','.join(map(str, args.window)),
                             '-PtdSurfaceReverse=' + str(reverse).lower()])
             if args.sample:
@@ -322,6 +439,11 @@ def main():
                 options.append('-PtdSurfaceWitness=' + ','.join(str(v) for point in args.witness for v in point))
             if args.biome_survey:
                 options.append(f'-PtdBiomeSurvey={args.biome_survey}')
+            if trace:
+                options.extend(['-PtdProbe.habitatTrace=true',
+                                '-PtdHabitatWatch=' + ','.join(str(v) for point in trace for v in point)])
+                if args.soil_trace:
+                    options.append('-PtdHabitatSoil=true')
             if phase == 'fresh':
                 options.append('-PtdRiver.surface=true')
         elif phase == 'fresh':
@@ -333,10 +455,12 @@ def main():
                                      args.sample, args.lake, args.geology,
                                      args.infinite and args.biome_profile >= 3
                                      and not any(m.lower().startswith('terralith_') for m in mods),
-                                     args.witness, survey),
+                                     args.witness, survey, args.habitat_revision, trace, args.reverse),
                   diagnostic_inputs=(HERE / 'java', HERE / 'probe.init.gradle', Path(__file__).resolve(),
                                      HERE / 'realism_receipt.py', ROOT / 'tools/chunk_profile/independent.py')
-                                    + ((args.biome_survey,) if survey else ()))
+                                    + ((args.biome_survey,) if survey else ())
+                                    + ((ROOT / 'tools/streams_probe/java',
+                                        ROOT / 'tools/streams_probe/resources/td-ice-trace.mixins.json') if trace else ()))
         code = run_suite(ROOT, family, [job], env)
         if code:
             return code

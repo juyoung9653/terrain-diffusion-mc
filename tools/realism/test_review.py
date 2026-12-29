@@ -56,6 +56,7 @@ class PreviewTest(unittest.TestCase):
                 ("failed", "fresh-validation-evidence.json", dict(processExit=1)),
                 ("partial", "validation-evidence.json", dict(success=False)),
                 ("mixed", "fresh-validation-evidence.json", dict(sourceFingerprint="old")),
+                ("trial", "world/surface-restart.json", dict(habitatRevision=1)),
                 ("wrong-sites", "world/surface-fresh.json", dict(geologyPoints=[])),
                 ("wrong-order", "world/surface-restart.json", dict(order=[]))):
             path = self.probe(name, 6, 9) / file
@@ -93,6 +94,7 @@ class PreviewTest(unittest.TestCase):
             page, = self.folder.glob("reviews/*/review.html")
             self.assertIn("minecraft:fern", page.read_text(encoding="utf-8"))
             stamp = json.loads((page.parent / "experiment.json").read_bytes())
+            self.assertNotIn("habitatRevisions", stamp)
             self.assertEqual(stamp["htmlSha256"], review.digest(page.read_bytes()))
             self.assertFalse(page.with_suffix(".json").exists())
             with patch.object(review, "latest_pair", side_effect=AssertionError("explicit pair")):
@@ -101,6 +103,20 @@ class PreviewTest(unittest.TestCase):
             with patch.object(review.block_view, "render_html", return_value="updated viewer"):
                 self.assertEqual(review.main([]), 0)
             self.assertEqual(len(list(self.folder.glob("reviews/*/review.html"))), 2)
+
+    def test_explicit_habitat_pair_records_both_revisions(self):
+        view = dict(ground=[60]*4, material=[0]*4)
+        scene = dict(seed="123", scale=1, profiles=[6, 6], habitatRevisions=[0, 1],
+                     sourceFingerprint="current", inputs={}, palette=["minecraft:stone"],
+                     sites=dict(winter=dict(x0=2, z0=3, size=2, old=view, new=view)))
+        with patch.object(review.profile_blocks, "collect", return_value=scene) as collect, \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(review.main(["--pair", "base", "trial"]), 0)
+            collect.assert_called_once_with(Path("base"), Path("trial"))
+        self.assertIn("설정 6 기존 base → 설정 6 생태 개선안 trial", output.getvalue())
+        record, = self.folder.glob("reviews/*/experiment.json")
+        stamp = json.loads(record.read_bytes())
+        self.assertEqual((stamp["profiles"], stamp["habitatRevisions"]), ([6, 6], [0, 1]))
 
     def test_expired_pair_is_not_a_preview_of_the_new_cliffs(self):
         self.enterContext(patch.object(review, "source_fingerprint", return_value="current"))

@@ -32,7 +32,7 @@ SUITES = {
                         "WetlandEcologyTest", "FreshwaterPlanOutlineTest"),
     TEST / "world/river": ("SurfaceRiverHydraulicsTest",),
     TEST / "world/ecology": ("CoastalSubstrateTest", "GlacialSurfaceTest", "FeatureEcologyMathTest",
-                             "CanopyPolicyTest", "SubmergedPlantPolicyTest"),
+                             "CanopyPolicyTest", "SubmergedPlantPolicyTest", "DrylandSoilTest"),
 }
 CHECKS = {name: folder / f"{name}.java" for folder, names in SUITES.items() for name in names}
 

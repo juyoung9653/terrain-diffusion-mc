@@ -1,6 +1,13 @@
 'use strict';
 const $=id=>document.getElementById(id), cv=$('view'),ctx=cv.getContext('2d');
 const {names,scenes,pairs,blocks}=DATA;
+const versions=DATA.habitatTrial===2?['시험 1','시험 2']:DATA.habitat?['기존','개선안']:['설정 5','설정 6'];
+if(DATA.habitat){
+  document.title='바이옴 관찰실 · 설정 6 '+versions.join('과 ');
+  $('v5').textContent=versions[0];
+  $('v6').textContent=versions[1];
+  document.querySelector('header .kicker').textContent='TERRAIN DIFFUSION　 /　 설정 6　 /　 시험 월드';
+}
 // Deliberately schematic colours. The block inspector uses the saved identifiers.
 const colors={
   grass_block:'#78a454', dirt:'#996f4e', dirt_path:'#b08a4d', rooted_dirt:'#8d6245',coarse_dirt:'#866045',
@@ -15,7 +22,8 @@ const colors={
   glow_lichen:'#b5c780',azalea:'#619236',flowering_azalea:'#af759e',red_mushroom:'#d15542',brown_mushroom:'#a58060',
   fern:'#448245',large_fern:'#376d3f',short_grass:'#92b644',tall_grass:'#a6c354',dandelion:'#ffcc42',poppy:'#d65249',
   cornflower:'#6499e6',oxeye_daisy:'#fffae5',lily_pad:'#4b813e',sugar_cane:'#a2bf63',kelp:'#416d3a',seagrass:'#47825a',
-  tall_seagrass:'#529153',kelp_plant:'#426a47',cactus:'#448042',vine:'#537e44'
+  tall_seagrass:'#529153',kelp_plant:'#426a47',cactus:'#448042',vine:'#537e44',
+  snowy_plant:'#f7fcff',cave_vines:'#9eb44d',cave_vines_plant:'#7f9a41'
 };
 const materials={grass_block:'잔디 블록',dirt:'흙',coarse_dirt:'거친 흙',podzol:'회백토',mud:'진흙',gravel:'자갈',
   sand:'모래',red_sand:'붉은 모래',clay:'점토',stone:'돌',deepslate:'심층암',andesite:'안산암',diorite:'섬록암',
@@ -28,7 +36,22 @@ const materials={grass_block:'잔디 블록',dirt:'흙',coarse_dirt:'거친 흙'
   budding_amethyst:'싹 틔우는 자수정',kelp_plant:'켈프 줄기',tall_seagrass:'키 큰 해초',powder_snow:'가루눈',
   sandstone:'사암',kelp:'켈프',seagrass:'해초',bubble_column:'거품 기둥',coal_ore:'석탄 광석',snow:'눈',
   acacia_log:'아카시아나무 원목',oak_log:'참나무 원목',large_fern:'큰 고사리',oxeye_daisy:'데이지',red_sandstone:'붉은 사암',
-  mangrove_roots:'맹그로브 뿌리',muddy_mangrove_roots:'진흙에 묻힌 맹그로브 뿌리',mangrove_log:'맹그로브 원목'};
+  spruce_log:'가문비나무 원목',spruce_leaves:'가문비나무 잎',oak_leaves:'참나무 잎',birch_log:'자작나무 원목',birch_leaves:'자작나무 잎',
+  mangrove_roots:'맹그로브 뿌리',muddy_mangrove_roots:'진흙에 묻힌 맹그로브 뿌리',mangrove_log:'맹그로브 원목',mangrove_leaves:'맹그로브 잎',
+  cave_vines:'동굴 덩굴',cave_vines_plant:'동굴 덩굴 식물',vine:'덩굴',red_mushroom:'빨간색 버섯',brown_mushroom:'갈색 버섯',
+  lily_pad:'수련잎',cactus:'선인장',sugar_cane:'사탕수수',dead_bush:'마른 덤불',pointed_dripstone:'뾰족한 점적석'};
+
+// The atlas reports saved coral types. Rendering is schematic and does not infer live growth.
+for(const [kind,name,tint] of [['tube','관','#3973d4'],['fire','불','#ee645b'],['brain','뇌','#e68cc2'],
+                             ['bubble','거품','#b969d6'],['horn','사방','#f1ca47']]){
+  const coral=name+(kind==='horn'?'산호':' 산호');
+  for(const [part,label] of [['',coral],['_block',coral+' 블록'],['_fan','부채형 '+coral],['_wall_fan','부채형 '+coral+' 벽']]){
+    const id=kind+'_coral'+part;
+    materials[id]=label;
+    materials['dead_'+id]='죽은 '+label;
+    colors[id]=tint;
+  }
+}
 
 function color(k){
   if(colors[k])return colors[k];
@@ -46,12 +69,14 @@ function color(k){
 const palette=blocks.map(([id,shape])=>{
   const k=id.split(':').pop(),base=parseInt(color(k).slice(1),16);
   const air=/^(cave_air|void_air|air)$/.test(k),liquid=/^(bubble_column|water)$/.test(k);
-  const stem=/_(sapling|fungus)$|flower|tulip|dandelion|poppy|grass$|fern$|mushroom$|daisy|kelp|dripleaf|berry|sugar_cane|vine$|lichen|dripstone$|orchid|bamboo|roots$|azalea$/.test(k);
+  const stem=/_(sapling|fungus)$|flower|tulip|dandelion|poppy|grass$|fern$|mushroom$|daisy|kelp|dripleaf|berry|sugar_cane|vine$|cave_vines|lichen|dripstone$|orchid|bamboo|roots$|azalea$|dead_bush|_coral(_(wall_)?fan)?$/.test(k);
   const plant=stem||/_(leaves|wood|log)$|moss_carpet|lily_pad|cactus/.test(k);
-  const high=k==='snow'?Number(shape)/8:k==='moss_carpet'||k==='lily_pad'?.1:shape==='bottom'?.5:1;
+  const layers=(id==='minecraft:snow'||id==='snowrealmagic:snowy_plant')&&shape;
+  const high=layers?Number(shape)/8:k==='moss_carpet'||k==='lily_pad'?.1:shape==='bottom'?.5:1;
   const rgb=[base>>16,base>>8&255,base&255];
   const shades=Array.from({length:36},(_,i)=>'rgb('+rgb.map(v=>Math.min(255,Math.floor(v*(.51+i*.017)))).join(',')+')');
-  return {id,k,air,liquid,plant,stem,high,low:shape==='top'?.5:0,shades,label:materials[k]||k.split('_').join(' ')};
+  const label=layers?(k==='snow'?'눈 ':'식물을 덮은 눈 ')+layers+'층':materials[k]||k.split('_').join(' ');
+  return {id,k,air,liquid,plant,stem,high,low:shape==='top'?.5:0,shades,label};
 });
 // Decode little-endian (palette index, repeat count) pairs. X varies fastest.
 
@@ -69,13 +94,15 @@ function expand(text,n){
   return out;
 }
 const label=['육지','바다·해안','동굴'];
+if(names.length>45)label.push('지점');
+let diff=false;
 let active=1,group=0,ver=1,s,volumes,cut,liquid=true,trees=true,mark=true,spin=-.64,pitch=.83,zoom=1;
 let faces=[],queued=false,cameraY=0;
 const press=(element,yes)=>element.setAttribute('aria-pressed',String(yes));
 const clip=(n,min,max)=>Math.max(min,Math.min(max,n));
 const title=i=>names[i][1];
 const number=i=>Object.keys(scenes).filter(j=>names[j][2]===i).length;
-$('total').textContent=Object.keys(scenes).length+' / 44종';
+$('total').textContent=(number(0)+number(1)+number(2))+' / 44종';
 
 function button(text,fn,selected){
   const btn=document.createElement('button');
@@ -105,7 +132,8 @@ function menu(){
     btn.id='biome-'+i;
     btn.title=key;
     btn.disabled=!sample;
-    tag.textContent=!sample?'미관측':sample.biomes.every(j=>j===i)?'5 · 6':sample.biomes[0]===i?'설정 5':'설정 6';
+    tag.textContent=!sample?'미관측':sample.detail?(sample.bothTicked?'100틱':'저장'):
+      sample.biomes.every(j=>j===i)?(DATA.habitat?'양쪽':'5 · 6'):versions[Number(sample.biomes[1]===i)];
     btn.append(tag);
     list.append(btn);
   });
@@ -123,7 +151,7 @@ function select(i){
   s=scenes[i];
   active=i;
   group=names[i][2];
-  ver=s.biomes[1]===i?1:0;
+  ver=s.detail||s.biomes[1]===i?1:0;
   const pair=pairs[s.pair],n=s.size*s.size*(s.y1-s.y0+1);
   volumes=s.data.map(d=>expand(d,n));
   $('cut').min=s.y0;
@@ -132,16 +160,16 @@ function select(i){
   $('title').textContent=title(i);
   $('dims').textContent=s.size+' × '+s.size+'칸　·　Y '+s.y0+' ~ '+s.y1;
   $('coverage').textContent='기준점 · '+(s.bothTicked===true?'양쪽 100틱 확인 청크':'완성 청크');
-  $('source').textContent='시드 '+pair.seed+'　·　배율 '+pair.scale+'　·　공통 완성 청크 '+pair.chunks.toLocaleString()+'개　·　'+pair.runs.join(' / ');
+  $('source').textContent='시드 '+pair.seed+'　·　배율 '+pair.scale+'　·　추가 모드 '+pair.extraMods+'개　·　공통 완성 청크 '+pair.chunks.toLocaleString()+'개　·　'+pair.runs.join(' / ');
   $('sides').replaceChildren(...[0,1].map(v=>{
     const btn=button('',()=>setVersion(v),v===ver),strong=document.createElement('b'),line=document.createElement('span');
-    strong.textContent='설정 '+(v+5)+'　'+title(s.biomes[v]);
-    line.textContent=(s.biomes[v]?'바닥 Y ':'같은 위치 Y ')+s.floors[v]+' · '+palette[s.bed[v]].label+'　/　바로 위 '+palette[s.above[v]].label;
+    strong.textContent=versions[v]+'　'+title(s.biomes[v]);
+    line.textContent=(s.detail?'기준 Y ':s.biomes[v]?'바닥 Y ':'같은 위치 Y ')+s.floors[v]+' · '+palette[s.bed[v]].label+'　/　바로 위 '+palette[s.above[v]].label;
     btn.title=palette[s.bed[v]].id+' / '+palette[s.above[v]].id;
     btn.append(strong,line);
     return btn;
   }));
-  $('detail').textContent='시드 '+pair.seed+'　·　표시 범위 전체에서 블록 종류, 눈 두께, 아래쪽 반 블록 여부가 다른 칸 '+s.differences.toLocaleString()+'개'
+  $('detail').textContent='추가 모드 '+pair.extraMods+'개　·　시드 '+pair.seed+'　·　표시 범위 전체에서 블록 종류, 눈 두께, 아래쪽 반 블록 여부가 다른 칸 '+s.differences.toLocaleString()+'개'
             +(s.biomes[0]!==s.biomes[1]?'　·　설정마다 같은 위치의 바이옴 또는 바닥 조건이 다릅니다.':'');
   menu();
   reset();
@@ -152,7 +180,8 @@ function reset(){
   pitch=s.cave?1.02:.73;
   zoom=1;
   cut=s.cut;
-  liquid=s.cave ? s.focused===true&&s.above.some(i=>palette[i].liquid) : !names[active][0].endsWith('ocean');
+  liquid=s.detail ? !['bed','cave'].includes(s.detail) :
+    s.cave ? s.focused===true&&s.above.some(i=>palette[i].liquid) : !names[active][0].endsWith('ocean');
   trees=true;
   mark=true;
   $('cut').value=cut;
@@ -169,12 +198,13 @@ function setVersion(i){
   refresh();
 }
 function refresh(){
-  $('xyz').textContent='설정 '+(5+ver)+'　 X '+s.x+'　Y '+s.floors[ver]+'　Z '+s.z;
+  $('xyz').textContent=versions[ver]+'　 X '+s.x+'　Y '+s.floors[ver]+'　Z '+s.z;
   $('height').textContent='Y '+cut;
   press($('liquid'),liquid);
   press($('trees'),trees);
   press($('mark'),mark);
-  $('hint').textContent=cut<s.floors[ver]?'기준 바닥보다 아래를 보고 있습니다.':'드래그로 회전　·　휠로 확대　·　블록을 눌러 확인';
+  press($('diff'),diff);
+  $('hint').textContent=cut<s.floors[ver]?'기준점 아래를 보고 있습니다.':diff?'분홍색 테두리 · 변경된 블록':'드래그로 회전　·　휠로 확대　·　블록을 눌러 확인';
   schedule();
 }
 function schedule(){if(!queued){queued=true;requestAnimationFrame(draw)}}
@@ -209,7 +239,9 @@ function draw(){
     ctx.closePath();
     ctx.fillStyle=color;
     ctx.fill();
-    ctx.strokeStyle=color;
+    const different=diff&&block[index]!==volumes[1-ver][index];
+    ctx.strokeStyle=different?'#ed3687':color;
+    ctx.lineWidth=different?1.65:.65;
     ctx.stroke();
     faces.push([a,b,c,d,index]);
   }
@@ -274,7 +306,7 @@ function pick(event){
     if(Math.abs(sign)<3)continue;
     const i=f[4],coords=[s.x0+i%n,s.y0+Math.floor(i/n/n),s.z0+Math.floor(i/n)%n];
     const m=volumes.map(a=>palette[a[i]]);
-    $('hint').textContent=coords.join(', ')+'　·　'+(m[0].id===m[1].id?m[0].label:'설정 5 '+m[0].label+'　/　설정 6 '+m[1].label);
+    $('hint').textContent=coords.join(', ')+'　·　'+(m[0]===m[1]?m[0].label:versions[0]+' '+m[0].label+'　/　'+versions[1]+' '+m[1].label);
     $('hint').title=m.map(t=>t.id).join(' / ');
     return;
   }
@@ -316,6 +348,9 @@ $('cut').oninput=e=>{cut=Number(e.target.value);refresh()};
 $('liquid').onclick=()=>{liquid=!liquid;refresh()};
 $('trees').onclick=()=>{trees=!trees;refresh()};
 $('mark').onclick=()=>{mark=!mark;refresh()};
+$('diff').onclick=()=>{diff=!diff;refresh()};
+$('above').onclick=()=>{pitch=1.565;spin=0;schedule()};
+$('angle').onclick=()=>{pitch=s.cave?1.02:.73;spin=-.65;schedule()};
 $('plus').onclick=()=>magnify(1.25);
 $('minus').onclick=()=>magnify(.8);
 $('reset').onclick=reset;

@@ -3,6 +3,7 @@ package com.github.xandergos.terraindiffusionmc.world.ecology;
 import com.github.xandergos.terraindiffusionmc.pipeline.EcologyClassifier;
 
 import java.util.function.IntPredicate;
+import java.util.function.IntBinaryOperator;
 
 /** Coordinate-continuous fields shared by ecological decoration features. */
 public final class FeatureEcologyMath {
@@ -149,18 +150,36 @@ public final class FeatureEcologyMath {
     public static SurfaceMaterial surfaceMaterial(float temperature, float moisture, float slope,
                                                    float treeCover, float elevation, long seed,
                                                    int blockX, int blockZ, int scale) {
+        return surfaceMaterial(temperature, moisture, slope, treeCover, elevation, seed, blockX, blockZ, scale, null);
+    }
+
+    /** Optional trace of the actual palette sample. Never resample the soil for diagnostics. */
+    static final class SoilTrace {
+        float soil;
+    }
+
+    static SurfaceMaterial surfaceMaterial(float temperature, float moisture, float slope,
+                                            float treeCover, float elevation, long seed,
+                                            int blockX, int blockZ, int scale, SoilTrace pattern) {
         // Fine dither only moves the existing material field by up to three blocks.
         // Keep the actual column's elevation/climate: no neighbouring terrain tile is fetched.
         int dx = (int) Math.floorMod(decorationSeed(seed, blockX, blockZ, 0x4544474558L), 7L) - 3;
         int dz = (int) Math.floorMod(decorationSeed(seed, blockX, blockZ, 0x454447455AL), 7L) - 3;
         return surfaceMaterialAt(temperature, moisture, slope, treeCover, elevation, seed,
-                blockX + dx, blockZ + dz, scale);
+                blockX + dx, blockZ + dz, scale, pattern);
     }
 
     static SurfaceMaterial surfaceMaterialAt(float temperature, float moisture, float slope,
                                               float treeCover, float elevation, long seed,
                                               int blockX, int blockZ, int scale) {
+        return surfaceMaterialAt(temperature, moisture, slope, treeCover, elevation, seed, blockX, blockZ, scale, null);
+    }
+
+    private static SurfaceMaterial surfaceMaterialAt(float temperature, float moisture, float slope,
+                                                      float treeCover, float elevation, long seed,
+                                                      int blockX, int blockZ, int scale, SoilTrace pattern) {
         float soil = soilMosaic(seed, blockX, blockZ, elevation, slope, scale);
+        if (pattern != null) pattern.soil = soil;
         float cold = EcologyClassifier.coldState(temperature);
         float exposed = cold * (1 - smoothRange(.08F, .5F, treeCover));
         float rock = EcologyClassifier.alpineExposure(temperature, slope, slope);
@@ -358,6 +377,64 @@ public final class FeatureEcologyMath {
         float shallow = 1F - smoothRange(1F, 4F, waterDepth);
         float shelteredLow = smoothRange(-1.5F, 1.5F, concavity);
         return clamp01(connected * (.54F * habitat + .30F * shallow + .16F * shelteredLow));
+    }
+
+    /** A single column's immutable plan lookup, reused for the next column after reset.
+     * Keep the first positive Y for legacy ground cover even on conflicting planes.
+     * A dry bank may only be lowered if its entire nearest ring agreed above sea level. */
+    static final class WetlandSearch {
+        private final IntBinaryOperator water;
+        private int x, z, scanned, first, distance, directions;
+        private boolean conflict;
+
+        WetlandSearch(IntBinaryOperator water) {
+            this.water = water;
+        }
+
+        void reset(int x, int z, int local) {
+            this.x = x;
+            this.z = z;
+            first = local;
+            scanned = distance = directions = 0;
+            conflict = false;
+        }
+
+        String observedPlan() {
+            return " nearest=" + first + " distance=" + distance + " scanned=" + scanned
+                    + " directions=" + directions + " conflict=" + conflict;
+        }
+
+        int distance() { return distance; }
+
+        int shoulder() {
+            search(4, true);
+            return !conflict && first > 63 && distance > 0 ? first : 0;
+        }
+
+        int nearest() {
+            search(8, false);
+            return first;
+        }
+
+        private void search(int radius, boolean shoulder) {
+            while (first == 0 && scanned < radius) {
+                int d = ++scanned;
+                for (int dx = -d; dx <= d; dx++) {
+                    int dz = d - Math.abs(dx);
+                    for (int side = 1; side >= (dz == 0 ? 1 : -1); side -= 2) {
+                        int next = water.applyAsInt(x + dx, z + side * dz);
+                        if (d == 1) directions++;
+                        if (next == 0) continue;
+                        if (first == 0) {
+                            first = next;
+                            distance = d;
+                        }
+                        if (first != next) conflict = true;
+                        if (!shoulder || first <= 63 || conflict) return;
+                    }
+                }
+            }
+        }
     }
 
     /** Surface relation to an exclusive shaped water level. */

@@ -1,6 +1,7 @@
 package com.github.xandergos.terraindiffusionmc.world.ecology;
 
 import com.github.xandergos.terraindiffusionmc.TerrainDiffusionLifecycle;
+import com.github.xandergos.terraindiffusionmc.compat.snow.RestoredSurface;
 import com.github.xandergos.terraindiffusionmc.pipeline.ShoreClassifier;
 import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSources;
 import com.github.xandergos.terraindiffusionmc.world.river.SurfaceRiverCurrents;
@@ -63,18 +64,21 @@ public final class EcoCoastalSedimentFeature extends Feature<NoneFeatureConfigur
             Bed bed = shallowBed(level, x, z, seaLevel, silt, shelf ? 6 : 4);
             if (bed == null) bed = bareShore(level, x, z, seaLevel, independent);
             if (bed == null || EcoSurfaceFeature.intersectsSedimentProtection(protectedPieces, bed.pos())) continue;
-            if (independent && bed.depth() > 0 && SurfaceRiverCurrents.get(owner, localX, localZ) != null) continue;
+            if (bed.restored() && !shelf) continue;
+            if (independent && (bed.depth() > 0 || bed.restored())
+                    && SurfaceRiverCurrents.get(owner, localX, localZ) != null) continue;
             if (bed.depth() == 0 || bed.state().is(Blocks.GRAVEL) || bed.depth() > 4) {
                 // Only extend the mineral apron. Mud, clay, mangrove and other beds
                 // beyond the former limit retain their original ownership.
                 if (bed.depth() <= 4 || bed.state().is(Blocks.SAND) || bed.state().is(Blocks.GRAVEL))
-                    changed |= dressMineral(level, samples, bed, protectedPieces, independent, shelf);
+                    changed |= dressMineral(level, samples, bed, protectedPieces, independent, shelf, null);
                 continue;
             }
             CoastalContext.Sample support = samples.sedimentSample(x, z, level.getSeed());
             // Mangrove habitat can extend inland. Its presence alone does not
             // turn an enclosed forest pool into a marine sand apron.
             if (!support.sedimentMarineBed()) {
+                if (bed.restored()) continue;
                 // A cave carver can open a riparian grass cap to aquifer water.
                 // Dress only its exposed soil (or the single-block sand veneer
                 // on soil); keep deep mineral deposits and natural gravel/clay.
@@ -96,9 +100,13 @@ public final class EcoCoastalSedimentFeature extends Feature<NoneFeatureConfigur
                     if (river != null && CoastalSubstrate.matchesRiverBed(bed.pos().getY(), bed.depth(),
                             river.bedY(), river.waterY())) continue;
                 }
-                changed |= dressMineral(level, samples, bed, protectedPieces, independent, shelf);
+                // The immutable sample already refers to this exact bed and seed. Keep all
+                // live structure, biome, fluid and falling-block checks in dressMineral.
+                changed |= dressMineral(level, samples, bed, protectedPieces, independent, shelf,
+                        source.habitatRevision() == 2 ? support : null);
                 continue;
             }
+            if (bed.restored()) continue; // keep the exception specific to the original mineral path
             int sx = x + FeatureEcologyMath.contactOffset(seed ^ 0x53414e4458L, x, z);
             int sz = z + FeatureEcologyMath.contactOffset(seed ^ 0x53414e445aL, x, z);
             if (sx != x || sz != z) {
@@ -127,16 +135,30 @@ public final class EcoCoastalSedimentFeature extends Feature<NoneFeatureConfigur
 
     private static Bed bareShore(WorldGenLevel level, int x, int z, int seaLevel, boolean independent) {
         int y = level.getHeight(Heightmap.Types.WORLD_SURFACE_WG, x, z) - 1;
-        if (y < seaLevel - 1 || y > seaLevel + 6) return null;
+        // WORLD_SURFACE_WG may still point at the cap, or at its new snow.
+        if (y < seaLevel - 1 || y > seaLevel + 7) return null;
         BlockPos pos = new BlockPos(x, y, z);
         BlockState cap = level.getBlockState(pos);
-        if (!cap.is(Blocks.SAND) && !cap.is(Blocks.GRAVEL)
-                && !(independent && (cap.is(Blocks.GRASS_BLOCK) || cap.is(Blocks.DIRT) || cap.is(Blocks.COARSE_DIRT)))) return null;
-        return level.getBlockState(pos.above()).isAir() ? new Bed(pos, cap, 0) : null;
+        boolean restored = cap.is(Blocks.SNOW) && RestoredSurface.wasAir(level, pos);
+        if (restored) {
+            if (y == seaLevel - 1) return null;
+            pos = pos.below();
+            cap = level.getBlockState(pos);
+        } else if (y > seaLevel + 6) return null;
+        boolean mineral = cap.is(Blocks.SAND) || cap.is(Blocks.GRAVEL);
+        if (!mineral && !(independent && (cap.is(Blocks.GRASS_BLOCK) || cap.is(Blocks.DIRT) || cap.is(Blocks.COARSE_DIRT)))) return null;
+        if (!restored) {
+            BlockPos top = pos.above();
+            BlockState above = level.getBlockState(top);
+            if (above.isAir()) return new Bed(pos, cap, 0, false);
+            if (!above.is(Blocks.SNOW) || !RestoredSurface.wasAir(level, top)) return null;
+        }
+        return mineral ? new Bed(pos, cap, 0, true) : null;
     }
 
     private static boolean dressMineral(WorldGenLevel level, CoastalContext samples, Bed bed,
-                                        List<EcoSurfaceFeature.StructureProtection> pieces, boolean independent, boolean shelf) {
+                                        List<EcoSurfaceFeature.StructureProtection> pieces, boolean independent,
+                                        boolean shelf, CoastalContext.Sample bedSample) {
         BlockPos pos = bed.pos();
         if (EcoSurfaceFeature.intersectsStructureEnvelope(pieces, pos)) return false;
         var biome = level.getBiome(pos);
@@ -149,8 +171,11 @@ public final class EcoCoastalSedimentFeature extends Feature<NoneFeatureConfigur
         if (!shore && !water) return false;
         // Leave flowing water and covered columns alone.
         if (bed.depth() > 0) {
-            if (!level.getBlockState(pos.above(bed.depth() + 1)).isAir()) return false;
-            for (int step = 1; step <= bed.depth(); step++)
+            BlockPos top = pos.above(bed.depth() + 1);
+            if (!level.getBlockState(top).isAir() && !(bed.restored() && RestoredSurface.wasAir(level, top))) return false;
+            // shallowBed verified the exact ice cell was a source in this region's restored pass.
+            int liquidDepth = bed.depth() - (bed.restored() ? 1 : 0);
+            for (int step = 1; step <= liquidDepth; step++)
                 if (!level.getFluidState(pos.above(step)).isSource()) return false;
         }
         int x = pos.getX(), z = pos.getZ();
@@ -168,7 +193,7 @@ public final class EcoCoastalSedimentFeature extends Feature<NoneFeatureConfigur
         else return false;
 
         long seed = level.getSeed();
-        var support = samples.sedimentSample(x, z, seed);
+        var support = bedSample != null ? bedSample : samples.sedimentSample(x, z, seed);
         if (support.peak() > .03F || !support.nextToMarineBed()) return false;
         var material = shelf
                 ? CoastalSubstrate.shelf(id, support.rockFraction(), support.gravelFraction(), bed.depth(),
@@ -183,9 +208,19 @@ public final class EcoCoastalSedimentFeature extends Feature<NoneFeatureConfigur
             case STONE -> Blocks.STONE.defaultBlockState();
             case ANDESITE -> Blocks.ANDESITE.defaultBlockState();
         };
-        if (target.equals(bed.state()) || net.minecraft.world.level.block.FallingBlock.isFree(
-                level.getBlockState(pos.below()))) return false;
-        return level.setBlock(pos, target, 2);
+        boolean changed = !target.equals(bed.state()) && !net.minecraft.world.level.block.FallingBlock.isFree(
+                level.getBlockState(pos.below())) && level.setBlock(pos, target, 2);
+        if (HabitatTrace.enabled() && HabitatTrace.watchesSoil(x, z))
+            HabitatTrace.record(x, pos.getY(), z, "soil.compare", "shelf id=" + id
+                    + " depth=" + bed.depth() + " slope=" + original.climate().slope()
+                    + " rock=" + support.rockFraction() + " gravel=" + support.gravelFraction()
+                    + " marine=" + support.marineFraction() + " concavity=" + support.concavity()
+                    + " before=" + BuiltInRegistries.BLOCK.getKey(bed.state().getBlock())
+                    + " chosen=" + material + " after=" + BuiltInRegistries.BLOCK.getKey(level.getBlockState(pos).getBlock()));
+        if (HabitatTrace.watches(x, z)) HabitatTrace.record(x, pos.getY(), z, "shelf.mineral",
+                bed.state() + " id=" + id + " depth=" + bed.depth() + " slope=" + original.climate().slope()
+                + " " + support + " chosen=" + material + " actual=" + level.getBlockState(pos));
+        return changed;
     }
 
     private static FeatureEcologyMath.CoastalSediment sedimentAt(CoastalContext.Sample support, int depth,
@@ -214,15 +249,18 @@ public final class EcoCoastalSedimentFeature extends Feature<NoneFeatureConfigur
             BlockPos bed = new BlockPos(x, y, z);
             BlockState state = level.getBlockState(bed);
             if (!naturalSoftBed(state, silt) && !state.is(Blocks.GRAVEL)) continue;
-            boolean water = true;
+            boolean water = true, restored = false;
             for (int waterY = y + 1; waterY < seaLevel; waterY++) {
                 // Waterlogged roots/logs are deliberately not water here: they cover the bed.
-                if (!level.getBlockState(new BlockPos(x, waterY, z)).is(Blocks.WATER)) {
-                    water = false;
-                    break;
-                }
+                BlockPos pos = new BlockPos(x, waterY, z);
+                BlockState cover = level.getBlockState(pos);
+                if (cover.is(Blocks.WATER)) continue;
+                restored = waterY == seaLevel - 1 && cover.is(Blocks.ICE)
+                        && (state.is(Blocks.GRAVEL) || state.is(Blocks.SAND)) && RestoredSurface.wasWater(level, pos);
+                water = restored;
+                break;
             }
-            if (water) return new Bed(bed, state, seaLevel - 1 - y);
+            if (water) return new Bed(bed, state, seaLevel - 1 - y, restored);
         }
         return null;
     }
@@ -233,5 +271,5 @@ public final class EcoCoastalSedimentFeature extends Feature<NoneFeatureConfigur
                 || state.is(Blocks.CLAY) || state.is(silt.getBlock());
     }
 
-    private record Bed(BlockPos pos, BlockState state, int depth) { }
+    private record Bed(BlockPos pos, BlockState state, int depth, boolean restored) { }
 }

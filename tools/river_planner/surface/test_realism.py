@@ -32,6 +32,93 @@ def receipt():
 
 
 class RealismTest(unittest.TestCase):
+    def test_reef_prediction_requires_real_samples_in_both_stages(self):
+        name = 'minecraft:warm_ocean'
+        plan = dict(seed=103, windows=[[0, 0]], want=[name], sites=[[0, 0]], reefSearch=True)
+        point = dict(x=16, z=0, bedY=52, temperature=26.0, exposure=.35)
+        other = dict(point, x=32, exposure=.80)
+        window = dict(x0=0, z0=0, sampled=65536, marine=40, warm=32, depth10to12=17,
+                      candidateChunks=2, calm=1, calmChunks=1, hits=1, calmHits=1,
+                      selected=[point], byCount=[other], byCountHits=16, byCountCalmHits=0,
+                      selectionChanged=True, otherCandidateChunk=True)
+        observed = dict(x=16, z=0, floorY=52, biome=name, waterMask=15, waterDepthCapped13=10,
+                        floorToPlusFour=['sand'] + ['water'] * 4)
+        data = dict(naturalProfile=6, scale=1, structures=True, independentPalette=run.independent_palette(),
+                    surveySites=plan['sites'], surveyWindows=plan['windows'], surveyWant=plan['want'],
+                    surveyChunks=[[0, 0], [1, 0]], surveyHeight=384, surveyMissing=[], predictedChunks={},
+                    reefWindows=[window], reefSamples=[dict(observed, stage='initial')],
+                    surveyMeasurements=[dict(cx=x, cz=0, tickingTicks=100, quartBiomes={name:1536},
+                                             surfaceBiomes={name:256}) for x in (0, 1)])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'plan.json'
+            path.write_text(json.dumps(plan))
+            self.assertEqual(run.survey_plan(path, 103), plan)
+            path.write_text(json.dumps(dict(plan, windows=[[0, 0], [1020, 0]])))
+            with self.assertRaises(ValueError):
+                run.survey_plan(path, 103)
+            def check():
+                return run.check_survey(data, plan, 'fresh', path)
+            self.assertEqual(check(), 'incomplete_reef_samples')
+            data['reefSamples'].append(dict(observed, stage='tick100'))
+            self.assertEqual(check(), 'success')
+            point['exposure'] = .40
+            self.assertEqual(check(), 'wrong_reef_exposure')
+            point['exposure'] = .35
+            window['calmHits'] = 0
+            self.assertEqual(check(), 'invalid_reef_counts')
+
+    def test_watched_blocks_need_both_snapshots_in_requested_order(self):
+        names = ['minecraft:beach']
+        plan = dict(seed=103, windows=[], want=names, sites=[[-1, 0], [0, 0]], watch=[[-1, 70, 0]])
+        rows = [dict(cx=x, cz=0, tickingTicks=100, quartBiomes={names[0]:1536}, surfaceBiomes={names[0]:256})
+                for x in (0, -1)]
+        seen = [dict(seq=i, stage=stage, x=-1, y=70, z=0, detail='sample')
+                for i, stage in enumerate(('sample.initial','sample.tick100'), 1)]
+        d = dict(success=True, structures=True, phase='fresh', seed=103, naturalProfile=6, scale=1, version=12,
+                 surveySites=plan['sites'], surveyWindows=[], surveyWant=names, surveyHeight=384,
+                 surveyMissing=[], surveyMeasurements=rows, surveyChunks=[[0, 0],[-1, 0]], predictedChunks={},
+                 biomeSource='probe', tickingTicks=100, independentPalette=run.independent_palette(),
+                 habitatRevision=1, habitatWatch=plan['watch'], habitatDropped=0, habitatTrace=seen,
+                 habitatCurrents=[dict(phase=s, cx=x, cz=0, moving=[1], water=[1], ice=[])
+                                  for s in ('initial', 'tick100') for x in (0, -1)],
+                 habitatCodec=dict(legacyRoundTrips=list(range(1, 7)), trialRoundTrips=[1, 2], rejected=8))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'sample.json'
+            path.write_text(json.dumps(plan))
+            self.assertEqual(run.survey_plan(path, 103), plan)
+            for watch in ([], [[-17, 70, 0]], [[0, 65, 0]]*2, [[0, '65', 0]]):
+                path.write_text(json.dumps(dict(plan, watch=watch)))
+                with self.assertRaises(ValueError):
+                    run.survey_plan(path, 103)
+
+            def check(reverse=True, revision=1):
+                path.write_text(json.dumps(d))
+                return run.check(path, 103, 'fresh', 1, True, 6, [], independent=True, survey=plan,
+                                 habitat_revision=revision, trace=plan['watch'], reverse=reverse)
+            self.assertEqual(check(), 'success')
+            self.assertEqual(check(False), 'wrong_survey_order')
+            self.assertEqual(check(revision=0), 'wrong_habitat_revision')
+            d['habitatCurrents'][0]['ice'] = [1]
+            self.assertEqual(check(), 'invalid_current_observation')
+            d['habitatCurrents'][0]['ice'] = []
+            removed = d['habitatCurrents'].pop()
+            self.assertEqual(check(), 'missing_current_observation')
+            d['habitatCurrents'].append(removed)
+            d['habitatCodec']['rejected'] = 3
+            self.assertEqual(check(), 'invalid_habitat_codec')
+            d['habitatCodec']['rejected'] = 8
+            d['habitatRevision'] = 2
+            self.assertEqual(check(revision=2), 'success')
+            d['habitatCodec']['trialRoundTrips'] = [1]
+            self.assertEqual(check(revision=2), 'invalid_habitat_codec')
+            d['habitatCodec']['trialRoundTrips'] = [1, 2]
+            d['habitatRevision'] = 1
+            d['habitatDropped'] = 1
+            self.assertEqual(check(), 'incomplete_habitat_trace')
+            d['habitatDropped'] = 0
+            seen.pop()
+            self.assertEqual(check(), 'incomplete_habitat_tick100')
+
     def test_biome_survey_distinguishes_predictions_and_ticking_chunks(self):
         names = ['minecraft:beach', 'minecraft:deep_dark']
         plan = dict(seed=103, windows=[[-1024, 0]], want=names, sites=[[-1, 0]])
@@ -113,6 +200,30 @@ class RealismTest(unittest.TestCase):
             self.assertEqual(pair[0], pair[1])
             self.assertEqual(pair[1], pair[2])
             self.assertEqual(pair[2], pair[3])
+            second = Path(tmp) / 'dryland'
+            run.prepare(source, second, 95137, 1, True, ['example.jar'], 6, 2)
+            run.validate_preset(run.probe_preset(second, 6, 1), 6, 2)
+            self.assertEqual(json.loads((second / 'input-manifest.json').read_bytes())['habitatRevision'], 2)
+            hab = Path(tmp) / 'habitat'
+            run.prepare(source, hab, 95137, 1, True, ['example.jar'], 6, 1)
+            settings = run.probe_preset(hab, 6, 1)
+            meta = json.loads((hab / 'input-manifest.json').read_bytes())
+            run.validate_preset(settings, 6, 1)
+            self.assertEqual(meta.pop('habitatRevision'), 1)
+            self.assertEqual(meta.pop('naturalProfile'), 6)
+            self.assertEqual(meta['sha256'].pop(run.PROBE_PRESET), run._sha256(hab / run.PROBE_PRESET))
+            self.assertEqual(meta, pair[3][1])
+            with self.assertRaises(ValueError):
+                run.validate_preset(settings, 6)
+            biome = settings['dimensions']['minecraft:overworld']['generator']['biome_source']
+            for changed in (dict(ecology_showcase='desert'), dict(terralith=True), dict(habitat_revision=True),
+                            dict(natural_biomes=False), dict(biome_profile=5)):
+                old = biome.copy()
+                biome.update(changed)
+                with self.assertRaises(ValueError):
+                    run.validate_preset(settings, biome['biome_profile'], 1)
+                biome.clear()
+                biome.update(old)
             for profile, infinite, mods in ((1, False, []), (1, True, []), (2, True, []),
                                             (3, True, ['Terralith_test.jar'])):
                 folder = Path(tmp) / f'legacy-{profile}-{infinite}'

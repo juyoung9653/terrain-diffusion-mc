@@ -1,5 +1,8 @@
 package com.github.xandergos.terraindiffusionmc.world.ecology;
 
+import com.github.xandergos.terraindiffusionmc.pipeline.EcologyClassifier;
+import static com.github.xandergos.terraindiffusionmc.world.ecology.FeatureEcologyMath.SurfaceMaterial.*;
+
 /** Standalone checks for coordinate-continuous ecological decoration fields. */
 public final class FeatureEcologyMathTest {
     public static void main(String[] args) {
@@ -8,6 +11,7 @@ public final class FeatureEcologyMathTest {
         checkCoordinateChance(seed);
         checkLandscape();
         checkConnectedSoils();
+        checkSharedWater();
         checkWetlandContinuity();
         checkCoastalSedimentField();
         checkPlannedWetlandMargins();
@@ -44,6 +48,35 @@ public final class FeatureEcologyMathTest {
         FeatureEcologyMath.SpeciesWeights jungleAbove = FeatureEcologyMath.speciesWeights(20.1F, 1.4F);
         require(Math.abs(jungleBelow.jungle() - jungleAbove.jungle()) < 0.04F, "jungle eligibility must taper smoothly");
         System.out.println("FeatureEcologyMathTest: PASS");
+    }
+
+    private static void checkSharedWater() {
+        int[][] plane = new int[17][17];
+        int[] calls = {0};
+        var search = new FeatureEcologyMath.WetlandSearch((x, z) -> {
+            calls[0]++;
+            return plane[x][z];
+        });
+        search.reset(8, 8, 0);
+        require(search.shoulder() == 0 && calls[0] == 40, "four empty rings");
+        require(search.nearest() == 0 && search.nearest() == 0 && calls[0] == 144, "do not repeat an empty lookup");
+        plane[8][2] = 72;
+        search.reset(8, 8, 0);
+        require(search.shoulder() == 0 && search.nearest() == 72 && search.distance() == 6,
+                "resume an empty bank search at the next ring");
+        plane[7][8] = 69;
+        search.reset(8, 8, 0);
+        require(search.shoulder() == 69 && search.nearest() == 69, "single water plane");
+        plane[9][8] = 70;
+        search.reset(8, 8, 0);
+        require(search.shoulder() == 0 && search.nearest() == 69, "conflict retains the first water level");
+        plane[7][8] = 63;
+        search.reset(8, 8, 0);
+        int before = calls[0];
+        require(search.shoulder() == 0 && search.nearest() == 63 && calls[0] == before + 1,
+                "the tidal edge stops on the first hit");
+        search.reset(8, 8, 63);
+        require(search.nearest() == 63 && calls[0] == before + 1, "use the local water without another search");
     }
 
     private static void checkColdMargins(long seed) {

@@ -22,6 +22,7 @@ import zlib
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from tools.build_evidence import read_validation, sha256, source_fingerprint
+from tools.chunk_profile.independent import validate_preset, verify_habitat
 from tools.realism.compare.profiles import BIOME, GEN
 from tools.realism.evidence.scan import AIR, ICE, MINERALS, WET, vegetation
 from tools.realism.preview.blocks import Chunk, SavedWorld, nbt_fields, read_chunk, require, tops
@@ -47,6 +48,7 @@ def phase_data(run, phase, source, manifest, height):
     require(row['success'] is True and row['phase'] == phase and row['structures'] is True
             and row['biomeSource'] and row['tickingTicks'] >= 100
             and row['version'] == {5: 11, 6: 12}[manifest['naturalProfile']]
+            and row.get('habitatRevision', 0) == manifest.get('habitatRevision', 0)
             and all(row[k] == manifest[k] for k in ('seed', 'scale', 'naturalProfile')),
             f'{phase} 서버 검사 결과와 월드 설정이 다릅니다.')
     palette = row['independentPalette']
@@ -57,7 +59,9 @@ def phase_data(run, phase, source, manifest, height):
         plan = (ROOT / plans[0]).resolve()
         require(len(plans) == 1 and plan.relative_to(ROOT).as_posix() in proof['diagnosticInputs']
                 and row['surveyHeight'] == height
-                and check_survey(row, survey_plan(plan, row['seed']), phase, path) == 'success',
+                and check_survey(row, survey_plan(plan, row['seed']), phase, path,
+                                 '-PtdSurfaceReverse=true' in proof['command'] and
+                                 (phase == 'fresh' or 'habitatRevision' in row)) == 'success',
                 f'{phase} 바이옴 조사 계획 또는 측정값이 다릅니다.')
         sites = row['surveyChunks']
     else:
@@ -72,7 +76,7 @@ def phase_data(run, phase, source, manifest, height):
     return row, positions, evidence
 
 
-def closed_run(run, profile, source):
+def closed_run(run, profile, source, habitat_revision=0):
     # Only touch the save after the two process receipts exist and the lock is free.
     for name in ('fresh-validation-evidence.json', 'validation-evidence.json'):
         require((run / name).is_file(), f'{run} 서버 검사가 아직 끝나지 않았습니다.')
@@ -80,10 +84,13 @@ def closed_run(run, profile, source):
     (world / 'session.lock').read_bytes()
     manifest = json.loads((run / 'input-manifest.json').read_bytes())
     require(manifest['naturalProfile'] == profile and manifest['generateStructures'] is True
+            and manifest.get('habitatRevision', 0) == habitat_revision
             and manifest['cacheMode'] == 'fresh river cache; fresh chunks',
             f'{run} 설정 {profile}의 새 독립형 시험 월드가 필요합니다.')
     scale = manifest['scale']
-    preset = probe_preset(run, profile, scale)['dimensions']['minecraft:overworld']
+    doc = probe_preset(run, profile, scale)
+    validate_preset(doc, profile, habitat_revision)
+    preset = doc['dimensions']['minecraft:overworld']
     require(sha256(run / PROBE_PRESET) == manifest['sha256'][PROBE_PRESET],
             '서버에서 사용한 월드 설정 파일이 달라졌습니다.')
     dimension = ROOT / 'common/src/main/resources/data/terrain-diffusion-mc/dimension_type'
@@ -96,6 +103,7 @@ def closed_run(run, profile, source):
             and initial['independentPalette'] == final['independentPalette']
             and initial['biomeSource'] == final['biomeSource'], '재시작 전후의 바이옴 또는 조사 범위가 다릅니다.')
     level = nbt_fields(gzip.decompress((world / 'level.dat').read_bytes()))
+    verify_habitat(level, profile, habitat_revision)
     settings = world / 'data/terrain_diffusion_world_settings.dat'
     actual = nbt_fields(gzip.decompress(settings.read_bytes()))
     require(level[GEN + ('seed',)][-1] == manifest['seed'] and actual['data', 'scale'][-1] == scale
@@ -208,16 +216,17 @@ def missing_biomes(palette, measured):
             if not measured['stats'][name].get('cells' if is_cave(name) else 'surface', 0)]
 
 
-def census(runs, profile):
+def census(runs, profile, habitat_revision=0):
     runs = [run.resolve() for run in runs]
     require(runs and len(runs) == len(set(runs)), '서로 다른 서버 시험 폴더가 필요합니다.')
     source = source_fingerprint(ROOT)
     report, seen = {}, set()
     for index, run in enumerate(runs):
-        row, ticked, info = closed_run(run, profile, source)
+        row, ticked, info = closed_run(run, profile, source, habitat_revision)
         palette = row['independentPalette']
         if not report:
-            report = dict(**table(palette), ticked=table(palette), profile=profile, sourceFingerprint=source,
+            report = dict(**table(palette), ticked=table(palette), profile=profile, habitatRevision=habitat_revision,
+                          sourceFingerprint=source,
                           independentPalette=palette, skipped=0, runs=[], repeatedChunks=0,
                           scope='Each save counted separately. pointRuns indexes runs from 0. No visual approval.')
         require(palette == report['independentPalette'], f'{run} 독립형 바이옴 목록이 첫 시험과 다릅니다.')
@@ -259,6 +268,7 @@ def census(runs, profile):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--profile', type=int, choices=(5, 6), required=True)
+    parser.add_argument('--habitat-revision', type=int, choices=(0, 1, 2), default=0)
     parser.add_argument('--require-all', action='store_true',
                         help='100틱을 확인하지 못한 바이옴이 있으면 결과를 저장하고 실패로 끝냅니다.')
     parser.add_argument('runs', type=Path, nargs='+')
@@ -266,7 +276,7 @@ def main():
     args = parser.parse_args()
     require(all(not args.output.resolve().is_relative_to(run.resolve()) for run in args.runs),
             '결과 파일은 서버 폴더 밖에 저장하세요.')
-    report = census(args.runs, args.profile)
+    report = census(args.runs, args.profile, args.habitat_revision)
     args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True), encoding='utf-8')
     total = len(report['independentPalette'])
     missing = report['ticked']['missing']

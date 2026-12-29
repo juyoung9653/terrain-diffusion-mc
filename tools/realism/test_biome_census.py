@@ -147,7 +147,8 @@ class Evidence(unittest.TestCase):
         digest = c.sha256(self.world / 'level.dat')
         info = dict(minY=-16, height=16, scale=1, levelSha256=digest, settingsSha256=digest)
 
-        def closed(run, profile, source):
+        def closed(run, profile, source, habitat_revision=0):
+            self.assertEqual(habitat_revision, 0)
             return self.row, {POS}, dict(info, seed=str(paths.index(run)))
 
         with patch.object(c, 'closed_run', side_effect=closed), patch.object(c, 'chunks', return_value=[

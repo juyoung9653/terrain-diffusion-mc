@@ -10,6 +10,7 @@ import com.github.xandergos.terraindiffusionmc.world.river.SurfaceRiverCurrents;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.Registry;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
@@ -62,8 +63,11 @@ public final class EcoTreesFeature extends Feature<NoneFeatureConfiguration> {
         var source = TerrainDiffusionBiomeSources.find(generator.getBiomeSource());
         boolean independent = source != null && source.independentBiomes();
         int scale = WorldScaleManager.getCurrentScale();
-        var surface = independent ? NaturalEcology.reliefSample(generator, origin.getX(), origin.getZ(), scale)
-                : NaturalEcology.surfaceSample(generator, origin.getX(), origin.getZ());
+        // Stand survival and short spruce crowns use the slope. No tree reads the cliff transects.
+        var surface = !independent ? NaturalEcology.surfaceSample(generator, origin.getX(), origin.getZ())
+                : source.habitatRevision() == 2
+                ? NaturalEcology.habitatSample(generator, origin.getX(), origin.getZ(), scale)
+                : NaturalEcology.reliefSample(generator, origin.getX(), origin.getZ(), scale);
         if (surface == null || surface.climate().biomeId() == 0) return false;
         EcologyClassifier.Sample sample = surface.climate();
         WorldGenLevel level = context.level();
@@ -72,8 +76,9 @@ public final class EcoTreesFeature extends Feature<NoneFeatureConfiguration> {
                 origin.getX(), origin.getZ(), scale);
         boolean realism = Realism.enabled(generator);
         float age = 0;
+        String path = null;
         if (realism) {
-            String path = EcoGroundcoverFeature.ecologyPath(level, origin);
+            path = EcoGroundcoverFeature.ecologyPath(level, origin);
             if (path == null || PlantHabitat.isExtreme(path)) return false;
             age = Habitat.maturity(level.getSeed(), origin.getX(), origin.getZ(), scale);
             chance *= Habitat.density(age, sample);
@@ -86,12 +91,27 @@ public final class EcoTreesFeature extends Feature<NoneFeatureConfiguration> {
         float recovery = independent && source.naturalTerrainProfile() >= 4 && source.ecologyShowcase().isEmpty()
                 ? ForestFloor.treeRecovery(surface.trace().slide(), age) : 1;
         float attempt = context.random().nextFloat();
+        float beforeStand = chance;
         if (stand != null) {
             chance = CanopyPolicy.shelteredChance(chance, stand.treeChance(chance),
                     stand.survival(), stand.winter(), stand.wind(), stand.clearing()) * recovery;
-            if (attempt >= chance && attempt < chance + stand.scrubChance() * recovery)
-                return ForestLayers.acaciaScrub(level, origin);
         } else chance *= recovery;
+        boolean trace = HabitatTrace.enabled() && independent && source.naturalTerrainProfile() == 6
+                && source.ecologyShowcase().isEmpty()
+                && HabitatTrace.watches(origin.getX() & ~15, origin.getZ() & ~15);
+        if (trace) {
+            HabitatTrace.record(origin.getX(), origin.getY(), origin.getZ(), "plant.treeDraw",
+                    "path=" + path + " temperature=" + sample.temperature() + " moisture=" + sample.moisture()
+                    + " slope=" + sample.slope() + " coldFactor=" + CanopyPolicy.coldFactor(sample.temperature())
+                    + " before=" + beforeStand + " limited=" + (stand == null ? beforeStand : stand.treeChance(beforeStand))
+                    + " wind=" + (stand == null ? "none" : stand.wind()) + " recovery=" + recovery
+                    + " after=" + chance + " shrub=" + (stand == null ? 0 : stand.scrubChance() * recovery)
+                    + " draw=" + attempt);
+        }
+        if (stand != null && attempt >= chance && attempt < chance + stand.scrubChance() * recovery) {
+            if (trace) HabitatTrace.record(origin.getX(), origin.getY(), origin.getZ(), "plant.treeForm", "scrub");
+            return ForestLayers.acaciaScrub(level, origin);
+        }
         if (attempt >= chance) return false;
 
         Registry<ConfiguredFeature<?, ?>> registry = level.registryAccess().registryOrThrow(Registries.CONFIGURED_FEATURE);
@@ -148,8 +168,13 @@ public final class EcoTreesFeature extends Feature<NoneFeatureConfiguration> {
         // placement is allowed only on a one/two-block source-water bed we have
         // already checked for natural wetland soil; dry trees retain sapling
         // survival exactly as before.
-        if (choice.wetland() && !fluid.is(Fluids.WATER) && !support.canSurvive(level, treeOrigin)) return false;
-        if (!choice.wetland() && (!fluid.isEmpty() || !support.canSurvive(level, treeOrigin))) return false;
+        boolean supported = choice.wetland()
+                ? fluid.is(Fluids.WATER) || support.canSurvive(level, treeOrigin)
+                : fluid.isEmpty() && support.canSurvive(level, treeOrigin);
+        if (trace) HabitatTrace.record(treeOrigin.getX(), treeOrigin.getY(), treeOrigin.getZ(), "plant.treeSupport",
+                "form=" + choice + " below=" + BuiltInRegistries.BLOCK
+                        .getKey(level.getBlockState(treeOrigin.below()).getBlock()) + " supported=" + supported);
+        if (!supported) return false;
         // Vanilla giant trunks occupy a 2x2 square towards positive X/Z. Do not let their
         // dirt setters fill an unsupported bank or replace submerged ground.
         if (choice.giant() && !giantFootprint(level, treeOrigin))
@@ -162,6 +187,8 @@ public final class EcoTreesFeature extends Feature<NoneFeatureConfiguration> {
                         ? CanopyPolicy.spruceCrown(level.getSeed(), origin.getX(), origin.getZ(),
                                 scale, slope.eastDrop(), slope.southDrop())
                         : CanopyPolicy.Crown.LEGACY;
+                if (trace) HabitatTrace.record(treeOrigin.getX(), treeOrigin.getY(), treeOrigin.getZ(),
+                        "plant.treeForm", "form=" + choice + " variant=" + variant + " crown=" + crown);
                 return ForestLayers.windPrunedSpruce(level, treeOrigin, variant, independent, crown);
             }
             if (choice == Form.BIRCH && age > .60f && variant < .64f) key = TALL_BIRCH;
@@ -169,6 +196,8 @@ public final class EcoTreesFeature extends Feature<NoneFeatureConfiguration> {
         }
         ConfiguredFeature<?, ?> tree = independent || choice == Form.SHORT_SPRUCE
                 ? directTree(registry, key) : directTree(registry, key, terralithVariant(key));
+        if (trace) HabitatTrace.record(treeOrigin.getX(), treeOrigin.getY(), treeOrigin.getZ(),
+                "plant.treeForm", "form=" + choice + " key=" + key.location() + " available=" + (tree != null));
         return tree != null && tree.place(level, generator, context.random(), treeOrigin);
     }
 

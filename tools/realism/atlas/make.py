@@ -139,10 +139,14 @@ def scene(surveys, common, pair, code, spot):
         require(base + 1 < len(column), '기준점 위쪽 블록이 저장 범위를 벗어났습니다.')
         bed.append(int(column[base]))
         above.append(int(column[base + 1]))
-        if cave and spot['biomes'][v]:
+        if cave and spot['biomes'][v] and not spot.get('detail'):
             require(world.palette.solid[bed[-1]] and world.palette.open[above[-1]],
                     '동굴 기준점의 바닥 또는 열린 공간이 없습니다.')
-    return dict(**spot, x0=x0, z0=z0, size=size, y0=low, y1=high, cut=min(high, center+2) if cave else high,
+    # Keep the complete volume above the selected layer for the height slider.
+    cut = min(high, center+2) if cave else high
+    if spot.get('detail') == 'layer':
+        cut = center
+    return dict(**spot, x0=x0, z0=z0, size=size, y0=low, y1=high, cut=cut,
                 pair=pair, bed=bed, above=above, data=[encode(v) for v in volumes],
                 differences=int(np.count_nonzero(volumes[0] != volumes[1])))
 
@@ -170,7 +174,24 @@ def priority(code, biomes, measured, score):
     return before == after == code, after == code, measured, score
 
 
-def process(runs, pair, palette, best, requested, errors):
+def add_details(details, surveys, common, runs, pair, chosen):
+    """Anchors are exact XYZ samples. A water block or solid rock need not be a floor."""
+    for index, (name, seed, x, y, z, mode) in enumerate(details, len(NAMES)):
+        pos = x // 16, z // 16
+        if surveys[0].seed != seed or pos not in common:
+            continue
+        require(surveys[0].low <= y < surveys[0].low + surveys[0].height - 1, f'기준 높이 오류 {name}')
+        measured = all(pos in run.ticked for run in runs)
+        cells = nearest(seed, *(np.array([v]) for v in (x,y,z)))
+        labels = [int(world.labels(*pos, cells)[0]) for world in surveys]
+        point = dict(x=x, z=z, floors=[y, y], biomes=labels, detail=mode,
+                     cave=mode == 'cave', bothTicked=measured)
+        rank = (measured, bounds(common, x, z)[2])
+        if index not in chosen or rank > chosen[index][0]:
+            chosen[index] = rank, scene(surveys, common, pair, 0, point)
+
+
+def process(runs, pair, palette, best, requested, errors, details=(), chosen=None):
     check_pair(*runs)
     require(set(runs[0].row['independentPalette']) == set(IDS) - {''}, '44종 바이옴 목록이 다릅니다.')
     surveys = [Survey(run, palette) for run in runs]
@@ -186,6 +207,8 @@ def process(runs, pair, palette, best, requested, errors):
             if code not in selected or rank > selected[code][0]:
                 selected[code] = rank, dict(**spot, bothTicked=measured)
     select_focus(surveys, common, runs, requested, errors, selected)
+    if details:
+        add_details(details, surveys, common, runs, pair, chosen)
     for code, (score, spot) in selected.items():
         if code not in best or score > best[code][0]:
             best[code] = score, scene(surveys, common, pair, code, spot)
@@ -195,6 +218,7 @@ def process(runs, pair, palette, best, requested, errors):
     info = runs[0].info
     print(f"시드 {info['seed']}  ·  공통 완성 청크 {len(common)}개  ·  누적 {len(best)}/44", flush=True)
     return dict(seed=info['seed'], scale=info['scale'], chunks=len(common),
+                extraMods=len(info.get('mods', [])),
                 runs=[run.path.name for run in runs],
                 evidence=[run.info['restart']['validationSha256'] for run in runs])
 
@@ -207,7 +231,9 @@ def render(data):
     return template.replace('/*DATA*/', payload)
 
 
-def build(pairs, output, focus=()):
+def build(pairs, output, focus=(), *, habitat=False, details=(), habitat_trial=1):
+    require(type(habitat_trial) is int and habitat_trial in (1, 2) and (habitat or habitat_trial == 1),
+            "시험값 2는 --habitat와 함께 사용하세요.")
     requested = parse_focus(focus)
     errors = {code: [] for code in requested}
     output = output.resolve()
@@ -217,10 +243,19 @@ def build(pairs, output, focus=()):
     require(output != HERE / 'index.html', '결과 파일이 화면 서식을 덮어씁니다.')
     source = source_fingerprint(ROOT)
     palette = Palette()
-    best, inputs = {}, []
+    best, inputs, chosen = {}, [], {}
+    for name, seed, x, y, z, mode in details:
+        require(name and isinstance(name, str) and all(type(v) is int for v in (seed, x, y, z))
+                and mode in ('cave', 'bed', 'surface', 'water', 'layer'), '기준점 이름, 시드, 좌표, 보기 종류를 확인하세요.')
     for i, pair in enumerate(pairs):
-        runs = [read_run(path.resolve(), profile, source) for path, profile in zip(pair, (5, 6), strict=True)]
-        inputs.append(process(runs, i, palette, best, requested, errors))
+        if habitat:
+            runs = [read_run(path.resolve(), 6, source, revision)
+                    for path, revision in zip(pair, (habitat_trial - 1, habitat_trial), strict=True)]
+            require(runs[0].info['fresh']['diagnosticInputsSha256'] == runs[1].info['fresh']['diagnosticInputsSha256'],
+                    '두 월드의 진단 코드 또는 조사 계획이 다릅니다.')
+        else:
+            runs = [read_run(path.resolve(), profile, source) for path, profile in zip(pair, (5, 6), strict=True)]
+        inputs.append(process(runs, i, palette, best, requested, errors, details, chosen))
     for code, (seed, x, y, z) in requested.items():
         reason = ' / '.join(errors[code]) or '해당 시드의 비교 쌍이 없습니다.'
         require(code in best, f'--focus {NAMES[code][0]} {seed} {x} {y} {z}  {reason}')
@@ -229,16 +264,26 @@ def build(pairs, output, focus=()):
         print(f"{NAMES[code][1]}  {x} {y} {z}  ·  {status}  ·  {inputs[shot['pair']]['runs'][1]}")
     require(best, '비교 가능한 저장 지점이 없습니다.')
     scenes = {k: value[1] for k, value in sorted(best.items())}
-    html = render(dict(names=NAMES, blocks=palette.blocks, scenes=scenes, pairs=inputs, source=source,
-                       initial=next(iter(requested), None)))
+    names = list(NAMES)
+    for index, (name, *_) in enumerate(details, len(NAMES)):
+        require(index in chosen, f'양쪽에 완성된 청크가 없는 기준점입니다. {name}')
+        names.append((f'point:{index-len(NAMES)+1}', name, 3))
+        scenes[index] = chosen[index][1]
+    html = render(dict(names=names, blocks=palette.blocks, scenes=scenes, pairs=inputs, source=source,
+                       habitat=habitat, habitatTrial=habitat_trial if habitat else None, initial=min(chosen, default=next(iter(requested), None))))
     require(source_fingerprint(ROOT) == source, '검사 중 생성 코드가 변경됐습니다.')
     output.write_text(html, encoding='utf-8')
-    print(f'{output}  ·  {len(scenes)}/44종  ·  {output.stat().st_size:,}바이트')
+    print(f'{output}  ·  {len(best)}/44종  ·  추가 지점 {len(chosen)}곳  ·  {output.stat().st_size:,}바이트')
 
 
 def main():
-    parser = argparse.ArgumentParser(description='독립형 설정 5와 6의 저장 블록을 한 화면에서 비교합니다.')
-    parser.add_argument('--pair', type=Path, nargs=2, action='append', required=True, metavar=('RUN5', 'RUN6'))
+    parser = argparse.ArgumentParser(description='독립형 두 월드의 저장 블록을 같은 시점에서 비교합니다.')
+    parser.add_argument('--pair', type=Path, nargs=2, action='append', required=True, metavar=('BEFORE', 'AFTER'))
+    parser.add_argument('--habitat', action='store_true', help='설정 6에서 이웃한 생태 시험값을 비교합니다.')
+    parser.add_argument('--habitat-trial', type=int, choices=(1, 2), default=1,
+                        help='1은 기존과 시험 1, 2는 시험 1과 시험 2를 비교합니다.')
+    parser.add_argument('--details', type=Path, help='이름, 시드, X, Y, Z, 보기 종류를 담은 JSON 목록. '
+                        'layer는 물을 켠 채 지정한 Y까지만 보여 줍니다. 높이를 올리면 위쪽도 보입니다.')
     parser.add_argument('--focus', nargs=5, action='append', default=[], metavar=('BIOME', 'SEED', 'X', 'Y', 'Z'),
                         help='설정 6의 실제 바이옴 전체 이름과 시드, 바닥 좌표를 지정합니다. '
                              'Y는 물을 뺀 지표면 또는 열린 동굴 바닥입니다. 다른 바이옴은 반복 지정할 수 있습니다. '
@@ -246,7 +291,8 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     try:
-        build(args.pair, args.output, args.focus)
+        details = json.loads(args.details.read_bytes()) if args.details else ()
+        build(args.pair, args.output, args.focus, habitat=args.habitat, details=details, habitat_trial=args.habitat_trial)
     except ValueError as exc:
         parser.error(str(exc))
 

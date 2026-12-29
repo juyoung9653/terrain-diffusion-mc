@@ -527,6 +527,7 @@ def materialize(api, args, m):
     prep.without_streams = m['streams_ablation']['enabled']
     prep.td_surface_rivers = bool(m.get('td_surface_rivers'))
     prep.preview_profile = m.get('td_surface_rivers', {}).get('biome_profile')
+    prep.habitat_revision = m.get('td_surface_rivers', {}).get('habitat_revision', 0)
     prep.realism_preview = prep.preview_profile is not None
     independent = m.get('td_surface_rivers', {}).get('independent_biomes', {})
     prep.independent_biomes = bool(independent)

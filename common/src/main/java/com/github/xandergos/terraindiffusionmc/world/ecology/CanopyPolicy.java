@@ -82,10 +82,14 @@ final class CanopyPolicy {
         float density = open + (1 - open) * forest;
         float exposure = smooth(500, 1100, elevation) * smooth(.04f, .50f, s.slope());
         density *= 1 - .50f * exposure;
-        density *= 1 - .80f * smooth(6, 11, -s.temperature());
+        density *= coldFactor(s.temperature());
         // Humid floodplains retain wooded margins, while seasonal basins open up for reeds.
         float wooded = smooth(.08f, .43f, wet.freshwaterSwamp() + wet.mangrove() + wet.riparian());
         return (density + (1 - density) * wooded) * (1 - .98f * smooth(.10f, .45f, wet.reedMarsh()));
+    }
+
+    static float coldFactor(float temperature) {
+        return 1 - .80f * smooth(6, 11, -temperature);
     }
 
     static float swampOak(Weights wet) {

@@ -17,23 +17,29 @@ final class CoastalSubstrate {
     static Material independent(short id, float rock, float gravel, int depth, long seed, int x, int z) {
         if (depth < 0 || depth > 4) return Material.KEEP;
         if (id == ShoreClassifier.SHINGLE) return Material.GRAVEL;
-        if (id == ShoreClassifier.STONY_SHORE) return select(Zone.ROCK, rock, gravel, depth, seed, x, z);
+        if (depth == 0 && (id == ShoreClassifier.BEACH || id == ShoreClassifier.SNOWY_BEACH)) return Material.SAND;
+        if (id >= 0 || id <= ShoreClassifier.DEEP_FROZEN) return Material.KEEP;
+        return independent(id, rock, gravel, depth, bank(seed, x, z), seam(seed, x, z));
+    }
+
+    private static Material independent(short id, float rock, float gravel, int depth, float bank, float seam) {
+        if (id == ShoreClassifier.SHINGLE) return Material.GRAVEL;
+        if (id == ShoreClassifier.STONY_SHORE) return select(Zone.ROCK, rock, gravel, depth, bank, seam);
         if (id == ShoreClassifier.BEACH || id == ShoreClassifier.SNOWY_BEACH) {
-            if (depth == 0) return Material.SAND;
-            var cap = select(Zone.BEACH, rock, gravel, depth, seed, x, z);
+            var cap = select(Zone.BEACH, rock, gravel, depth, bank, seam);
             return cap == Material.KEEP ? Material.SAND : cap;
         }
         if (depth == 0) return Material.KEEP;
         return switch (id) {
             case ShoreClassifier.WARM, ShoreClassifier.LUKEWARM -> {
-                var bar = select(Zone.BEACH, rock, gravel, depth, seed, x, z);
+                var bar = select(Zone.BEACH, rock, gravel, depth, bank, seam);
                 yield bar == Material.KEEP ? Material.SAND : bar;
             }
             case ShoreClassifier.TEMPERATE -> {
-                var bar = select(Zone.TEMPERATE, rock, gravel, depth, seed, x, z);
+                var bar = select(Zone.TEMPERATE, rock, gravel, depth, bank, seam);
                 yield bar == Material.KEEP ? Material.SAND : bar;
             }
-            case ShoreClassifier.COLD, ShoreClassifier.FROZEN -> select(Zone.COLD, rock, gravel, depth, seed, x, z);
+            case ShoreClassifier.COLD, ShoreClassifier.FROZEN -> select(Zone.COLD, rock, gravel, depth, bank, seam);
             default -> Material.KEEP;
         };
     }
@@ -45,19 +51,30 @@ final class CoastalSubstrate {
                           long seed, int x, int z) {
         if (depth < 3) return independent(id, rock, gravel, depth, seed, x, z);
         if (depth > 6 || id <= ShoreClassifier.DEEP_FROZEN || id >= 0) return Material.KEEP;
-        float bank = FeatureEcologyMath.broadPatch(seed ^ 0x5245454642414e4bL, x, z, 13);
+        float bank = bank(seed, x, z);
         float supply = Math.min(1f, (rock + gravel) * 3f);
         float reach = 2.4f + 3.2f * bank + .75f * supply + .65f * Math.min(1f, slope * 2f);
         if (depth > reach) return Material.KEEP;
+        float seam = seam(seed, x, z);
         // Spread the old four waterline samples across this particular apron.
         int exposureDepth = Math.clamp(Math.round(4f * depth / reach), 2, 4);
-        return independent(id, rock, gravel, exposureDepth, seed, x, z);
+        return independent(id, rock, gravel, exposureDepth, bank, seam);
+    }
+
+    private static float bank(long seed, int x, int z) {
+        return FeatureEcologyMath.broadPatch(seed ^ 0x5245454642414e4bL, x, z, 13);
+    }
+
+    private static float seam(long seed, int x, int z) {
+        return FeatureEcologyMath.broadPatch(seed ^ 0x5348494e474c45L, x, z, 5);
     }
 
     static Material select(Zone zone, float rock, float gravel, int depth, long seed, int x, int z) {
         if (depth < 0 || depth > 4) return Material.KEEP;
-        float bank = FeatureEcologyMath.broadPatch(seed ^ 0x5245454642414e4bL, x, z, 13);
-        float seam = FeatureEcologyMath.broadPatch(seed ^ 0x5348494e474c45L, x, z, 5);
+        return select(zone, rock, gravel, depth, bank(seed, x, z), seam(seed, x, z));
+    }
+
+    private static Material select(Zone zone, float rock, float gravel, int depth, float bank, float seam) {
         // Shore supply fades toward open water. The local terrain owns the
         // core, but the waterline need not trace the edge of a biome cell.
         if (zone == Zone.SHINGLE) return Material.GRAVEL;

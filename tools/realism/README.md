@@ -16,6 +16,8 @@
 
 기존 월드는 설정 1~5를 유지한다. 설정 3은 강 버전 10, 설정 4와 5는 강 버전 11을 쓴다. 저장 설정 번호와 강 자료를 바꾸거나 다른 월드 자료와 섞지 않는다.
 
+[설정 6 생태 시험](#설정-6-생태-시험)은 새 독립형 일반 월드에서만 따로 켠다. 시험값이 없는 기존 설정 6은 그대로 유지한다.
+
 ### 독립형 설정 5
 
 지역에 따라 한 종류의 암반이 넓게 이어지기도 하고, 다른 암석층이 휘거나 얇아져 사라지기도 한다. 가파른 바위 비탈에서는 약한 층이 더 깎이고 단단한 층은 턱처럼 남는다. 좁은 절벽에서 표면 아래 네 번째 칸에 흙 한 겹이 남던 현상도 줄였다. 위에서부터 흙이 계속 이어진 경우에만 네 번째 칸까지 암석으로 바꾼다.
@@ -209,6 +211,44 @@ if ($LASTEXITCODE) { throw '바이옴 3D 화면을 만들지 못했습니다.' }
 
 `atlas/make.py`는 NumPy가 필요하다. 겹치는 완성 청크에서 실제 지표와 동굴 바닥을 보여 준다. 동굴 이름이 저장됐더라도 바닥 위에 공기나 물이 없으면 대표 지점으로 쓰지 않는다. 바다에서는 물을 숨긴 바닥, 동굴에서는 잘라 본 높이를 확인한다. 대표 지점을 고르려면 `--focus 바이옴ID 시드 X Y Z`를 추가한다. Y는 땅이나 물 밑, 동굴의 바닥 블록이다. 같은 시드와 좌표가 여러 쌍에 있으면 양쪽에서 모두 100틱을 확인한 청크를 먼저 쓴다. 자동으로 고를 때도 양쪽의 바이옴 일치 여부와 설정 6의 바이옴 조건이 같으면 양쪽 모두에서 확인한 청크를 우선한다. 입력한 설정 6의 지점이 조건에 맞는지 확인한 뒤 화면을 만든다.
 
+### 설정 6 생태 시험
+
+시험 1과 2를 비교할 때는 아래의 두 실행에 각각 `--habitat-revision 1`과 `--habitat-revision 2`를 줍니다. 첫 표토는 `fixtures/habitat/soil.json`의 시드와 관찰 지점을 사용합니다. `atlas/make.py`에 `--habitat --habitat-trial 2`를 주면 왼쪽부터 시험 1과 시험 2입니다. `evidence/habitat_blocks.py`에서는 `--first-revision 1`을 씁니다. 시험 2는 새 독립형 설정 6에서만 선택할 수 있습니다. 예전 저장본은 자동 변경하지 않습니다.
+
+[미리 정한 지점과 판정 기준](fixtures/habitat/README.md)에 따라 설정 6의 기존값 0과 시험값 1을 비교한다. 아래 예제는 `$zone`을 `ice`(눈 해변·빙산), `flow`(물살)로 바꿔 지역마다 한 번씩 실행한다. 다시 검사할 때는 새 이름을 쓴다. [강 조사 예시](#같은-좌표로-설정-5와-6을-비교하기)에서 모드 목록까지 채운 `$common`을 그대로 쓴다. 시드 0, 배율 1과 나머지 조건을 맞추고 양쪽 모두 [두 기록 옵션](../river_planner/surface/README.md#전용-서버-검사) `--habitat-trace --soil-trace`를 켠다.
+
+```powershell
+$zone = 'ice'
+$prefix = "habitat-$zone-a"
+$out = "build/realism/$prefix"
+New-Item -ItemType Directory -Path $out -ErrorAction Stop | Out-Null
+$selection = "tools/realism/fixtures/habitat/$zone.json"
+foreach ($revision in 0, 1) {
+    $name = "$prefix-$revision"
+    python -X utf8 -B tools/river_planner/surface/run.py $name @common --biome-profile 6 --habitat-revision $revision --scale 1 --seed 0 --biome-survey $selection --habitat-trace --soil-trace
+    if ($LASTEXITCODE) { throw $name }
+    python -X utf8 -B tools/realism/biome_census.py --profile 6 --habitat-revision $revision -o "$out/biomes-$revision.json" "build/structure-density/$name"
+    if ($LASTEXITCODE) { throw $name }
+}
+$before = "build/structure-density/$prefix-0"
+$after = "build/structure-density/$prefix-1"
+$details = @{
+    ice = '[["눈 해변",0,166484,62,79280,"surface"],["빙산 수면",0,166584,62,79368,"water"],["얼음 아래 바닥",0,166580,59,79361,"layer"]]'
+    flow = '[["물살",0,166555,62,79388,"water"],["눈 아래 모래",0,166568,62,79398,"layer"]]'
+}
+$details[$zone] | Set-Content -Encoding UTF8 "$out/details.json"
+python -X utf8 -B tools/realism/atlas/make.py --habitat --pair $before $after --details "$out/details.json" --output "$out/atlas.html"
+if ($LASTEXITCODE) { throw '3D 비교 입력을 확인하세요.' }
+python -X utf8 -B tools/realism/evidence/habitat_blocks.py $before $after -o "$out/blocks.json"
+if ($LASTEXITCODE) { throw '저장 블록을 확인하세요.' }
+python -X utf8 -B tools/realism/evidence/habitat_water.py $before $after -o "$out/water.json"
+if ($LASTEXITCODE) { throw '물과 얼음 기록을 확인하세요.' }
+```
+
+`--details`는 선택 사항이다. 각 항목은 이름, 정수 시드, 블록 X·Y·Z, 보기 종류 순서다. 지표는 `surface`, 물을 보려면 `water`, 물을 숨긴 바닥은 `bed`, 동굴 단면은 `cave`를 쓴다. `layer`는 물을 켠 채 지정한 Y까지만 보여 준다. 높이를 올리면 바닥 위의 물·눈·얼음을 볼 수 있다. 같은 좌표가 여러 쌍에 있으면 한 쌍만 화면에 나온다. **모드 구성이 다른 쌍은 화면을 따로 만든다.** 두 월드를 전환해 기준점과 시점이 유지되는지 보고 회전과 확대도 확인한다.
+
+`habitat_blocks.py`는 두 월드에 함께 저장된 완성 청크에서 지표 경계와 동굴을 대조한다. `habitat_water.py`는 `ice.json` 또는 `flow.json` 한 쌍씩 받는다. 새 월드에서 처음 고른 연안 재료를 재시작 뒤 저장된 바닥과 그 위의 물·눈·얼음에 대조한다. `water.json`의 두 월드에 모두 `shore`가 있어야 이 검사를 거친 결과다. 물살 434열은 `flow.json`에서 확인한다.
+
 ### 설정 6에서 이어 볼 곳
 
 다음 수정을 시작할 때 참고할 관찰이다. 숫자는 배율 1의 새 시험 월드에 한정한다. 다른 시드나 모드에서 달라질 수 있다. 한 번 끝낸 검토의 통과 조건을 사후에 바꾸지 않는다.
@@ -302,13 +342,13 @@ python -X utf8 -B tools/realism/compare/run.py
 
 두 시험 월드가 모두 완성한 청크에서 지표·물·눈·식물을 읽는다. 이웃 지면보다 높아 드러난 절벽 옆면은 높이별 실제 블록을 쓰고 공기는 비워 둔다. 물과 얼음을 숨기면 가려진 곳도 볼 수 있다. 옆면 재료의 차이는 양쪽이 함께 드러난 깊이까지만 센다. 바깥쪽 회녹색 면은 표본을 자른 경계다. 지하 동굴 전체와 게임의 텍스처·조명·셰이더는 재현하지 않는다.
 
-기본 명령은 `build/structure-density` 아래에서 현재 코드로 처음 생성하고 다시 열어 검사한 두 월드를 찾는다. 이전 설정 3 → 4, 4 → 5를 보거나 설정 5 → 6의 시험 폴더를 직접 고를 때는 아래 순서로 지정한다. 두 경우 모두 같은 코드로 만들고 설정 번호를 제외한 시드, 배율, 모드, 모델과 검사 순서를 맞춘다.
+기본 명령은 `build/structure-density` 아래에서 현재 코드로 처음 생성하고 다시 열어 검사한 두 월드를 찾는다. 설정 3 → 4, 4 → 5, 5 → 6을 직접 고르거나 **설정 6의 기존값 0 → 시험값 1**을 볼 때는 아래처럼 강과 지층 검사 폴더를 지정한다. 양쪽의 코드, 시드, 배율, 모드, 모델과 검사 순서를 맞춘다. `--biome-survey`로 만든 폴더는 [생태 시험의 3D 화면](#설정-6-생태-시험)에서 연다.
 
 ```powershell
 python -X utf8 -B tools/realism/compare/run.py simulate --pair "$before" "$after"
 ```
 
-각 폴더는 독립형 시험 서버의 입력 목록과 두 차례의 성공 기록, 저장된 월드를 포함한다. 자료가 없으면 [시험 서버 실행 절차](../river_planner/surface/README.md#전용-서버-검사)에 따라 별도 폴더에서 각각 `--infinite --biome-profile 5`와 `--infinite --biome-profile 6`를 쓴다. 두 실행에 같은 모드와 `--window 3 -2 3 4`를 지정하고 아래 네 지점을 순서대로 넣는다. 플레이어의 월드는 사용하지 않는다.
+각 폴더는 독립형 시험 서버의 입력 목록과 두 차례의 성공 기록, 저장된 월드를 포함한다. 자료가 없으면 [시험 서버 실행 절차](../river_planner/surface/README.md#전용-서버-검사)에 따라 별도 폴더에서 기본 비교는 각각 `--infinite --biome-profile 5`와 `--infinite --biome-profile 6`을 쓴다. 생태 시험은 둘 다 설정 6으로 두고 두 번째에만 `--habitat-revision 1`을 더한다. 두 실행에 같은 모드와 `--window 3 -2 3 4`를 지정하고 아래 네 지점을 순서대로 넣는다. 플레이어의 월드는 사용하지 않는다.
 
 ```text
 --geology -4757 -1982 --geology -6824 11720 --geology -7448 -2680 --geology 1624 168

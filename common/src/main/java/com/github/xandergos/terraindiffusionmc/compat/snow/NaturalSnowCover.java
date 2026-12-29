@@ -6,8 +6,13 @@ import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSource
 import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSources;
 import com.github.xandergos.terraindiffusionmc.world.Realism;
 import com.github.xandergos.terraindiffusionmc.world.WorldScaleManager;
+import com.github.xandergos.terraindiffusionmc.world.ecology.HabitatTrace;
 import com.github.xandergos.terraindiffusionmc.world.ecology.NaturalEcology;
+import com.github.xandergos.terraindiffusionmc.world.river.SurfaceRiverCurrents;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.data.worldgen.placement.MiscOverworldPlacements;
+import net.minecraft.server.level.WorldGenRegion;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.Level;
@@ -21,8 +26,12 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.SnowLayerBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.levelgen.feature.Feature;
+import net.minecraft.world.level.levelgen.placement.BiomeFilter;
+import net.minecraft.world.level.levelgen.placement.PlacedFeature;
 
 import java.lang.reflect.Method;
 
@@ -41,14 +50,30 @@ public final class NaturalSnowCover {
         return source != null && source.naturalBiomes();
     }
 
+    public static void decorate(WorldGenLevel level, ChunkGenerator generator, BlockPos origin, boolean vanilla) {
+        RestoredSurface cover = vanilla ? RestoredSurface.claim(level, generator, origin) : null;
+        freeze(level, vanilla ? generator : null, origin, cover);
+        finish(level, generator, origin, cover);
+    }
+
     public static void finish(WorldGenLevel level, ChunkGenerator generator, BlockPos origin) {
+        finish(level, generator, origin, null);
+    }
+
+    private static void finish(WorldGenLevel level, ChunkGenerator generator, BlockPos origin, RestoredSurface cover) {
         if (!isNatural(generator)) return;
         int scale = Realism.enabled(generator) ? WorldScaleManager.getCurrentScale() : 0;
+        boolean skipCliffs = NaturalEcology.habitatRevision(generator) >= 1;
         int x0 = origin.getX(), z0 = origin.getZ();
         for (int dz = 0; dz < 16; dz++) for (int dx = 0; dx < 16; dx++) {
             int x = x0 + dx, z = z0 + dz;
-            var surface = NaturalEcology.reliefSample(generator, x, z, scale);
-            if (!eligible(surface, x, z)) continue;
+            var surface = skipCliffs ? NaturalEcology.habitatSample(generator, x, z, scale)
+                    : NaturalEcology.reliefSample(generator, x, z, scale);
+            boolean eligible = eligible(surface, x, z);
+            if (HabitatTrace.watches(x, z)) HabitatTrace.record(x, origin.getY(), z, "snow.finish",
+                    surface == null ? "missing" : "eligible=" + eligible + " temperature=" + surface.climate().temperature()
+                    + " retention=" + surface.snowRetention() + " slope=" + surface.hillslope());
+            if (!eligible) continue;
             // One ground-climate decision caps the exposed crown and the sheltered floor.
             BlockPos exposed = new BlockPos(x, level.getHeight(Heightmap.Types.MOTION_BLOCKING, x, z), z);
             BlockPos ground = floor(level, x, z);
@@ -56,8 +81,15 @@ public final class NaturalSnowCover {
                     || surface.climate().biomeId() == 0 ? 1
                     : surface.hillslope().snowLayers(surface.climate(), surface.snowRetention(), level.getSeed(),
                             x, z, scale, !ground.equals(exposed));
-            place(level, exposed, exposed.equals(ground) ? layers : 1);
-            if (ground != null && !ground.equals(exposed)) place(level, ground, layers);
+            boolean atGround = exposed.equals(ground);
+            boolean topPlaced = place(level, exposed, atGround ? layers : 1, atGround ? cover : null);
+            boolean floorPlaced = ground != null && !atGround && place(level, ground, layers, null);
+            if (HabitatTrace.watches(x, z)) HabitatTrace.record(x, exposed.getY(), z, "snow.place",
+                    "topPlaced=" + topPlaced + " top=" + level.getBlockState(exposed)
+                    + " layers=" + layers + " floor=" + (ground == null ? "none" : ground.getY())
+                    + " floorPlaced=" + (atGround ? topPlaced : floorPlaced)
+                    + (ground == null ? "" : " floorState=" + level.getBlockState(ground)
+                    + " support=" + level.getBlockState(ground.below())));
         }
     }
 
@@ -106,7 +138,36 @@ public final class NaturalSnowCover {
 
     /** Retain vanilla water freezing while replacing its biome-label-driven snow placement. */
     public static void freeze(WorldGenLevel level, BlockPos origin) {
+        freeze(level, null, origin, null);
+    }
+
+    /** Only the unshifted, unmodified vanilla placement can be retried at the surface. */
+    public static boolean defaultFreezePlacement(PlacedFeature placed) {
+        return placed != null && placed.feature().value().feature() == Feature.FREEZE_TOP_LAYER
+                && placed.placement().size() == 1 && placed.placement().getFirst() == BiomeFilter.biome();
+    }
+
+    private static boolean movingOrForeign(ChunkAccess chunk, BlockPos pos) {
+        var state = chunk.getBlockState(pos);
+        if (!state.is(Blocks.WATER) || !state.getFluidState().isSource()) return true;
+        // A TD current is stored separately from the vanilla source block, even at a river mouth.
+        var entry = SurfaceRiverCurrents.get(chunk, pos.getX() & 15, pos.getZ() & 15);
+        return entry != null && pos.getY() > entry.bedY() && pos.getY() <= entry.waterY()
+                && (entry.flowX() != 0 || entry.flowZ() != 0);
+    }
+
+    public static void freeze(WorldGenLevel level, ChunkGenerator generator, BlockPos origin) {
+        freeze(level, generator, origin, null);
+    }
+
+    private static void freeze(WorldGenLevel level, ChunkGenerator generator, BlockPos origin, RestoredSurface cover) {
         int x0 = origin.getX(), z0 = origin.getZ();
+        boolean checkFlow = cover != null || generator != null && NaturalEcology.habitatRevision(generator) >= 1
+                && level instanceof WorldGenRegion region && region.getLevel().dimension() == Level.OVERWORLD
+                && origin.getY() == region.getMinBuildHeight()
+                && x0 == region.getCenter().getMinBlockX() && z0 == region.getCenter().getMinBlockZ();
+        ChunkAccess owner = null;
+        Boolean restored = cover == null ? null : Boolean.TRUE;
         // Generation may arrive through partial sampling or after cache eviction. Warm the same
         // reference tile used by the following floor/crown pass before cache-only weather checks.
         // Runtime weather never enters this generation-only feature pass.
@@ -123,8 +184,26 @@ public final class NaturalSnowCover {
             int y = level.getHeight(Heightmap.Types.MOTION_BLOCKING, x, z);
             below.set(x, y - 1, z);
             // Vanilla evaluates both freeze and snow against the biome at the upper position.
-            if (level.getBiome(below.above()).value().shouldFreeze(level, below, false))
-                level.setBlock(below, Blocks.ICE.defaultBlockState(), 2);
+            boolean freeze = level.getBiome(below.above()).value().shouldFreeze(level, below, false);
+            boolean protectedWater = false;
+            if (freeze && checkFlow) {
+                if (owner == null) owner = level.getChunk(origin);
+                if (movingOrForeign(owner, below)) {
+                    // A copied origin cannot record cover. Retain the prior current safeguard in that case.
+                    if (restored == null) {
+                        var snow = level.registryAccess().registryOrThrow(Registries.PLACED_FEATURE)
+                                .get(MiscOverworldPlacements.FREEZE_TOP_LAYER);
+                        restored = defaultFreezePlacement(snow)
+                                && !generator.getBiomeGenerationSettings(level.getBiome(origin)).hasFeature(snow);
+                    }
+                    protectedWater = restored;
+                }
+            }
+            boolean placed = freeze && !protectedWater && level.setBlock(below, Blocks.ICE.defaultBlockState(), 2);
+            if (placed && cover != null) cover.froze(below);
+            if (HabitatTrace.watches(x, z)) HabitatTrace.record(x, y - 1, z, "snow.freeze",
+                    "eligible=" + freeze + " protected=" + protectedWater
+                    + " placed=" + placed + " result=" + level.getBlockState(below));
         }
     }
 
@@ -156,10 +235,10 @@ public final class NaturalSnowCover {
     }
 
     public static boolean place(WorldGenLevel level, BlockPos pos) {
-        return place(level, pos, 1);
+        return place(level, pos, 1, null);
     }
 
-    private static boolean place(WorldGenLevel level, BlockPos pos, int layers) {
+    private static boolean place(WorldGenLevel level, BlockPos pos, int layers, RestoredSurface cover) {
         if (!canPlace(level, pos)) return false;
         BlockState state = level.getBlockState(pos);
         boolean placed = false;
@@ -168,11 +247,14 @@ public final class NaturalSnowCover {
         else if (CONVERT != null) {
             try { placed = (boolean) CONVERT.invoke(null, level, pos, state, layers, 2, true); }
             catch (ReflectiveOperationException error) { throw new IllegalStateException("Snow compatibility failed", error); }
+            if (HabitatTrace.watches(pos.getX(), pos.getZ())) HabitatTrace.record(pos.getX(), pos.getY(), pos.getZ(),
+                    "snow.realMagic.convert", "from=" + state + " placed=" + placed);
         }
         // Without the optional plant-preserving adapter, leave existing plants intact.
         if (placed) {
             BlockPos below = pos.below();
             BlockState support = level.getBlockState(below);
+            if (cover != null && state.isAir()) cover.covered(pos, support, layers);
             if (support.hasProperty(BlockStateProperties.SNOWY))
                 level.setBlock(below, support.setValue(BlockStateProperties.SNOWY, true), 2);
         }

@@ -6,6 +6,7 @@ import com.github.xandergos.terraindiffusionmc.world.ecology.FeatureEcologyMath.
 import com.github.xandergos.terraindiffusionmc.world.ecology.NativePlantHabitat;
 import com.github.xandergos.terraindiffusionmc.world.ecology.PlantHabitat;
 import com.github.xandergos.terraindiffusionmc.world.ecology.GreeneriesSoilPolicy;
+import com.github.xandergos.terraindiffusionmc.world.ecology.HabitatTrace;
 import com.github.xandergos.terraindiffusionmc.world.ecology.NaturalEcology;
 import com.github.xandergos.terraindiffusionmc.world.ecology.FeatureEcologyMath;
 import net.minecraft.core.BlockPos;
@@ -88,17 +89,32 @@ public final class GreeneriesPlacementGuard {
                 || !isEcologyBiome(level, pos)) return true;
         float chance = GreeneriesSoilPolicy.acceptance(level.getBlockState(pos.below()));
         var generator = level.getLevel().getChunkSource().getGenerator();
-        var climate = NaturalEcology.cachedSurfaceSample(generator, pos.getX(), pos.getZ());
-        if (climate != null) chance *= FeatureEcologyMath.coldGroundcoverAcceptance(climate.climate().temperature());
-        // This lookup is canonical rather than cache-only: native placement may
-        // run after the surface feature and must not change with feature order.
-        int waterLevel = NaturalEcology.nearestPlannedWetlandWaterLevel(generator, pos.getX(), pos.getZ(), 8);
+        int x = pos.getX(), z = pos.getZ();
+        int waterLevel;
+        float temperature;
+        if (level instanceof WorldGenRegion && NaturalEcology.habitatRevision(generator) == 2) {
+            // Use the existing water scan's centre, including on a completely dry bank.
+            var water = NaturalEcology.plannedWaterLevels(generator);
+            waterLevel = water.nearestLevel(x, z, 8);
+            temperature = water.sampledTemperature(x, z);
+            chance *= FeatureEcologyMath.coldGroundcoverAcceptance(temperature);
+        } else {
+            var climate = NaturalEcology.cachedSurfaceSample(generator, x, z);
+            temperature = climate == null ? Float.NaN : climate.climate().temperature();
+            if (climate != null) chance *= FeatureEcologyMath.coldGroundcoverAcceptance(temperature);
+            waterLevel = NaturalEcology.nearestPlannedWetlandWaterLevel(generator, x, z, 8);
+        }
         chance *= FeatureEcologyMath.plannedWetlandGroundcoverFactor(pos.getY() - 1, waterLevel);
         if (isAffectedWetlandOrRiparianBiome(level, pos)) {
             chance *= FeatureEcologyMath.nativeWetlandGroundcoverFactor(isFern(plant),
                     hasOverheadCanopy(level, pos), level.getSeed(), pos.getX(), pos.getZ());
         }
-        return GreeneriesSoilPolicy.acceptsColumn(level.getSeed(), pos.getX(), pos.getZ(), chance);
+        boolean accepted = GreeneriesSoilPolicy.acceptsColumn(level.getSeed(), x, z, chance);
+        if (HabitatTrace.enabled() && HabitatTrace.watches(x, z))
+            HabitatTrace.record(x, pos.getY(), z, "plant.greeneries",
+                    "temperature=" + (Float.isNaN(temperature) ? "missing" : temperature)
+                    + " water=" + waterLevel + " chance=" + chance + " accepted=" + accepted);
+        return accepted;
     }
 
     /** The only three ecology biomes to which the native Grass patch modifier is restored. */

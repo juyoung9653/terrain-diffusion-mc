@@ -27,6 +27,7 @@ gradle.projectsEvaluated {
                 args '--mixin', 'td-lush-ruins-trace.mixins.json'
             }
             if (gradle.rootProject.findProperty('tdProbe.iceTrace')?.toString() == 'true'
+                    || gradle.rootProject.findProperty('tdProbe.habitatTrace')?.toString() == 'true'
                     || gradle.rootProject.findProperty('tdProbe.bankWriteTrace')?.toString() == 'true') {
                 args '--mixin', 'td-ice-trace.mixins.json'
             }

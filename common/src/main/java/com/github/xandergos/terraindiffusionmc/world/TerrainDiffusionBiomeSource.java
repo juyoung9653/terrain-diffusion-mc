@@ -45,6 +45,7 @@ import java.util.stream.Collectors;
 import static java.util.Map.entry;
 
 public class TerrainDiffusionBiomeSource extends BiomeSource {
+    public static final int DRYLAND_HABITAT_REVISION = 2;
     private static final Codec<String> SHOWCASE_CODEC = Codec.STRING.validate(name ->
             name.isEmpty() || EcologyClassifier.BIOMES.contains(name) ? DataResult.success(name)
                     : DataResult.error(() -> "Unknown ecology showcase biome: " + name));
@@ -71,7 +72,9 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
                     Codec.intRange(1, 2).optionalFieldOf("underground_profile_version", 1)
                             .forGetter(source -> source.undergroundProfileVersion),
                     Codec.intRange(1, 6).optionalFieldOf("biome_profile", 1)
-                            .forGetter(source -> source.biomeProfile)
+                            .forGetter(source -> source.biomeProfile),
+                    Codec.intRange(0, DRYLAND_HABITAT_REVISION).optionalFieldOf("habitat_revision", 0)
+                            .forGetter(source -> source.habitatRevision)
             ).apply(instance, instance.stable(TerrainDiffusionBiomeSource::new)));
 
 
@@ -84,6 +87,7 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
     private final int undergroundRiverVersion;
     private final int undergroundProfileVersion;
     private final int biomeProfile;
+    private final int habitatRevision;
     private volatile int undergroundScale;
     private final Map<Integer, Holder<Biome>> ecologicalBiomes;
     private final Map<Short, Holder<Biome>> terralithBiomes;
@@ -182,13 +186,13 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
                                        String ecologyShowcase, boolean underground, int undergroundScale,
                                        boolean undergroundRivers, int undergroundRiverVersion, int undergroundProfileVersion) {
         this(biomeLookup, terralith, naturalBiomes, ecologyShowcase, underground, undergroundScale,
-                undergroundRivers, undergroundRiverVersion, undergroundProfileVersion, 1);
+                undergroundRivers, undergroundRiverVersion, undergroundProfileVersion, 1, 0);
     }
 
     private TerrainDiffusionBiomeSource(HolderGetter<Biome> biomeLookup, boolean terralith, boolean naturalBiomes,
                                         String ecologyShowcase, boolean underground, int undergroundScale,
                                         boolean undergroundRivers, int undergroundRiverVersion,
-                                        int undergroundProfileVersion, int biomeProfile) {
+                                        int undergroundProfileVersion, int biomeProfile, int habitatRevision) {
         if (undergroundProfileVersion < 1 || undergroundProfileVersion > 2
                 || undergroundRiverVersion < 1 || undergroundRiverVersion > 3)
             throw new IllegalArgumentException("Unsupported underground generation profile");
@@ -203,6 +207,9 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
         this.biomeLookup = biomeLookup;
         if (biomeProfile >= 4 && terralith) throw new IllegalArgumentException("Profiles 4–6 require independent biomes");
         if (biomeProfile >= 3 && !naturalBiomes) throw new IllegalArgumentException("Realism requires natural_biomes");
+        if (habitatRevision != 0 && (habitatRevision < 1 || habitatRevision > DRYLAND_HABITAT_REVISION || biomeProfile != 6 || !naturalBiomes
+                || terralith || !ecologyShowcase.isEmpty()))
+            throw new IllegalArgumentException("habitat_revision must be 0, or 1/2 for an independent, non-showcase profile 6 world");
         this.terralith = terralith;
         this.naturalBiomes = naturalBiomes;
         this.ecologyShowcase = ecologyShowcase;
@@ -211,6 +218,7 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
         this.undergroundRiverVersion = undergroundRiverVersion;
         this.undergroundProfileVersion = undergroundProfileVersion;
         this.biomeProfile = biomeProfile;
+        this.habitatRevision = habitatRevision;
         // No tag queries, regional palette, or optional holder creation in an independent world.
         this.regionalOverlay = independentBiomes() ? null : new OptionalBiomeOverlay(biomeLookup, biomeProfile == 3);
         this.undergroundScale = undergroundScale;
@@ -276,6 +284,8 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
     public net.minecraft.world.level.levelgen.SurfaceRules.RuleSource regionalMapleFloor() { return regionalMapleFloor; }
     public boolean usesDryGrove() { return !naturalBiomes && !terralith && biomeProfile >= 2; }
     public int naturalTerrainProfile() { return naturalBiomes ? biomeProfile : 0; }
+    /** A saved-world choice. Absent on all historical presets, including the original profile 6. */
+    public int habitatRevision() { return habitatRevision; }
     /** The resolved, synced tag members for diagnostics. Query only after registry binding. */
     public List<String> regionalBiomeIds() {
         if (regionalOverlay == null) return List.of();

@@ -15,10 +15,11 @@ import sys
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
 from tools.build_evidence import read_validation, sha256, source_fingerprint
+from tools.chunk_profile.independent import validate_preset, verify_habitat
 from tools.ecology.compare_saved_vegetation import is_ground_plant
 from tools.realism.compare.profiles import BIOME, GEN
 from tools.realism.evidence.scan import WET, terrain
-from tools.realism.preview.block_view import cliff_layers
+from tools.realism.preview.block_view import check_pair, cliff_layers
 from tools.realism.preview.blocks import (INVISIBLE, SavedWorld, nbt_fields, read_chunk,
                                           require, tops)
 from tools.river_planner.surface.realism_receipt import PROBE_PRESET as PRESET, probe_preset, validate
@@ -68,21 +69,24 @@ def _check_mods(run, manifest):
             '시험 당시의 모드와 현재 파일이 다릅니다.')
 
 
-def _probe(run, profile, fingerprint):
+def _probe(run, profile, fingerprint, revision=0):
     world = run / 'world'
     manifest = json.loads((run / 'input-manifest.json').read_bytes())
-    require(manifest.pop('naturalProfile') == profile and manifest['generateStructures'] is True
+    recorded = manifest.pop('habitatRevision', 0)
+    require(type(recorded) is int and recorded == revision
+            and manifest.pop('naturalProfile') == profile and manifest['generateStructures'] is True
             and manifest['cacheMode'] == 'fresh river cache; fresh chunks',
             f'설정 {profile}의 새 월드 기록이 필요합니다.')
     preset = probe_preset(run, profile, manifest['scale'])
+    validate_preset(preset, profile, revision)
     require(manifest['sha256'].pop(PRESET) == sha256(run / PRESET), '월드 설정 파일이 바뀌었습니다.')
     biome = preset['dimensions']['minecraft:overworld']['generator']['biome_source']
-    require(biome.pop('biome_profile') == profile and biome['natural_biomes'] is True
-            and not biome.get('terralith'), '독립형 월드 설정이 일치하지 않습니다.')
+    del biome['biome_profile']
+    biome.pop('habitat_revision', None)
     _check_mods(run, manifest)
     phases, evidence = [], {}
     for prefix, phase in (('fresh-', 'fresh'), ('', 'restart')):
-        check = read_validation(run / (prefix + 'validation-evidence.json'), fingerprint)
+        check = read_validation(run / (prefix + 'validation-evidence.json'), fingerprint, ROOT)
         stamp = check['result']
         log = (run / (prefix + 'launcher-output.txt')).read_text(encoding='utf-8', errors='replace')
         require('All chunks are saved' in log and 'AccessDeniedException' not in log,
@@ -92,27 +96,37 @@ def _probe(run, profile, fingerprint):
         data = json.loads(receipt.read_bytes())
         validate(data)
         _check_sites(data)
+        actual = data.get('habitatRevision', 0)
         require(data['success'] is True and data['phase'] == phase and data['naturalProfile'] == profile
+                and type(actual) is int and actual == revision
                 and data['seed'] == manifest['seed'] and data['scale'] == manifest['scale']
                 and data['structures'] and data['independentPalette'], '시드 또는 월드 설정이 다릅니다.')
         command = [part for part in stamp['command'] if not part.startswith('-PtdSurfaceDir=')]
-        phases.append((command, data['order'], data['tileSize'], data['independentPalette']))
+        if revision or 'habitatRevision' in data:
+            require(stamp.get('diagnosticInputsSha256') and f'-PtdSurfaceAudit={phase}' in command
+                    and [Path(arg.split('=', 1)[1]).resolve() for arg in stamp['command']
+                         if arg.startswith('-PtdSurfaceDir=')] == [run], '진단 파일이나 서버 실행 기록이 다릅니다.')
+        phases.append((command, data['order'], data['tileSize'], data['independentPalette'],
+                       data.get('biomeSource'), stamp.get('diagnosticInputsSha256')))
         evidence[phase] = check['sha256']
     # The server holds an exclusive lock while writing. Recheck this and the hashes after extraction.
     (world / 'session.lock').read_bytes()
     level = nbt_fields(gzip.decompress((world / 'level.dat').read_bytes()))
     settings = nbt_fields(gzip.decompress((world / 'data/terrain_diffusion_world_settings.dat').read_bytes()))
+    verify_habitat(level, profile, revision)
     require(level[GEN + ('seed',)][-1] == manifest['seed'] and settings['data', 'scale'][-1] == manifest['scale']
             and level[GEN + ('dimensions', 'minecraft:overworld', 'type')][-1]
             == preset['dimensions']['minecraft:overworld']['type']
             and level[BIOME + ('biome_profile',)][-1] == profile
+            and not level.get(BIOME + ('ecology_showcase',), ('',))[-1]
             and level[BIOME + ('natural_biomes',)][-1] == 1
             and not level.get(BIOME + ('terralith',), (0,))[-1], '저장된 월드 설정이 다릅니다.')
     loaded = {v[-1]: level[k[:-1] + ('ModVersion',)][-1] for k, v in level.items()
               if k[:2] == ('fml', 'LoadingModList') and k[-1] == 'ModId'}
     require({'minecraft', 'terrain_diffusion_mc', 'neoforge'} <= loaded.keys(), '실제 모드 버전이 없습니다.')
     saved = {k: v[-1] for k, v in level.items() if k[:2] in
-             (GEN, ('Data', 'Version'), ('Data', 'DataPacks')) and k != BIOME + ('biome_profile',)}
+             (GEN, ('Data', 'Version'), ('Data', 'DataPacks'))
+             and k not in (BIOME + ('biome_profile',), BIOME + ('habitat_revision',))}
     evidence.update(run=run.name, levelSha256=sha256(world / 'level.dat'),
                     manifestSha256=stamp['inputManifestSha256'], riverVersion=data['version'])
     return (manifest, preset, phases, loaded, saved, settings), evidence
@@ -237,15 +251,17 @@ def _extract(chunks, x0, z0, size, palette):
 def collect(before: Path, after: Path) -> dict:
     runs = [Path(before).resolve(), Path(after).resolve()]
     fingerprint = source_fingerprint(ROOT)
-    profiles = tuple(json.loads((run / 'input-manifest.json').read_bytes())['naturalProfile'] for run in runs)
-    require(profiles in ((3, 4), (4, 5), DEFAULT_PAIR), '독립형 설정 3부터 6까지 이웃한 두 설정을 낮은 쪽부터 지정하세요.')
-    checks = [_probe(run, profile, fingerprint) for run, profile in zip(runs, profiles, strict=True)]
+    manifests = [json.loads((run / 'input-manifest.json').read_bytes()) for run in runs]
+    profiles = [m['naturalProfile'] for m in manifests]
+    revisions = [m.get('habitatRevision', 0) for m in manifests]
+    check_pair(profiles, revisions)
+    checks = [_probe(run, profiles[i], fingerprint, revisions[i]) for i, run in enumerate(runs)]
     require(checks[0][0] == checks[1][0], '두 월드의 모드·버전·모델·설정·생성 순서가 다릅니다.')
     manifest = checks[0][0][0]
     readers = [SavedWorld(run / 'world') for run in runs]
     palette, sites = {}, {}
     locations = SITES.copy()
-    if profiles == DEFAULT_PAIR:
+    if profiles[1] == 6:
         # Only offer close-ups explicitly sampled in both runs at both phases.
         for key, point in WATER_SITES.items():
             if all(any(row['xyz'] == point for row in
@@ -261,10 +277,11 @@ def collect(before: Path, after: Path) -> dict:
         sites[key] = dict(x=x, z=z, x0=x0, z0=z0, size=size, old=old, new=new)
     inputs = {}
     for i, run in enumerate(runs):
-        require(readers[i].stable() and _probe(run, profiles[i], fingerprint) == checks[i],
+        require(readers[i].stable() and _probe(run, profiles[i], fingerprint, revisions[i]) == checks[i],
                 f'추출하는 동안 월드가 바뀌었습니다. {run.name}')
         inputs['old' if i == 0 else 'new'] = dict(checks[i][1], regions=readers[i].hashes)
-    return dict(schema=1, profiles=list(profiles), seed=str(manifest['seed']), scale=manifest['scale'],
+    return dict(schema=1, profiles=profiles, seed=str(manifest['seed']), scale=manifest['scale'],
+                **({'habitatRevisions': revisions} if profiles == [6, 6] else {}),
                 size=min(site['size'] for site in sites.values()), sites=sites, palette=list(palette),
                 inputs=inputs, sourceFingerprint=fingerprint, mods=manifest['mods'],
                 loadedVersions=checks[0][0][3])

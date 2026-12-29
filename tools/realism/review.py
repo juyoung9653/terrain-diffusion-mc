@@ -284,10 +284,13 @@ def probe_summary(run, source):
         commands.append([arg for arg in stamp["command"] if not arg.startswith("-PtdSurfaceDir=")])
     fresh, restart = phases
     manifest = json.loads((run / "input-manifest.json").read_bytes())
+    if any(row.get("habitatRevision", 0) != 0 for row in (manifest, fresh, restart)):
+        return None  # Habitat trials need an explicit pair of profile 6 runs.
     if not all(fresh[k] == restart[k] == manifest[k] for k in ("naturalProfile", "seed", "scale")):
         return None
     # The profile changes the preset hash. Keep every other mod, model and setting.
     del manifest["naturalProfile"], manifest["sha256"][profile_blocks.PRESET]
+    manifest.pop("habitatRevision", None)
     key = encoded([manifest, commands, fresh["order"], restart["order"]])
     return restart["naturalProfile"], key, datetime.fromisoformat(stamp["finished"]).timestamp()
 
@@ -320,13 +323,18 @@ def compare_blocks(pair):
     record = dict(kind="profile-block-preview", schema=1, sourceFingerprint=blocks["sourceFingerprint"],
                   profiles=blocks["profiles"], seed=blocks["seed"], scale=blocks["scale"],
                   inputs=blocks["inputs"], htmlSha256=digest(page))
+    if "habitatRevisions" in blocks:
+        record["habitatRevisions"] = blocks["habitatRevisions"]
     raw = encoded(record).encode("utf-8")
     folder = OUT / "reviews" / digest(raw)[:20]
     html = folder / "review.html"
     write_once(html, page)
     write_once(folder / "experiment.json", raw)
     old, new = blocks["profiles"]
-    print(f"설정 {old} {before.name} → 설정 {new} {after.name} · 저장한 블록 비교 실험")
+    if "habitatRevisions" in blocks:
+        print(f"설정 6 기존 {before.name} → 설정 6 생태 개선안 {after.name} · 저장한 블록 비교 실험")
+    else:
+        print(f"설정 {old} {before.name} → 설정 {new} {after.name} · 저장한 블록 비교 실험")
     print("3D 블록 화면", html.relative_to(ROOT))
     return 0
 
@@ -335,7 +343,7 @@ def main(argv=None, *, prog=None):
     parser = argparse.ArgumentParser(prog=prog, description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--pair", nargs=2, type=Path, metavar=("BEFORE", "AFTER"),
-                      help="설정 3부터 6까지 이웃한 두 서버 시험 폴더를 낮은 쪽부터 지정합니다.")
+                      help="설정 3~6 중 이웃한 두 설정 또는 설정 6의 기존 월드와 생태 개선안 폴더를 순서대로 지정합니다.")
     mode.add_argument("--climate", action="store_true", help="기존 기후·숲 실험을 실행합니다.")
     parser.add_argument("--refresh", choices=(*STAGES, "climate"), action="append", default=[],
                         help="기후·숲 실험에서 지정한 단계를 다시 계산합니다. 여러 번 쓸 수 있습니다.")
@@ -349,7 +357,7 @@ def main(argv=None, *, prog=None):
             reason = str(exc)
             if not isinstance(exc, ValueError) or reason.partition(":")[0].isascii():
                 reason = "저장된 시험 자료를 읽을 수 없거나 현재 코드와 다릅니다."
-            parser.exit(2, f"{reason}\n검사를 마친 두 시험 폴더를 --pair 설정5폴더 설정6폴더로 지정하세요.\n")
+            parser.exit(2, f"{reason}\n검사를 마친 두 시험 폴더를 --pair 기존폴더 비교폴더로 지정하세요.\n")
     start = time.perf_counter()
     required = [OUT / name for name in ("vegetation-base.json", "canopy.json", "independent.json")]
     required.extend(folder / name for folder in (terrain.SURVEY, terrain.FILL) for name in ("plan.json", "run.json"))

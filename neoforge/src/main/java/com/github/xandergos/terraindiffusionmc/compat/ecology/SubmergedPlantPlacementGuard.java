@@ -4,6 +4,7 @@ import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSource
 import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSources;
 import com.github.xandergos.terraindiffusionmc.world.ecology.SubmergedPlantPolicy;
 import com.github.xandergos.terraindiffusionmc.world.ecology.NaturalEcology;
+import com.github.xandergos.terraindiffusionmc.world.ecology.HabitatTrace;
 import java.util.concurrent.atomic.LongAdder;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
@@ -80,11 +81,15 @@ public final class SubmergedPlantPlacementGuard {
 
     /** Reject a coral feature write when its target leaves a warm ocean. */
     public static boolean allowsCoral(WorldGenLevel level, BlockPos pos) {
+        return allowsCoral(level, pos, false);
+    }
+
+    private static boolean allowsCoral(WorldGenLevel level, BlockPos pos, boolean anchor) {
         TerrainDiffusionBiomeSource source = TerrainDiffusionBiomeSources.find(
                 level.getLevel().getChunkSource().getGenerator().getBiomeSource());
         if (source == null || !source.naturalBiomes()) {
             NON_NATURAL_TERRAIN.increment();
-            return true;
+            return !anchor || legacyAnchor(level, pos);
         }
         if (!level.hasChunkAt(pos) || pos.getY() <= level.getMinBuildHeight()) {
             REJECTED.increment();
@@ -103,11 +108,18 @@ public final class SubmergedPlantPlacementGuard {
             marineSurface = surface != null && surface.climate().biomeId() == 0
                     && surface.elevation() < 0;
         }
-        boolean allowed = SubmergedPlantPolicy.allowsCoral(true,
-                level.getFluidState(pos).is(FluidTags.WATER) && coralHeadroom(level, pos),
-                warmOcean, marineSurface);
+        boolean water = level.getFluidState(pos).is(FluidTags.WATER);
+        boolean room = water && coralHeadroom(level, pos);
+        boolean allowed = SubmergedPlantPolicy.allowsCoral(true, room, warmOcean, marineSurface);
         if (allowed) ALLOWED.increment(); else REJECTED.increment();
-        return allowed;
+        // Only this successful natural-terrain path proves that cells 0, 1 and 2 hold water.
+        boolean result = allowed && (!anchor || (source.habitatRevision() >= 1
+                ? level.getFluidState(pos.above(3)).is(FluidTags.WATER) : legacyAnchor(level, pos)));
+        if (HabitatTrace.watches(pos.getX() & ~15, pos.getZ() & ~15))
+            HabitatTrace.record(pos.getX(), pos.getY(), pos.getZ(), anchor ? "plant.coralAnchor" : "plant.coralCell",
+                    "warm=" + warmOcean + " marine=" + marineSurface + " water=" + water
+                            + " room=" + room + " allowed=" + result);
+        return result;
     }
 
     /**
@@ -116,7 +128,10 @@ public final class SubmergedPlantPlacementGuard {
      * into waterline reefs while leaving deep-warm reefs eligible.
      */
     public static boolean allowsCoralAnchor(WorldGenLevel level, BlockPos pos) {
-        if (!allowsCoral(level, pos)) return false;
+        return allowsCoral(level, pos, true);
+    }
+
+    private static boolean legacyAnchor(WorldGenLevel level, BlockPos pos) {
         int depth = 0;
         BlockPos.MutableBlockPos scan = pos.mutable();
         while (depth < MAX_DEPTH_READ && scan.getY() >= level.getMinBuildHeight()

@@ -5,7 +5,9 @@ const labels={winter:'겨울 숲',basin:'호수 분지',peaks:'설산',coast:'�
 const bearings={winter:-.93,basin:.39,peaks:-2.17,coast:.36};
 const modes={all:'전체 모습',terrain:'지형',surface:'지표 블록',plants:'식물'};
 const names=Object.fromEntries(Object.entries(sites).map(([id,s])=>[id,s.label||labels[id]||id]));
-const versions=blocks.profiles?['기존 · 설정 '+blocks.profiles[0],'시험 · 설정 '+blocks.profiles[1]]:['이전 월드','비교 월드'];
+const habitat=!!blocks.habitatRevisions;
+const versions=blocks.habitatRevisions?.[1]===2?['시험 1 · 설정 6','시험 2 · 설정 6']:habitat?['기존 · 설정 6','생태 개선안 · 설정 6']:
+ blocks.profiles?['기존 · 설정 '+blocks.profiles[0],'시험 · 설정 '+blocks.profiles[1]]:['이전 월드','비교 월드'];
 const fmt=n=>n.toLocaleString('ko-KR');
 // The camera looks at saved locations, never at invented replacement blocks.
 const localViews=blocks.profiles?.[1]===6?[
@@ -40,8 +42,9 @@ const cliffViews=[...localViews,
  const s=sites[p.key];
  return s?.new.cliffBlocks&&p.x>=s.x0&&p.x<s.x0+s.size&&p.z>=s.z0&&p.z<s.z0+s.size;
 });
-let preset=localViews.length?cliffViews[0]:cliffViews.find(p=>p.key==='coast');
-let key=preset?preset.key:sites.basin?'basin':sites.winter?'winter':Object.keys(sites)[0],mode=preset?preset.mode||'surface':'all',rev=1;
+let preset=habitat?null:localViews.length?cliffViews[0]:cliffViews.find(p=>p.key==='coast');
+let key=preset?preset.key:habitat&&sites.winter?'winter':sites.basin?'basin':sites.winter?'winter':Object.keys(sites)[0];
+let mode=preset?preset.mode||'surface':'all',rev=1;
 let N=sites[key].size,NN=N*N,az=bearings[key]||.55,tilt=.69,zoom=1,frame=0,drag=null,state=null,px=0,py=0;
 const terrainOnly=()=>false,temperatureMode=()=>false,marking=()=>false;
 // @shared palette

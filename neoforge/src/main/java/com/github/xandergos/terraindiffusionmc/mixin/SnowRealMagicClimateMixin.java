@@ -1,6 +1,7 @@
 package com.github.xandergos.terraindiffusionmc.mixin;
 
 import com.github.xandergos.terraindiffusionmc.compat.snow.NaturalSnowCover;
+import com.github.xandergos.terraindiffusionmc.world.ecology.HabitatTrace;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.world.level.LevelReader;
@@ -19,6 +20,8 @@ public abstract class SnowRealMagicClimateMixin {
     private static void terrainDiffusion$weatherClimate(LevelReader reader, BlockPos pos, Holder<Biome> biome,
                                                          CallbackInfoReturnable<Boolean> callback) {
         Boolean eligible = NaturalSnowCover.weatherEligible(reader, pos, false);
+        if (HabitatTrace.watches(pos.getX(), pos.getZ())) HabitatTrace.record(
+                pos.getX(), pos.getY(), pos.getZ(), "snow.realMagic.climate", "eligible=" + eligible);
         if (eligible != null) callback.setReturnValue(eligible);
     }
 }

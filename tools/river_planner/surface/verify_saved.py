@@ -380,6 +380,8 @@ def audit(run, downstream=()):
             and restart['plannedWetColumns'] == len(restart['samples']) and restart['metrics']['tilesLoaded'] > 0,
             '이 검사는 구조물을 켠 무한 하천의 새 월드 및 재접속 성공 자료가 필요합니다.')
     same(restart, inputs, ('seed', 'scale', 'naturalProfile'), '월드 입력')
+    require(fresh.get('habitatRevision', 0) == restart.get('habitatRevision', 0) == inputs.get('habitatRevision', 0),
+            '재시작 전후 시험 설정이 다릅니다.')
     same(restart, fresh, STABLE, '재접속 보고서')
     require(fresh['order'] == restart['order'][::-1], '재접속의 계획 조회 순서가 반대가 아닙니다.')
     wet, result = read_sites(run / 'world', restart, downstream)
@@ -389,6 +391,7 @@ def audit(run, downstream=()):
         result['realism'] = read_realism(run / 'world', restart)
     result.update(fixture=run.name, seed=restart['seed'], scale=restart['scale'],
                   riverVersion=restart['version'], naturalProfile=restart['naturalProfile'],
+                  habitatRevision=restart.get('habitatRevision', 0),
                   freshOrder=fresh['order'], plannedCrossings=len(restart['crossings']),
                   samplePoints=restart.get('samplePoints', []),
                   longestCompletePlannedReach=longest_reach(restart),
@@ -410,6 +413,7 @@ def verify(run, other, downstream=()):
                 '서로 반대 순서로 시작한 시험이 필요합니다.')
         output['terrain'] = compare_terrain(tiles, tiles2)
         same(data, data2, STABLE, '다른 생성 순서의 보고서')
+        require(data.get('habitatRevision', 0) == data2.get('habitatRevision', 0), '서로 다른 시험 설정입니다.')
         if data['version'] >= 10:
             same(data, data2, realism_keys(data), '다른 생성 순서의 호수와 지하 및 지표')
         same(result, result2, ('savedColumnsSha256', 'savedCrossings', 'village'), '다른 생성 순서의 저장 자료')

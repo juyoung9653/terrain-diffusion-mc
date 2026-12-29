@@ -6,6 +6,7 @@ import static com.github.xandergos.terraindiffusionmc.world.ecology.CoastalSubst
 
 public final class CoastalSubstrateTest {
     public static void main(String[] args) {
+        checkShelfReach();
         require(matchesRiverBed(61, 1, 61, 62), "source water at river mouth");
         require(matchesRiverBed(58, 4, 58, 62), "submerged bar");
         require(!matchesRiverBed(62, 0, 62, 62), "dry beach");
@@ -57,6 +58,28 @@ public final class CoastalSubstrateTest {
                 && dressed[5] > dressed[6] && dressed[6] > 0 && dressed[7] == 0, "graded mineral apron");
         System.out.println("Mineral apron by depth " + java.util.Arrays.toString(dressed));
         System.out.println("CoastalSubstrateTest: PASS");
+    }
+
+    private static void checkShelfReach() {
+        for (long seed : new long[]{0, 8984794872968810960L}) {
+            for (int x = -48; x < 48; x++) for (int z = -48; z < 48; z++) {
+                float bank = FeatureEcologyMath.broadPatch(seed ^ 0x5245454642414e4bL, x, z, 13);
+                float rock = x < 0 ? 0 : .15f, gravel = z < 0 ? .32f : 0;
+                float slope = Math.abs(z) / 72f;
+                float reach = 2.4f + 3.2f * bank + .75f * Math.min(1f, (rock + gravel) * 3f)
+                        + .65f * Math.min(1f, slope * 2f);
+                for (int depth = 0; depth <= 7; depth++) {
+                    for (short id = -18; id <= 0; id++) {
+                        boolean edge = depth >= 3 && depth <= 6 && id > ShoreClassifier.DEEP_FROZEN && id < 0;
+                        Material old = depth < 3 ? independent(id, rock, gravel, depth, seed, x, z)
+                                : !edge || depth > reach ? Material.KEEP : independent(id, rock, gravel,
+                                Math.clamp(Math.round(4f * depth / reach), 2, 4), seed, x, z);
+                        require(shelf(id, rock, gravel, depth, slope, seed, x, z) == old,
+                                "reusing the bank must preserve the old material");
+                    }
+                }
+            }
+        }
     }
 
     private static boolean isRock(Material material) {

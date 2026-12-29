@@ -1,6 +1,9 @@
 """python -X utf8 -B -m unittest tools.realism.atlas.test_atlas"""
 import base64
+from dataclasses import replace
 from functools import lru_cache
+import hashlib
+import json
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -12,6 +15,103 @@ from tools.realism.atlas import evidence, make, voxels
 
 
 class EvidenceChecks(unittest.TestCase):
+    def habitat_run(self, revision, *, reverse=False):
+        order = [[1, 0], [2, 0]]
+        if reverse:
+            order.reverse()
+        scope = ('survey', order)
+        run = self.run_info(scope)
+        run.row.update(naturalProfile=6, habitatRevision=revision)
+        run.inputs = (run.inputs[0], {}, {}, scope, scope, None, None)
+        for phase in ('fresh', 'restart'):
+            run.info[phase] = dict(diagnosticInputsSha256='digest')
+        run.launches = tuple(evidence.Launch((f'-PtdSurfaceAudit={phase}',
+                                             f'-PtdSurfaceReverse={str(reverse).lower()}'),
+                                            'jdk', ('probe',), 0) for phase in ('fresh', 'restart'))
+        return run
+
+    def test_habitat_and_repeat_require_both_launches_to_match(self):
+        before = self.habitat_run(0)
+        for revision in (0, 1):
+            evidence.check_pair(before, self.habitat_run(revision))
+            for i, phase in enumerate(('fresh', 'restart')):
+                for change in ('java_home', 'diagnostics', 'command', 'digest'):
+                    with self.subTest(phase=phase, change=change, revision=revision):
+                        after = self.habitat_run(revision)
+                        parts = list(after.launches)
+                        if change == 'digest':
+                            after.info[phase]['diagnosticInputsSha256'] = 'changed'
+                        else:
+                            value = dict(java_home='other', diagnostics=('other',),
+                                         command=parts[i].command + ('-PtdHabitatSoil=true',))[change]
+                            parts[i] = replace(parts[i], **{change: value})
+                            after.launches = tuple(parts)
+                        with self.assertRaisesRegex(ValueError, phase):
+                            evidence.check_pair(before, after)
+        before.row['naturalProfile'] = 5
+        before.launches = ()
+        evidence.check_pair(before, self.habitat_run(0))
+
+    def test_reverse_requires_opposite_request_and_actual_order_for_each_phase(self):
+        base = self.habitat_run(1)
+        other = self.habitat_run(1, reverse=True)
+        evidence.check_pair(base, other, reverse=True)
+        evidence.check_pair(other, base, reverse=True)
+        with self.assertRaises(ValueError):
+            evidence.check_pair(base, other)
+        with self.assertRaises(ValueError):
+            evidence.check_pair(self.habitat_run(0), other, reverse=True)
+        for i in (0, 1):
+            chunks = list(other.inputs)
+            chunks[i + 3] = base.inputs[i + 3]
+            with self.assertRaisesRegex(ValueError, '청크 순서'):
+                evidence.check_pair(base, replace(other, inputs=tuple(chunks)), reverse=True)
+            for bad in (base.launches[i], replace(other.launches[i], command=other.launches[i].command + ('extra',))):
+                launches = list(other.launches)
+                launches[i] = bad
+                with self.assertRaisesRegex(ValueError, '실행 옵션'):
+                    evidence.check_pair(base, replace(other, launches=tuple(launches)), reverse=True)
+
+    def test_soil_only_requires_unique_first_choices_at_generation(self):
+        def launch(phase, rows, directory='soil', dropped=0):
+            command = [f'-PtdSurfaceDir={directory}', '-PtdProbe.habitatTrace=true', '-PtdHabitatSoil=true']
+            raw = json.dumps(dict(javaHome='jdk', command=command, diagnosticInputs=['probe'])).encode()
+            stamp = dict(validationSha256=hashlib.sha256(raw).hexdigest())
+            with patch.object(Path, 'read_bytes', return_value=raw):
+                return evidence.launch(Path(directory), phase, dict(habitatTrace=rows, habitatDropped=dropped), stamp)
+
+        land = dict(stage='soil.compare', x=1, z=2, detail='land biome=desert')
+        shelf = dict(land, detail='shelf id=1')
+        a = launch('fresh', [land, shelf])
+        self.assertEqual(a.soil_choices, 2)
+        self.assertEqual(a, launch('fresh', [land, shelf], 'another'))
+        self.assertEqual(launch('restart', []).soil_choices, 0)
+        for rows, dropped in (([], 0), ([dict(land, stage='sample.initial')], 0), ([land, land], 0), ([land], 1)):
+            with self.assertRaisesRegex(ValueError, '첫 재료'):
+                launch('fresh', rows, dropped=dropped)
+
+    def test_habitat_pair_rejects_different_diagnostics_even_when_profile_matches(self):
+        paths = (Path('old'), Path('new'))
+        runs = [SimpleNamespace(info=dict(fresh=dict(diagnosticInputsSha256=v))) for v in ('A', 'B')]
+        with (patch.object(make, 'source_fingerprint', return_value='current'),
+              patch.object(make, 'read_run', side_effect=runs) as read,
+              patch.object(make, 'process') as process):
+            with self.assertRaisesRegex(ValueError, '진단 코드'):
+                make.build([paths], Path('output.html'), habitat=True)
+            self.assertEqual([t.args[1:] for t in read.call_args_list], [(6, 'current', 0), (6, 'current', 1)])
+            process.assert_not_called()
+
+    def test_second_habitat_trial_reads_only_adjacent_revisions(self):
+        paths = (Path('one'), Path('two'))
+        runs = [SimpleNamespace(info=dict(fresh=dict(diagnosticInputsSha256=v))) for v in ('A', 'B')]
+        with (patch.object(make, 'source_fingerprint', return_value='current'),
+              patch.object(make, 'read_run', side_effect=runs) as read):
+            with self.assertRaisesRegex(ValueError, '진단 코드'):
+                make.build([paths], Path('output.html'), habitat=True, habitat_trial=2)
+            self.assertEqual([t.args[1:] for t in read.call_args_list], [(6, 'current', 1), (6, 'current', 2)])
+            with self.assertRaises(ValueError):
+                make.build([paths], Path('output.html'), habitat_trial=2)
+
     def run_info(self, scope, seed='791', hashes=None):
         info = dict(minY=-64, height=384, seed=seed, scale=1, mods=['test.jar'])
         row = dict(independentPalette=['a', 'b'], biomeSource='test')
@@ -44,7 +144,7 @@ class EvidenceChecks(unittest.TestCase):
               patch.object(make, 'process') as process):
             with self.assertRaisesRegex(ValueError, 'stale'):
                 make.build([paths], Path('output.html'))
-            check.assert_called_once_with(paths[0].resolve(), 5, 'current')
+            check.assert_called_once_with(paths[0].resolve(), 5, 'current', 0)
             process.assert_not_called()
         with (patch.object(make, 'source_fingerprint', return_value='current'),
               patch.object(make, 'read_run', side_effect=[object(), ValueError('stale')]) as read,
@@ -110,6 +210,49 @@ class BlockChecks(unittest.TestCase):
         self.assertTrue(np.all(quart == self.cave))
         self.assertEqual(self.palette.blocks[blocks[1, 1, 2]], (snow, '3'))
         self.assertEqual(self.palette.blocks[blocks[0, 0, 0]], (lower, 'bottom'))
+
+    def test_detail_preserves_exact_xyz_even_underwater(self):
+        site, run, held = self.trial()
+        blocks = self.solid.copy()
+        blocks[11, 8, 8] = self.water
+        details = [('물', 781, 8, -5, 8, 'water')]
+        choices = {}
+        for pair, tested in ((0, run), (1, held)):
+            make.add_details(details, [site, self.survey(blocks)], {(0,0)}, [tested, tested], pair, choices)
+        shot = choices[len(voxels.NAMES)][1]
+        self.assertEqual(shot['floors'], [-5, -5])
+        self.assertEqual(shot['bed'], [self.stone, self.water])
+        self.assertEqual(shot['differences'], 1)
+        self.assertEqual(shot['pair'], 1)
+        self.assertTrue(shot['bothTicked'])
+
+    def test_layer_starts_at_anchor_and_keeps_ice_above_both_versions(self):
+        _, _, run = self.trial()
+        ice = self.palette.code('minecraft:packed_ice')
+        before = self.solid.copy()
+        before[11:13] = self.water
+        before[13] = ice
+        after = before.copy()
+        after[11, 7, 8] = self.stone
+        modes = ('layer', 'water', 'bed', 'surface', 'cave')
+        details = [(mode, 781, 8, -5, 7, mode) for mode in modes]
+        chosen = {}
+        make.add_details(details, [self.survey(before), self.survey(after)], {(0, 0)}, [run, run], 0, chosen)
+        layer, water, bed, surface, cave = [item[1] for item in chosen.values()]
+        self.assertEqual((layer['x'], layer['z'], layer['floors']), (8, 7, [-5, -5]))
+        self.assertEqual(layer['bed'], [self.water, self.stone])
+        self.assertEqual(layer['cut'], -5)
+        self.assertEqual(layer['detail'], 'layer')
+        self.assertFalse(layer['cave'])
+        self.assertGreaterEqual(layer['y1'], -3)
+        for shot in (water, bed, surface):
+            self.assertEqual(shot['cut'], shot['y1'])
+            self.assertEqual(shot['data'], layer['data'])
+        self.assertEqual(cave['cut'], -3)
+        for encoded in layer['data']:
+            pairs = np.frombuffer(base64.b64decode(encoded), dtype='<u2').reshape(-1, 2)
+            blocks = np.repeat(pairs[:, 0], pairs[:, 1]).reshape(-1, layer['size'], layer['size'])
+            self.assertEqual(blocks[-3-layer['y0'], 7-layer['z0'], 8-layer['x0']], ice)
 
     def test_focus_uses_submerged_ground_and_open_cave_in_six(self):
         before, after = self.solid.copy(), self.solid.copy()

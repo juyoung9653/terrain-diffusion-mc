@@ -3,6 +3,19 @@ gradle.projectsEvaluated {
     if (neo == null) return
     def argsMap = gradle.rootProject.properties
     neo.sourceSets.main.java.srcDir(new File(gradle.rootProject.rootDir, 'tools/river_planner/surface/java'))
+    def habitatTrace = argsMap['tdProbe.habitatTrace'] == 'true'
+    if (habitatTrace) {
+        // Keep the unrelated Streams server listeners out of this source set.
+        def traces = new File(gradle.rootProject.rootDir, 'tools/streams_probe')
+        neo.tasks.named('compileJava') {
+            source(neo.fileTree(new File(traces, 'java')) {
+                include '**/IceWriteTrace.java', '**/*IceTraceMixin.java', '**/Habitat*.java'
+            })
+        }
+        neo.tasks.named('processResources') {
+            from(new File(traces, 'resources/td-ice-trace.mixins.json'))
+        }
+    }
     neo.extensions.getByName('neoForge').runs.named('server') {
         gameDirectory = neo.file(argsMap['tdSurfaceDir'])
     }
@@ -10,6 +23,13 @@ gradle.projectsEvaluated {
         args 'nogui'
         maxHeapSize = '8G'
         systemProperty 'td.surfaceAudit', argsMap['tdSurfaceAudit']
+        if (habitatTrace) {
+            args '--mixin', 'td-ice-trace.mixins.json'
+            systemProperty 'td.streamsProbe.habitatTrace', 'true'
+            systemProperty 'td.inference.requestTelemetry', 'true'
+            systemProperty 'td.habitatWatch', argsMap['tdHabitatWatch']
+            if (argsMap['tdHabitatSoil'] == 'true') systemProperty 'td.habitatSoil', 'true'
+        }
         if (argsMap['tdSurfaceWindow']) {
             systemProperty 'td.surfaceWindow', argsMap['tdSurfaceWindow']
             systemProperty 'td.surfaceReverse', argsMap['tdSurfaceReverse']

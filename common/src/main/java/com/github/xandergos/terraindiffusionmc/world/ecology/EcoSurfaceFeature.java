@@ -8,6 +8,7 @@ import com.github.xandergos.terraindiffusionmc.pipeline.ShoreClassifier;
 import com.github.xandergos.terraindiffusionmc.pipeline.WetlandEcology;
 import com.github.xandergos.terraindiffusionmc.world.WorldScaleManager;
 import com.github.xandergos.terraindiffusionmc.world.Realism;
+import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSource;
 import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSources;
 import com.github.xandergos.terraindiffusionmc.world.structure.StructurePieceOccupancy;
 import net.minecraft.core.BlockPos;
@@ -63,10 +64,15 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
         var source = reliefScale > 0 ? TerrainDiffusionBiomeSources.find(generator.getBiomeSource()) : null;
         boolean independent = source != null && source.independentBiomes();
         int naturalProfile = independent ? source.naturalTerrainProfile() : 0;
+        int habitatRevision = independent ? source.habitatRevision() : 0;
+        boolean habitats = habitatRevision >= 1;
+        boolean tracing = HabitatTrace.enabled();
+        var pattern = tracing ? new FeatureEcologyMath.SoilTrace() : null;
         int startX = context.origin().getX();
         int startZ = context.origin().getZ();
         BoundedSurfaceSampler boundarySamples = new BoundedSurfaceSampler();
         NaturalEcology.PlannedWaterLevels plannedWater = NaturalEcology.plannedWaterLevels(generator);
+        var water = plannedWater == null ? null : new FeatureEcologyMath.WetlandSearch(plannedWater::levelAt);
         // Wetland water is now shaped with the terrain density before carvers and
         // surface generation. Do not add post-surface single-chunk pools here:
         // they cannot cross a chunk edge and make a biome-sized water table look
@@ -92,18 +98,22 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
                 int topY = level.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, x, z) - 1;
                 int surfaceY = level.getHeight(Heightmap.Types.WORLD_SURFACE_WG, x, z) - 1;
                 BlockPos top = new BlockPos(x, topY, z);
+                boolean trace = tracing && HabitatTrace.watches(x, z);
+                if (trace) HabitatTrace.record(x, topY, z, "soil.before", level.getBlockState(top)
+                        + " above=" + level.getBlockState(top.above()) + " surfaceY=" + surfaceY);
                 boolean waterCover = surfaceWaterCover(level, top, surfaceY);
                 if (!level.getFluidState(top).isEmpty()) continue;
                 NaturalEcology.SurfaceSample surfaceSample = NaturalEcology.reliefSample(generator, x, z, reliefScale);
                 if (surfaceSample == null) continue;
                 EcologyClassifier.Sample sample = surfaceSample.climate();
                 int localWaterLevel = plannedWater == null ? 0 : plannedWater.levelAt(x, z);
-                FreshwaterWetlandShoulder shoulder = !waterCover && localWaterLevel == 0
-                        && plannedWater != null && sample.marineInfluence() < .35F && sample.slope() <= .35F
-                        && isNaturalWetlandSedimentSoil(level.getBlockState(top))
-                        ? freshwaterWetlandShoulder(plannedWater, x, z) : FreshwaterWetlandShoulder.NONE;
-                int shoreTop = FeatureEcologyMath.freshwaterWetlandShoreTop(topY, shoulder.level(),
-                        shoulder.distance(), sample.marineInfluence(), sample.slope(),
+                if (water != null) water.reset(x, z, localWaterLevel);
+                boolean checkBank = !waterCover && localWaterLevel == 0
+                        && water != null && sample.marineInfluence() < .35F && sample.slope() <= .35F
+                        && isNaturalWetlandSedimentSoil(level.getBlockState(top));
+                int shoulder = checkBank ? water.shoulder() : 0;
+                int shoreTop = FeatureEcologyMath.freshwaterWetlandShoreTop(topY, shoulder,
+                        shoulder == 0 ? 0 : water.distance(), sample.marineInfluence(), sample.slope(),
                         FeatureEcologyMath.broadPatch(level.getSeed(), x, z, 5));
                 if (shoreTop < topY && lowerFreshwaterWetlandShore(level, x, z, shoreTop, topY,
                         level.getBlockState(top), protectedStructurePieces)) {
@@ -135,6 +145,13 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
                 boolean riverOverlay = com.github.xandergos.terraindiffusionmc.world.river.WorldNaturalRiverState.version(level.getLevel()) >= 10
                         && surfaceSample.terrainBiomeId() == 0 && sample.biomeId() != 0
                         && level.getBiome(top).is(net.minecraft.tags.BiomeTags.IS_RIVER);
+                boolean traceSoil = tracing && HabitatTrace.watchesSoil(x, z);
+                float exposure = (trace || traceSoil) && source != null && source.ecologyShowcase().isEmpty()
+                        ? NaturalEcology.sampleOpenWaterFraction(generator, x, z) : 0F;
+                if (trace) HabitatTrace.record(x, topY, z, "soil.local", currentBiome + " " + sample
+                        + " terrain=" + surfaceSample.terrainBiomeId() + " openWater=" + exposure
+                        + " localWater=" + localWaterLevel + " bank=" + shoulder
+                        + " distance=" + (water == null ? 0 : water.distance()));
                 if (surfaceY > topY && !wetlandBiome && !modeledWetlandWater) continue;
                 if (surfaceY > topY && !waterCover) continue;
                 BlockState surface = level.getBlockState(top);
@@ -175,6 +192,7 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
                 }
                 if (upland && WeatheredSurface.rock(surface)) {
                     changed |= WeatheredSurface.shape(level, top, surfaceSample, reliefScale, protectedStructurePieces, false, naturalProfile);
+                    if (trace) HabitatTrace.record(x, topY, z, "soil.weathered", level.getBlockState(top).toString());
                     continue;
                 }
                 if (!isExposedSoil(surface, true)) continue;
@@ -194,7 +212,10 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
                         : (dryShore || dryOriginalLandBeach) ? FeatureEcologyMath.SurfaceMaterial.SAND
                         : FeatureEcologyMath.surfaceMaterial(
                         sample.temperature(), sample.moisture(), sample.slope(), sample.treeCover(), surfaceSample.elevation(),
-                        level.getSeed(), x, z, WorldScaleManager.getCurrentScale());
+                        level.getSeed(), x, z, WorldScaleManager.getCurrentScale(), pattern);
+                var firstPalette = material;
+                if (trace) HabitatTrace.record(x, topY, z, "soil.palette", material + " " + sample + " pattern="
+                        + (dryGravelShore || dryShore || dryOriginalLandBeach ? "shore" : pattern.soil));
                 // The base terrain owns the coast shape.  Only remove a dry, one-cell
                 // turf finger when its already-painted horizontal contact says it is
                 // surrounded by the mineral apron.  This deliberately excludes water,
@@ -215,12 +236,48 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
                 if (nearbyWaterLevel <= 0 && plannedWater != null
                         && (wetlandBiome || FeatureEcologyMath.wetlandSedimentCore(
                         wetland.freshwaterSwamp(), wetland.mangrove(), sample.wetness(), sample.slope())))
-                    nearbyWaterLevel = plannedWater.nearestLevel(x, z, 8);
+                    nearbyWaterLevel = habitats ? water.nearest() : plannedWater.nearestLevel(x, z, 8);
                 FeatureEcologyMath.PlannedWetlandMargin wetlandMargin =
                         FeatureEcologyMath.plannedWetlandMargin(topY, nearbyWaterLevel);
                 boolean preserveMineralShore = surface.is(Blocks.SAND)
                         || material == FeatureEcologyMath.SurfaceMaterial.SAND
                         || dryShore || dryGravelShore;
+                String comparison = null;
+                if (traceSoil
+                        && (wetlandBiome || currentBiome != null && currentBiome.getPath().equals("ecology/reed_marsh")
+                        || surfaceSample.climate().moisture() < .42f || dryShore || dryOriginalLandBeach)) {
+                    var local = surfaceSample.climate();
+                    boolean ground = surfaceY == topY && !waterCover
+                            && (surface.is(Blocks.GRASS_BLOCK) || surface.is(Blocks.DIRT))
+                            && level.getBlockState(top.above()).isAir();
+                    boolean protectedTop = intersectsStructureEnvelope(protectedStructurePieces, top);
+                    boolean dry = independent && upland && ground && !protectedTop && nearbyWaterLevel == 0
+                            && surfaceSample.terrainBiomeId() == 0 && wetland.total() < .05f
+                            && WetlandEcology.weights(local).total() < .05f && local.moisture() < .38f;
+                    comparison = "land biome=" + currentBiome + " terrain=" + surfaceSample.terrainBiomeId()
+                            + " id=" + local.biomeId() + " elevation=" + surfaceSample.elevation()
+                            + " t=" + local.temperature() + " m=" + local.moisture()
+                            + " slope=" + local.slope() + " trees=" + local.treeCover()
+                            + " exposure=" + exposure + " wet=" + local.wetness()
+                            + " dt=" + sample.temperature() + " dm=" + sample.moisture()
+                            + " dtrees=" + sample.treeCover() + " donor=" + (sample != local)
+                            + " soil=" + (dryShore || dryGravelShore || dryOriginalLandBeach ? "shore" : pattern.soil)
+                            + " before=" + BuiltInRegistries.BLOCK.getKey(surface.getBlock())
+                            + " base=" + firstPalette + " rim=" + material + " dry=" + dry + " protected=" + protectedTop
+                            + " support=" + (dry && traceSandSupport(level, top, protectedStructurePieces))
+                            + " water=" + nearbyWaterLevel + " localWater=" + localWaterLevel + " bank=" + checkBank
+                            + (water == null ? "" : water.observedPlan());
+                    if (dry) {
+                        var terrain = surfaceSample.trace();
+                        comparison += " marine=" + local.marineInfluence()
+                                + " erosion=" + terrain.erosion() + " slide=" + terrain.slide()
+                                + " sediment=" + terrain.sediment() + " coarse=" + terrain.coarse()
+                                + " below=" + BuiltInRegistries.BLOCK.getKey(level.getBlockState(top.below()).getBlock())
+                                + " protectedBelow=" + intersectsStructureEnvelope(protectedStructurePieces, top.below());
+                    }
+                    if (protectedTop && !(wetlandMargin == FeatureEcologyMath.PlannedWetlandMargin.MUD && !preserveMineralShore))
+                        HabitatTrace.record(x, topY, z, "soil.compare", comparison + " skip=protected");
+                }
                 if (wetlandMargin == FeatureEcologyMath.PlannedWetlandMargin.MUD && !preserveMineralShore) {
                     // Dry wetland cores remain mud.  This happens before the
                     // climate palette so coastal mud reaches mineral sand without
@@ -233,10 +290,12 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
                     if (intersectsStructureEnvelope(protectedStructurePieces, top)) continue;
                     if (material == FeatureEcologyMath.SurfaceMaterial.SAND) {
                         changed |= placeSupportedSand(level, top, allowImmersiveWeatheringSandySoil);
+                        if (trace) HabitatTrace.record(x, topY, z, "soil.placed", material + " actual=" + level.getBlockState(top));
                         if (upland && nearbyWaterLevel == 0 && sample.marineInfluence() < .05f)
                             changed |= WeatheredSurface.shape(level, top, surfaceSample, reliefScale, protectedStructurePieces, false, naturalProfile);
                     } else if (dryGravelShore) {
                         changed |= placeSupportedMineral(level, top, Blocks.GRAVEL.defaultBlockState(), Blocks.STONE.defaultBlockState());
+                        if (trace) HabitatTrace.record(x, topY, z, "soil.placed", material + " actual=" + level.getBlockState(top));
                     } else {
                         if (independent && upland && nearbyWaterLevel == 0 && wetland.total() < .05f
                                 && surfaceSample.terrainBiomeId() == 0 && material == FeatureEcologyMath.SurfaceMaterial.GRASS) {
@@ -249,6 +308,18 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
                                             stand.patch(), level.getSeed(), x, z, reliefScale);
                             }
                         }
+                        // Authorize the original cap before the palette replaces it.
+                        // Reuse the bank search, without changing the water level used
+                        // by forest soil, weathering or subsequent vegetation.
+                        float deficit = 0;
+                        if (habitatRevision == TerrainDiffusionBiomeSource.DRYLAND_HABITAT_REVISION
+                                && upland && nearbyWaterLevel == 0
+                                && surfaceSample.terrainBiomeId() == 0 && checkBank && water.distance() == 0
+                                && material == FeatureEcologyMath.SurfaceMaterial.GRASS
+                                && (surface.is(Blocks.GRASS_BLOCK) || surface.is(Blocks.DIRT))) {
+                            deficit = DrylandSoil.deficit(surfaceSample.climate(), sample);
+                        }
+                        if (comparison != null) comparison += " stand=" + material + " deficit=" + deficit;
                         BlockState target = switch (material) {
                             case COARSE_DIRT -> Blocks.COARSE_DIRT.defaultBlockState();
                             case PODZOL -> Blocks.PODZOL.defaultBlockState();
@@ -257,16 +328,22 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
                             default -> Blocks.GRASS_BLOCK.defaultBlockState();
                         };
                         changed |= replace(level, top, target);
+                        if (trace) HabitatTrace.record(x, topY, z, "soil.placed", material + " actual=" + level.getBlockState(top));
                         if (upland && !preserveMineralShore && nearbyWaterLevel == 0)
                             changed |= WeatheredSurface.shape(level, top, surfaceSample, reliefScale,
-                                    protectedStructurePieces, independent, naturalProfile);
+                                    protectedStructurePieces, independent, naturalProfile, deficit, plannedWater);
                     }
                 }
+                if (trace) HabitatTrace.record(x, topY, z, "soil.weathered", level.getBlockState(top)
+                        + " chosen=" + material + " water=" + nearbyWaterLevel + " wetland=" + wetland.total());
+                if (comparison != null) HabitatTrace.record(x, topY, z, "soil.compare",
+                        comparison + " chosen=" + material + " after="
+                        + BuiltInRegistries.BLOCK.getKey(level.getBlockState(top).getBlock()));
                 // A neighbouring patch can arrive before this chunk paints its soil.
                 // Use the same shaped-water factor as the later native Greeneries writer.
                 if (GreeneriesSoilPolicy.nativeWorldgenPolicyEnabled()) {
                     int coverWaterLevel = nearbyWaterLevel > 0 || plannedWater == null
-                            ? nearbyWaterLevel : plannedWater.nearestLevel(x, z, 8);
+                            ? nearbyWaterLevel : habitats ? water.nearest() : plannedWater.nearestLevel(x, z, 8);
                     float chance = GreeneriesSoilPolicy.acceptance(level.getBlockState(top))
                             * FeatureEcologyMath.coldGroundcoverAcceptance(surfaceSample.climate().temperature())
                             * FeatureEcologyMath.plannedWetlandGroundcoverFactor(topY, coverWaterLevel);
@@ -354,35 +431,6 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
         return id != null && id.getNamespace().equals(TerrainDiffusionLifecycle.MOD_ID)
                 && (id.getPath().equals("ecology/freshwater_swamp")
                 || id.getPath().equals("ecology/mangrove_swamp"));
-    }
-
-    /**
-     * Finds the closest planned freshwater cells in a bounded dry-side band.
-     * The plan and climate samples are canonical provider data, not live blocks,
-     * so the result is invariant to feature and neighbouring-chunk generation order.
-     */
-    private static FreshwaterWetlandShoulder freshwaterWetlandShoulder(
-            NaturalEcology.PlannedWaterLevels plannedWater, int x, int z) {
-        for (int distance = 1; distance <= 4; distance++) {
-            int level = 0;
-            for (int dx = -distance; dx <= distance; dx++) {
-                int dz = distance - Math.abs(dx);
-                for (int side = 1; side >= (dz == 0 ? 1 : -1); side -= 2) {
-                    int next = plannedWater.levelAt(x + dx, z + side * dz);
-                    if (next == 0) continue;
-                    // Tidal plans use sea level (63). Never cut the divide
-                    // between competing water planes at the same distance.
-                    if (next <= 63 || (level != 0 && level != next)) return FreshwaterWetlandShoulder.NONE;
-                    level = next;
-                }
-            }
-            if (level != 0) return new FreshwaterWetlandShoulder(level, distance);
-        }
-        return FreshwaterWetlandShoulder.NONE;
-    }
-
-    private record FreshwaterWetlandShoulder(int level, int distance) {
-        private static final FreshwaterWetlandShoulder NONE = new FreshwaterWetlandShoulder(0, 0);
     }
 
     /** Removes only a short exposed natural-soil wall above the dry rim. */
@@ -477,6 +525,16 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
                     data.ecology.terrainBiomeId(localX, localZ), data.heightmap[localZ][localX],
                     data.ecology.snowRetention(localX, localZ));
         }
+    }
+
+    /** Observation only. Do not project a sand layer across a protected cell or an unstable floor. */
+    private static boolean traceSandSupport(WorldGenLevel level, BlockPos top, List<StructureProtection> pieces) {
+        if (intersectsStructureEnvelope(pieces, top.below()) || intersectsStructureEnvelope(pieces, top.below(2)))
+            return false;
+        BlockPos cursor = top;
+        for (int i = 0; i < 3 && isExposedSoil(level.getBlockState(cursor))
+                && level.getFluidState(cursor).isEmpty(); i++) cursor = cursor.below();
+        return level.getBlockState(cursor).isFaceSturdy(level, cursor, Direction.UP);
     }
 
     private static boolean placeSupportedSand(WorldGenLevel level, BlockPos top,

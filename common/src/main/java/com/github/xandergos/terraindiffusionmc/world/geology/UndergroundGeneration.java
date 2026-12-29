@@ -6,6 +6,7 @@ import com.github.xandergos.terraindiffusionmc.pipeline.WorldPipelineModelConfig
 import com.github.xandergos.terraindiffusionmc.world.Realism;
 import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSources;
 import com.github.xandergos.terraindiffusionmc.world.WorldScaleManager;
+import com.github.xandergos.terraindiffusionmc.world.ecology.HabitatTrace;
 import com.github.xandergos.terraindiffusionmc.world.river.SurfaceLakes;
 import com.github.xandergos.terraindiffusionmc.world.river.SurfaceRiverService;
 import net.minecraft.core.BlockPos;
@@ -99,6 +100,7 @@ public final class UndergroundGeneration {
         float resolution = realistic ? WorldPipelineModelConfig.nativeResolution() / scale : 0;
         LocalTerrainProvider.HeightmapData tile = null;
         int originX = 0, originZ = 0;
+        boolean traceCaves = realistic && HabitatTrace.enabled();
         for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
             int worldX = startX + x, worldZ = startZ + z;
             int ground = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, x, z);
@@ -112,7 +114,12 @@ public final class UndergroundGeneration {
             }
             RockColumn beds = realistic && ground > GeologyModel.SEA_LEVEL
                     ? new RockColumn(region.getSeed(), worldX, worldZ, scale, resolution, minY, regional) : null;
-            var column = realistic ? climateColumn(geology, tile, originX, originZ, region.getSeed(), scale, worldX, worldZ, ground, beds, lakes)
+            int watchY = traceCaves ? HabitatTrace.caveY(worldX, worldZ) : Integer.MIN_VALUE;
+            BlockPos watch = watchY >= minY && watchY < chunk.getMaxBuildHeight()
+                    ? new BlockPos(worldX, watchY, worldZ) : null;
+            if (watch != null) HabitatTrace.record(worldX, watchY, worldZ, "cave.afterNative",
+                    chunk.getBlockState(watch) + " ground=" + ground + " first=" + (minY + 6) + " last=" + top);
+            var column = realistic ? climateColumn(geology, tile, originX, originZ, region.getSeed(), scale, worldX, worldZ, ground, beds, lakes, watch)
                     : geology.column(worldX, worldZ, ground);
             List<BoundingBox> columnPieces = protectedPieces.isEmpty() ? List.of() : protectedPieces.stream()
                     .filter(b -> worldX >= b.minX() && worldX <= b.maxX()
@@ -150,6 +157,8 @@ public final class UndergroundGeneration {
                 BlockState state = material(beds.host(y));
                 if (!state.is(Blocks.STONE)) chunk.setBlockState(pos, state, false);
             }
+            if (watch != null) HabitatTrace.record(worldX, watchY, worldZ, "cave.afterGeology",
+                    chunk.getBlockState(watch) + " protected=" + protectedAt(columnPieces, watchY));
         }
     }
 
@@ -175,21 +184,26 @@ public final class UndergroundGeneration {
         RockColumn beds = ground > GeologyModel.SEA_LEVEL
                 ? new RockColumn(seed, x, z, scale, WorldPipelineModelConfig.nativeResolution() / scale,
                         geology.floor(), regional) : null;
-        return climateColumn(geology, tile, originX, originZ, seed, scale, x, z, ground, beds, SurfaceLakes.EMPTY);
+        return climateColumn(geology, tile, originX, originZ, seed, scale, x, z, ground, beds, SurfaceLakes.EMPTY, null);
     }
 
     private static GeologyModel.Column climateColumn(GeologyModel geology, LocalTerrainProvider.HeightmapData tile,
                                                       int originX, int originZ,
                                                       long seed, int scale, int x, int z, int ground, RockColumn beds,
-                                                      SurfaceLakes lakes) {
+                                                      SurfaceLakes lakes, BlockPos watch) {
         var climate = tile.ecology.sample(x - originX, z - originZ);
         float elevation = tile.heightmap[z - originZ][x - originX];
         // Undo the classifier's moisture normalization to estimate effective rainfall after drainage.
         float rain = climate.moisture() * (500 + 20 * Math.max(0, climate.temperature()));
         float depth = RealisticTerrain.waterTableDepthMeters(seed, Math.floorDiv(x, scale), Math.floorDiv(z, scale),
                 elevation, climate.slope(), climate.temperature(), rain);
-        depth = lakes.rechargedDepth(x, z, depth);
-        return geology.column(x, z, ground, climate.temperature(), depth, beds == null ? null : beds::host);
+        float recharged = lakes.rechargedDepth(x, z, depth);
+        var column = geology.column(x, z, ground, climate.temperature(), recharged, beds == null ? null : beds::host);
+        if (watch != null) HabitatTrace.record(x, watch.getY(), z, "cave.plan",
+                "depthMetres=" + depth + " waterY=" + geology.caveSite(x, z, ground, depth).waterY()
+                + " rechargedMetres=" + recharged + " finalWaterY=" + column.waterY()
+                + " cavity=" + column.cavity(watch.getY()));
+        return column;
     }
 
     static List<BoundingBox> protectedPieces(StructureManager structures, ChunkAccess chunk) {

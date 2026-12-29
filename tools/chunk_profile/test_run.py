@@ -453,6 +453,56 @@ class TdSurfaceRiverFixtureTest(unittest.TestCase):
         with patch.object(RUN.launch, 'NEO', RUN.PREVIEW_NEO):
             self._prepare_copy(True, 1)
 
+    def test_independent_clone_keeps_profile_five(self):
+        with patch.object(RUN.launch, 'NEO', RUN.PREVIEW_NEO):
+            self._prepare_copy(True, 5)
+
+    def test_independent_clone_keeps_profile_six_default(self):
+        with patch.object(RUN.launch, 'NEO', RUN.PREVIEW_NEO):
+            self._prepare_copy(True, 6)
+
+    def test_independent_clone_verifies_saved_revision(self):
+        with patch.object(RUN.launch, 'NEO', RUN.PREVIEW_NEO):
+            self._prepare_copy(True, 6, 1)
+
+    def test_existing_profile_and_explicit_zero_tags_are_updated_in_place(self):
+        for profile in range(1, 7):
+            fields = {RUN.BIOME_SOURCE: (10, 0, 32, None),
+                      RUN.BIOME_SOURCE + ('type',): (8, 1, 2, RUN.independent.EXPECTED['type']),
+                      RUN.BIOME_SOURCE + ('natural_biomes',): (1, 3, 4, 1),
+                      RUN.BIOME_PROFILE: (3, 8, 12, profile), RUN.HABITAT_REVISION: (3, 24, 28, 0)}
+            self.assertEqual(RUN._profile_edit(fields, 6), (8, 12, struct.pack('>i', 6)))
+            self.assertEqual(RUN._biome_int_edit(fields, RUN.HABITAT_REVISION, 1), (24, 28, struct.pack('>i', 1)))
+
+    def test_habitat_revision_requires_explicit_opt_in_with_independent_default_profile(self):
+        base = ['run.py', 'prepare', 'fixture', '--plan', '--world', 'example', '--td-surface-rivers',
+                '--without-streams', '--td-jar', str(self.candidate), '--realism-preview',
+                '--independent-biomes', '--independent-companion', 'family.jar']
+        for flags, expected in (([], 0), (['--habitat-revision', '1'], 1), (['--habitat-revision', '2'], 2)):
+            with patch.object(RUN.sys, 'argv', [*base, *flags]), patch.object(RUN, 'prepare') as prepare:
+                RUN.main()
+                self.assertEqual(prepare.call_args.args[0].habitat_revision, expected)
+
+    def test_habitat_revision_rejects_unsupported_inputs(self):
+        for profile, independent, revision in ((5, True, 1), (6, False, 1), (6, True, True), (6, True, 3), (5, True, 2), (6, False, 2)):
+            with self.subTest(profile=profile, independent=independent, revision=revision), self.assertRaises(RuntimeError):
+                RUN._habitat_revision(dict(biome_profile=profile, independent_biomes=independent,
+                                           habitat_revision=revision))
+        self.args.habitat_revision = 1
+        with self.assertRaisesRegex(RuntimeError, 'does not support habitat_revision'):
+            RUN._td_surface_setup(self.args, self.source, self.source_world)
+        with zipfile.ZipFile(self.candidate, 'a') as jar:
+            jar.writestr('com/github/xandergos/terraindiffusionmc/world/TerrainDiffusionBiomeSource.class',
+                         b'habitat_revision')
+        for tag, revision, error in ((self.tag(8, 'ecology_showcase', b'\x00\x01x'), 1, 'ecology_showcase'),
+                                     (self.tag(3, 'habitat_revision', struct.pack('>i', 1)), 0, 'original world')):
+            for name in reversed(RUN.BIOME_SOURCE):
+                tag = self.compound(name, tag)
+            self.write_nbt(self.source_world / 'level.dat', tag)
+            self.args.habitat_revision = revision
+            with self.assertRaisesRegex(RuntimeError, error):
+                RUN._td_surface_setup(self.args, self.source, self.source_world)
+
     def test_river_preview_marker_does_not_enable_realism(self):
         marker = self.source_world / 'data/terrain_diffusion_river_preview.dat'
         self.write_nbt(marker, self.compound('data', self.tag(1, 'enabled', b'\x00')))
@@ -461,7 +511,7 @@ class TdSurfaceRiverFixtureTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'without enabled river preview'):
             RUN._td_surface_setup(self.args, self.source, self.source_world)
 
-    def _prepare_copy(self, preview, profile=None):
+    def _prepare_copy(self, preview, profile=None, revision=0):
         mods = self.source / 'mods'
         mods.mkdir()
         td = mods / 'terrain-diffusion-mc-installed.jar'
@@ -486,7 +536,27 @@ class TdSurfaceRiverFixtureTest(unittest.TestCase):
         (self.source_world / RUN.RIVER_MARKERS[0]).write_bytes(self.natural.read_bytes())
         for name in ('region', 'streamsreflowing', RUN.TD_SURFACE_CACHE):
             (self.source_world / name).mkdir()
+        (self.source_world / 'region/r.0.0.mca').write_bytes(b'original chunks')
         (self.source_world / RUN.RIVER_MARKERS[1]).write_text('old marker', encoding='utf-8')
+        standalone = profile in (5, 6)
+        family = None
+        if standalone:
+            family = dict(file='mods/other.jar', path=str(other),
+                          original=dict(sha256=RUN.launch.sha256(other), bytes=other.stat().st_size))
+            family['staged'] = family['original']
+            with zipfile.ZipFile(mods / 'Terralith_fixture.jar', 'w') as jar:
+                jar.writestr('META-INF/neoforge.mods.toml', '[[mods]]\nmodId="terralith"')
+            pack = self.source / RUN.independent.ZIP
+            pack.parent.mkdir(parents=True)
+            presets = ROOT / 'neoforge/src/main/resources/compat'
+            key = RUN.independent.PRESET
+            with zipfile.ZipFile(pack, 'w') as jar:
+                jar.write(presets / 'td_realism' / key, key)
+            with zipfile.ZipFile(self.candidate, 'a') as jar:
+                jar.write(presets / 'td_independent' / key, 'compat/td_independent/' + key)
+                for name in ('world/TerrainDiffusionBiomeSource', 'pipeline/RealisticTerrain$TerrainTrace',
+                             'pipeline/RegionalStrata', 'world/ecology/CanopyPolicy$Crown', 'world/river/SurfaceLakes$Fill$Cut'):
+                    jar.writestr('com/github/xandergos/terraindiffusionmc/' + name + '.class', b'habitat_revision')
         if preview:
             removed = removed.rename(removed.with_suffix('.jar.disabled'))
             with zipfile.ZipFile(self.candidate, 'a') as archive:
@@ -495,10 +565,13 @@ class TdSurfaceRiverFixtureTest(unittest.TestCase):
                 archive.writestr('com/github/xandergos/terraindiffusionmc/world/river/SurfaceLakes.class', b'v10')
             source_id = b'terrain-diffusion-mc:terrain_diffusion'
             nbt = self.compound('biome_source', self.tag(8, 'type', struct.pack('>H', len(source_id)) + source_id),
-                                self.tag(1, 'natural_biomes', b'\x01'))
+                                self.tag(1, 'natural_biomes', b'\x01'), self.tag(1, 'terralith', b'\x01'))
+            pack_id = RUN.independent.OLD_ZIP.encode()
+            packs = self.compound('DataPacks', self.tag(9, 'Enabled', struct.pack('>BIH', 8, 1, len(pack_id)) + pack_id),
+                                  self.tag(9, 'Disabled', struct.pack('>BI', 8, 0)))
             dims = self.compound('dimensions', self.compound('minecraft:overworld', self.compound('generator', nbt)))
             self.write_nbt(self.source_world / 'level.dat',
-                           self.compound('Data', self.tag(1, 'initialized', b'\x01'),
+                           self.compound('Data', packs, self.tag(1, 'initialized', b'\x01'),
                                          self.compound('WorldGenSettings', dims,
                                                        self.tag(1, 'generate_features', b'\x01'),
                                                        self.tag(4, 'seed', struct.pack('>q', 17)))))
@@ -507,9 +580,11 @@ class TdSurfaceRiverFixtureTest(unittest.TestCase):
         original = {path: path.read_bytes() for path in self.source.rglob('*') if path.is_file()}
         args = argparse.Namespace(**vars(self.args), name='prepared', world=self.source_world.name,
                                   realism_preview=preview, preview_profile=profile,
+                                  independent_biomes=standalone, habitat_revision=revision,
                                   td_surface_rivers=True, decoder_fp16=None, decoder_precision=None, no_shaders=False)
         with (patch.object(RUN, 'WORK', self.root), patch.object(RUN, 'manifest_root', None),
               patch.object(RUN.launch, 'DEFAULT_INSTANCE', self.source),
+              patch.object(RUN, '_independent_companion', return_value=family),
               patch.object(RUN.launch, 'production_libraries'),
               patch.object(RUN, 'STREAMS3_SHA', RUN.launch.sha256(removed)),
               patch.object(RUN, 'require_live_inputs'), patch.object(RUN, 'active_java_workload', return_value=False)):
@@ -525,13 +600,37 @@ class TdSurfaceRiverFixtureTest(unittest.TestCase):
                 parser = RUN.helper()
                 expected = 3 if profile is None else profile
                 self.assertEqual(manifest['td_surface_rivers']['biome_profile'], expected)
-                self.assertEqual(manifest['td_surface_rivers']['version'], 10 if expected == 3 else 9)
+                self.assertEqual(manifest['td_surface_rivers']['version'], {1: 9, 3: 10, 5: 11, 6: 12}[expected])
                 self.assertIn(f'overworld biome_profile={expected}', manifest['world_edits'])
                 self.assertEqual(parser.nbt_fields(gzip.decompress(staged.read_bytes()))[RUN.BIOME_PROFILE][3], expected)
+                self.assertFalse((staged.parent / 'region').exists())
+                self.assertEqual({path: path.read_bytes() for path in self.source.rglob('*') if path.is_file()}, original)
+                fields = parser.nbt_fields(gzip.decompress(staged.read_bytes()))
+                if not revision:
+                    self.assertNotIn(RUN.HABITAT_REVISION, fields)
+                    self.assertNotIn('habitat_revision', manifest['td_surface_rivers'])
+                else:
+                    self.assertEqual(fields[RUN.HABITAT_REVISION][3], 1)
+                    self.assertEqual(manifest['td_surface_rivers']['habitat_revision'], 1)
+                    with patch.object(RUN, '_prepare', return_value=target) as prepare:
+                        RUN.reuse.materialize(RUN, argparse.Namespace(), manifest)
+                        self.assertEqual(prepare.call_args.args[0].habitat_revision, 1)
+                    directory = staged.parent / RUN.TD_SURFACE_CACHE
+                    tile = directory / '0_0/0_0/input.bin.gz'
+                    tile.parent.mkdir(parents=True)
+                    tile.touch()
+                    header = RUN.TD_SURFACE_HEADER.pack(0x54445349, 12, 17, 1, 1, 30, 6, 256, 32, 512, 1024, 0, 0)
+                    (directory / 'infinite.bin.gz').write_bytes(gzip.compress(header))
+                    receipt = RUN._td_surface_receipt(target, manifest)
+                    self.assertEqual(receipt['independent_biomes']['habitat_revision'], 1)
+                    parser.patch_nbt(staged, {RUN.HABITAT_REVISION: 0})
+                    with self.assertRaisesRegex(ValueError, 'saved biome source'):
+                        RUN._td_surface_receipt(target, manifest)
+                if standalone:
+                    return
                 parser.patch_nbt(staged, {RUN.BIOME_PROFILE: 2})
                 with self.assertRaisesRegex(RuntimeError, f'biome_profile {expected}'):
                     RUN._verify_td_surface_inputs(target, manifest)
-                self.assertEqual({path: path.read_bytes() for path in self.source.rglob('*') if path.is_file()}, original)
                 return
         manifest = json.loads((target / 'input-manifest.json').read_text(encoding='utf-8'))
         RUN._verify_staged_streams_cache(target, manifest)
@@ -632,6 +731,9 @@ class TdSurfaceRiverFixtureTest(unittest.TestCase):
 
     def test_cli_requires_prepare_with_streams_removed_and_explicit_td_build(self):
         for case in (['prepare', 'fixture', '--td-surface-rivers'],
+                     ['prepare', 'fixture', '--habitat-revision', '1'],
+                     ['prepare', 'fixture', '--habitat-revision', '1', '--independent-biomes', '--preview-profile', '5'],
+                     ['run', 'fixture', '--habitat-revision', '1'],
                      ['run', 'fixture', '--td-surface-rivers'],
                      ['prepare', 'fixture', '--td-surface-rivers', '--td-jar', str(self.candidate)],
                      ['prepare', 'fixture', '--td-surface-rivers', '--without-streams', '--td-jar',

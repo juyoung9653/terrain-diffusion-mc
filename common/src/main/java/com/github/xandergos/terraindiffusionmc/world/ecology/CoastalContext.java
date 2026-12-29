@@ -39,7 +39,10 @@ final class CoastalContext {
         // bathymetry centred on the actual bed rather than the displaced source.
         int dx = Math.round(18 * (FeatureEcologyMath.broadPatch(seed ^ 0x53484f524558L, x, z, 28) - .5f));
         int dz = Math.round(18 * (FeatureEcologyMath.broadPatch(seed ^ 0x53484f52455aL, x, z, 28) - .5f));
-        float[] field = new float[49];
+        // Revision 2 accumulates the same 7x7 kernel in row order. Missing samples
+        // contribute zero to supply, but still count in its fixed 16 * 16 divisor.
+        float[] field = source != null && source.habitatRevision() == 2 ? null : new float[49];
+        float weighted = 0;
         float peak = 0, heights = 0, total = 0, center = 0;
         float marine = 0, rock = 0, gravel = 0;
         for (int iz = 0; iz < 7; iz++) for (int ix = 0; ix < 7; ix++) {
@@ -67,10 +70,11 @@ final class CoastalContext {
             NaturalEcology.SurfaceSample supply = surface(x + dx + (ix - 3) * 6, z + dz + (iz - 3) * 6);
             if (supply == null || supply.terrainBiomeId() != 0 || supply.climate().biomeId() == 0) continue;
             float mangrove = WetlandEcology.weights(supply.climate()).mangrove();
-            field[iz * 7 + ix] = mangrove;
+            if (field == null) weighted += FeatureEcologyMath.clamp01(mangrove) * weight;
+            else field[iz * 7 + ix] = mangrove;
             peak = Math.max(peak, mangrove);
         }
-        return new Sample(FeatureEcologyMath.coastalMangroveSupport(field), peak,
+        return new Sample(field == null ? weighted / (16F * 16F) : FeatureEcologyMath.coastalMangroveSupport(field), peak,
                 total == 0 ? 0 : heights / total - center, total == 0 ? 0 : marine / total,
                 total == 0 ? 0 : rock / total, total == 0 ? 0 : gravel / total);
     }

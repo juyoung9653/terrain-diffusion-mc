@@ -13,7 +13,7 @@
 <aside>
 <div class="groups" id="groups"></div>
 <div id="list" aria-label="바이옴 선택"></div>
-<p class="aside-help">목록의 5와 6은 같은 자리에서 해당 바이옴이 나온 설정입니다. 3D 화면에 초점을 두고 스페이스로 전환할 수 있습니다.</p>
+<p class="aside-help">목록에는 같은 자리에서 해당 바이옴이 나온 월드를 표시합니다. 3D 화면을 누르고 스페이스로 전환할 수 있습니다. ‘차이’를 켜면 달라진 블록의 윤곽이 분홍색으로 보입니다.</p>
 </aside>
 <section>
 <div class="heading">
@@ -28,14 +28,16 @@
 </div>
 <div class="controls">
 <label for="cut">표시할 최고 높이</label><input type="range" min="0" max="1" id="cut"><output id="height" for="cut"></output>
-<div class="toggles"><button id="liquid">물</button><button id="trees">식물</button><button id="mark">기준점</button></div>
+<div class="toggles"><button id="liquid">물</button><button id="trees">식물</button><button id="mark">기준점</button><button id="diff">차이</button></div>
+<div class="toggles"><button id="above">위</button><button id="angle">비스듬히</button></div>
 </div>
 <div class="sides" id="sides"></div>
 <p class="desc"><b id="coverage"></b> <span id="detail"></span></p>
 <details><summary>자료와 표시 방법</summary>
 <p id="source"></p>
-<p>목록의 숫자는 대표 지점에 해당 바이옴이 있는 설정입니다. 다른 위치에서 관찰된 결과는 달라질 수 있습니다. 미관측은 공통 완성 청크에서 표시할 지점을 찾지 못했다는 뜻입니다.</p>
+<p>목록은 각 바이옴에서 고른 한 곳을 보여 줍니다. 다른 위치의 모습은 달라질 수 있습니다. 미관측은 공통 완성 청크에서 표시할 지점을 찾지 못했다는 뜻입니다. 별도로 지정한 지점은 물이나 암석 속의 좌표도 그대로 표시합니다.</p>
 <p>100틱 표시는 기준점이 든 청크가 양쪽 모두 100틱 조사를 마쳤다는 뜻입니다. 차이는 화면 범위의 저장 블록을 비교한 값입니다. 청크 평균이나 개별 블록의 시간 변화는 측정하지 않았습니다.</p>
+<p>같은 설정으로 다시 만들어도 나무와 광물 등의 위치가 달라질 수 있습니다. 분홍색은 두 저장본이 다른 칸을 가리킵니다. 식물을 감싼 눈은 저장된 두께로 표시합니다. 감싸인 식물이나 눈 덮인 잎의 실제 게임 화면은 생략했습니다.</p>
 <p>두 설정에서 모두 완성된 청크만 읽었습니다. 지표는 나무와 물을 제외한 가장 높은 자연 지면에서, 동굴은 지붕이 있고 자연 바닥 위에 공기나 물이 있는 칸에서 바이옴을 골랐습니다. 마인크래프트 1.21.1의 위치 계산법으로 저장된 바이옴 격자를 읽었습니다.</p>
 <p>표시 범위 안의 블록을 직접 비교합니다. 색과 식물 모양은 단순화했습니다. 공기와 물은 구분해 표시하며, 마른 동굴과 물에 잠긴 동굴을 모두 포함합니다. 물과 식물을 끄면 가려진 바닥을 볼 수 있습니다. 잘린 단면은 실제 절벽이 아닙니다. 같은 바이옴 전체의 분포나 생성 원인은 이 화면만으로 판단할 수 없습니다.</p></details>
 </section>

@@ -5,6 +5,7 @@ import com.github.xandergos.terraindiffusionmc.compat.greeneries.GreeneriesPlace
 import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSource;
 import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSources;
 import com.github.xandergos.terraindiffusionmc.world.ecology.GreeneriesSoilPolicy;
+import com.github.xandergos.terraindiffusionmc.world.ecology.HabitatTrace;
 import com.github.xandergos.terraindiffusionmc.world.ecology.NaturalEcology;
 import com.github.xandergos.terraindiffusionmc.world.ecology.FeatureEcologyMath;
 import net.minecraft.core.BlockPos;
@@ -49,9 +50,16 @@ public final class LushVegetationPlacementScope {
         // range three blocks away. Do not carry TD's fallback boost across that border.
         if (!isEcologyBiome(level, pos)) return false;
         float chance = GreeneriesSoilPolicy.acceptance(level.getBlockState(pos.below()), 0.3F);
+        // This writer has no mandatory water scan. Its off-tile attempts cannot
+        // borrow the origin's temperature. Keep legacy placement and audit misses.
         var climate = NaturalEcology.cachedSurfaceSample(level.getLevel().getChunkSource().getGenerator(), pos.getX(), pos.getZ());
         if (climate != null) chance *= FeatureEcologyMath.coldGroundcoverAcceptance(climate.climate().temperature());
-        return GreeneriesSoilPolicy.acceptsColumn(level.getSeed(), pos.getX(), pos.getZ(), chance);
+        boolean accepted = GreeneriesSoilPolicy.acceptsColumn(level.getSeed(), pos.getX(), pos.getZ(), chance);
+        if (HabitatTrace.enabled() && HabitatTrace.watches(pos.getX(), pos.getZ()))
+            HabitatTrace.record(pos.getX(), pos.getY(), pos.getZ(), "plant.lush",
+                    "temperature=" + (climate == null ? "missing" : climate.climate().temperature())
+                    + " chance=" + chance + " accepted=" + accepted);
+        return accepted;
     }
 
     private static boolean isNaturalTerrainDiffusion(WorldGenLevel level) {

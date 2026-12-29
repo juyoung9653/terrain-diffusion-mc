@@ -124,6 +124,35 @@ for(const m of Object.keys(modes)){
 }
 """)
 
+    def test_habitat_pair_is_explicit_and_keeps_the_view_on_switch(self):
+        for profiles, revisions in (([6, 6], None), ([6, 6], [0, 0]), ([6, 6], [1, 0]),
+                                    ([6, 6], [0, True]), ([5, 6], [0, 1]), ([5, 5], [0, 1])):
+            with self.subTest(profiles=profiles, revisions=revisions), self.assertRaises(ValueError):
+                data = dict(fixture(), profiles=profiles)
+                if revisions is not None:
+                    data["habitatRevisions"] = revisions
+                block_view.scene(data)
+        source = dict(fixture(), profiles=[6, 6], habitatRevisions=[0, 1])
+        source["sites"]["basin"] = source["sites"]["winter"]
+        self.run_viewer(source, """
+draw();
+if(key!=='winter'||mode!=='all'||rev!==1||!$('stamp').textContent.includes('생태 개선안 · 설정 6'))
+ throw Error('habitat view');
+if($('before').textContent!=='기존 · 설정 6'||$('after').textContent!=='생태 개선안 · 설정 6')
+ throw Error('habitat labels');
+canvas.setPointerCapture=noop;
+canvas.getBoundingClientRect=()=>({left:0,top:0,width:canvas.width,height:canvas.height});
+const e={clientX:130,clientY:100,button:0,pointerId:1},startAz=az,startZoom=zoom;
+canvas.onpointerdown(e);canvas.onpointermove({...e,clientX:160});canvas.onpointerup({...e,clientX:160});
+$('plus').onclick();draw();
+if(startAz===az||startZoom===zoom)throw Error('camera controls');
+const camera=()=>JSON.stringify([key,az,tilt,zoom,px,py,state.center,state.projection]),start=camera();
+window.keydown({target:canvas,code:'Space',preventDefault:noop});draw();
+if(rev!==0||!$('stamp').textContent.includes('기존 · 설정 6')||camera()!==start)throw Error('baseline');
+$('after').onclick();draw();
+if(rev!==1||camera()!==start||!depth.some(Number.isFinite))throw Error('trial');
+""")
+
     def test_wall_mesh_preserves_gaps_water_materials_and_counts(self):
         self.run_viewer(cliff_fixture(), """
 function panels(){

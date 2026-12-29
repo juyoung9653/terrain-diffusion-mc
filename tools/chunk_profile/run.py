@@ -62,6 +62,7 @@ PREVIEW_NEO = '21.1.268'
 PREVIEW_PROFILES = (1, 3, 4, 5, 6)
 BIOME_SOURCE = ('Data', 'WorldGenSettings', 'dimensions', 'minecraft:overworld', 'generator', 'biome_source')
 BIOME_PROFILE = BIOME_SOURCE + ('biome_profile',)
+HABITAT_REVISION = BIOME_SOURCE + ('habitat_revision',)
 
 
 def save(path, obj):
@@ -365,6 +366,16 @@ def _source_world(source, name):
             max((source / 'saves').glob('*/level.dat'), key=lambda path: path.stat().st_mtime).parent)
 
 
+def _biome_int_edit(fields, path, value):
+    encoded = struct.pack('>i', value)
+    if path in fields:
+        _, start, end, _ = fields[path]
+        return start, end, encoded
+    end = fields[BIOME_SOURCE][2] - 1
+    key = path[-1].encode('ascii')
+    return end, end, struct.pack('>BH', 3, len(key)) + key + encoded
+
+
 def _profile_edit(fields, profile=3):
     """Change only the clone's TD overworld. The codec omits its default profile 1."""
     if type(profile) is not int or profile not in PREVIEW_PROFILES:
@@ -374,13 +385,18 @@ def _profile_edit(fields, profile=3):
             or fields.get(BIOME_SOURCE + ('natural_biomes',), (None,))[-1] != 1):
         raise RuntimeError('Realism preview requires an existing natural TD overworld')
     if BIOME_PROFILE in fields:
-        kind, start, end, old = fields[BIOME_PROFILE]
-        if kind != 3 or old not in (1, 2, 3, 4):
+        kind, _, _, old = fields[BIOME_PROFILE]
+        if kind != 3 or old not in (1, 2, 3, 4, 5, 6):
             raise RuntimeError('Unexpected TD biome_profile')
-        return start, end, struct.pack('>i', profile)
-    end = fields[BIOME_SOURCE][2] - 1
-    key = b'biome_profile'
-    return end, end, struct.pack('>BH', 3, len(key)) + key + struct.pack('>i', profile)
+    return _biome_int_edit(fields, BIOME_PROFILE, profile)
+
+
+def _habitat_revision(setup):
+    revision = setup.get('habitat_revision', 0)
+    if (type(revision) is not int or revision not in (0, 1, 2)
+            or revision and (setup.get('biome_profile') != 6 or not setup.get('independent_biomes'))):
+        raise RuntimeError('A habitat revision requires an independent profile 6 preview')
+    return revision
 
 
 def _disabled_streams(source):
@@ -431,6 +447,12 @@ def _td_surface_setup(args, source, world):
     with zipfile.ZipFile(replacement) as archive:
         river = 'com/github/xandergos/terraindiffusionmc/world/river/'
         classes = set(archive.namelist())
+        revision = getattr(args, 'habitat_revision', 0)
+        biome_class = 'com/github/xandergos/terraindiffusionmc/world/TerrainDiffusionBiomeSource.class'
+        if revision and (biome_class not in classes or b'habitat_revision' not in archive.read(biome_class)):
+            raise RuntimeError('The selected TD build does not support habitat_revision')
+        if revision == 2 and b'DRYLAND_HABITAT_REVISION' not in archive.read(biome_class):
+            raise RuntimeError('The selected TD build does not support habitat_revision=2')
         realism_preview = getattr(args, 'realism_preview', False)
         if realism_preview and 'com/github/xandergos/terraindiffusionmc/world/Realism.class' not in classes:
             raise RuntimeError('Realism preview requires a TD build supporting biome_profile 3')
@@ -453,6 +475,11 @@ def _td_surface_setup(args, source, world):
             version = 3
     parser = helper()
     level = parser.nbt_fields(gzip.decompress((world / 'level.dat').read_bytes()))
+    kind, _, _, saved_revision = level.get(HABITAT_REVISION, (3, None, None, 0))
+    if kind != 3 or saved_revision != 0:
+        raise RuntimeError('Expected an original world without an active habitat_revision')
+    if revision and level.get(BIOME_SOURCE + ('ecology_showcase',), ('',))[-1] != '':
+        raise RuntimeError('habitat_revision cannot be enabled for an ecology_showcase world')
     if realism_preview:
         profile = getattr(args, 'preview_profile', None)
         if profile is None:
@@ -489,15 +516,19 @@ def _td_surface_setup(args, source, world):
         river_enabled = parser.nbt_fields(gzip.decompress(preview_path.read_bytes())).get(('data', 'enabled'))
         if river_enabled is not None and (river_enabled[0] != 1 or river_enabled[3] != 0):
             raise RuntimeError('TD surface rivers require a source world without enabled river preview')
-    return {'version': version, 'mode': 'infinite', 'activation': 'fresh-jvm', 'initial_river_cache': 'empty',
-            'generate_features': features[3], 'excluded_paths': list(TD_SURFACE_EXCLUDED),
-            'source_td_surface_cache': (world / TD_SURFACE_CACHE).exists(),
-            **({'independent_biomes': exclusions} if exclusions else {}),
-            **({'biome_profile': profile, 'source_biome_profile': level.get(BIOME_PROFILE, (1,))[-1]} if realism_preview else {})}
+    setup = {'version': version, 'mode': 'infinite', 'activation': 'fresh-jvm', 'initial_river_cache': 'empty',
+             'generate_features': features[3], 'excluded_paths': list(TD_SURFACE_EXCLUDED),
+             'source_td_surface_cache': (world / TD_SURFACE_CACHE).exists(), 'habitat_revision': revision,
+             **({'independent_biomes': exclusions} if exclusions else {}),
+             **({'biome_profile': profile, 'source_biome_profile': level.get(BIOME_PROFILE, (1,))[-1]} if realism_preview else {})}
+    if not _habitat_revision(setup):
+        del setup['habitat_revision']
+    return setup
 
 
 def _verify_td_surface_inputs(target, manifest):
     setup = manifest['td_surface_rivers']
+    revision = _habitat_revision(setup)
     world = target / 'saves/chunk-profile'
     ablation = manifest.get('streams_ablation', {})
     removed = ablation.get('removed_artifact') or {}
@@ -536,7 +567,9 @@ def _verify_td_surface_inputs(target, manifest):
     raw = gzip.decompress((world / 'level.dat').read_bytes())
     fields = parser.nbt_fields(raw)
     if setup.get('independent_biomes'):
-        independent.verify_level(raw, fields, setup['biome_profile'])
+        independent.verify_level(raw, fields, setup['biome_profile'], revision)
+    elif fields.get(HABITAT_REVISION, (0,))[-1] != 0:
+        raise RuntimeError('Unexpected habitat_revision in the prepared world')
     if 'biome_profile' in setup:
         profile = setup['biome_profile']
         _profile_edit(fields, profile)
@@ -553,6 +586,7 @@ def _verify_td_surface_inputs(target, manifest):
 
 
 def _td_surface_receipt(target, manifest):
+    revision = _habitat_revision(manifest['td_surface_rivers'])
     directory = target / 'saves/chunk-profile' / TD_SURFACE_CACHE
     marker = directory / 'infinite.bin.gz'
     expected = manifest['td_surface_rivers']['version']
@@ -577,7 +611,8 @@ def _td_surface_receipt(target, manifest):
     independent_result = {}
     if manifest['td_surface_rivers'].get('independent_biomes'):
         raw = gzip.decompress((target / 'saves/chunk-profile/level.dat').read_bytes())
-        independent_result['independent_biomes'] = independent.verify_level(raw, helper().nbt_fields(raw), natural_profile)
+        independent_result['independent_biomes'] = independent.verify_level(
+            raw, helper().nbt_fields(raw), natural_profile, revision)
     return {'version': version, 'seed': seed, 'scale': scale, 'natural_profile': natural_profile, **independent_result,
             'marker_sha256': launch.sha256(marker), 'tiles': tiles}
 
@@ -831,6 +866,8 @@ def _prepare(args):
     edits = []
     if surface_setup and 'biome_profile' in surface_setup:
         edits.append(_profile_edit(fields, surface_setup['biome_profile']))
+        if revision := _habitat_revision(surface_setup):
+            edits.append(_biome_int_edit(fields, HABITAT_REVISION, revision))
     if omit:
         edits.extend(independent.level_edits(raw, fields))
     player = fields.get(('Data', 'Player'))
@@ -943,6 +980,7 @@ def _prepare(args):
         'streams_cache': streams_cache,
         'world_edits': ['remove copied Data.Player', 'initialized=0']
             + ([f"overworld biome_profile={surface_setup['biome_profile']}"] if surface_setup and 'biome_profile' in surface_setup else [])
+            + ([f"overworld habitat_revision={surface_setup['habitat_revision']}"] if surface_setup and surface_setup.get('habitat_revision') else [])
             + (['terralith=false; select the independent TD pack, exclude Terralith and its compatibility pack'] if omit else [])
             + (['natural-river data.enabled=0 for Streams removal ablation',
                 'exclude Streams exact-terrain marker'] if args.without_streams else [])
@@ -2136,6 +2174,8 @@ def main():
                    help='use the standalone TD pack in a fresh clone without Terralith or its surface pack')
     p.add_argument('--preview-profile', type=int, choices=PREVIEW_PROFILES,
                    help='select profile 1, 3 (compatibility default), 4, 5 or 6 (standalone default) for --realism-preview')
+    p.add_argument('--habitat-revision', type=int, choices=(0, 1, 2), default=0,
+                   help='opt in to habitat changes in a fresh independent profile 6 preview')
     p.add_argument('--copy-streams-cache', action='store_true',
                    help='copy and hash-verify source world Streams cache into this fresh clone; incompatible with --without-streams')
     p.add_argument('--generation-trace-min-y', type=int, help='bottom Y of the 21-block generation trace window (default 54)')
@@ -2165,6 +2205,8 @@ def main():
         p.add_argument('--' + flag, action='store_true', help=help_text,
                        default=os.getenv('MC_TEST_' + flag.upper().replace('-', '_')) == '1')
     args=p.parse_args()
+    if args.habitat_revision and (not args.independent_biomes or args.preview_profile not in (None, 6)):
+        p.error('--habitat-revision requires --independent-biomes and profile 6')
     if bool(args.independent_companion) != args.independent_biomes:
         p.error('--independent-biomes and --independent-companion are used together')
     if args.independent_biomes and (not args.realism_preview or args.preview_profile not in (3, 4, 5, 6, None)):

@@ -60,6 +60,12 @@ final class WeatheredSurface {
     /** Only a natural soil palette can grow a soil mantle. Stone, moraine and sand retain their own caps. */
     static boolean shape(WorldGenLevel level, BlockPos top, NaturalEcology.SurfaceSample surface,
                          int scale, List<StructureProtection> structures, boolean independentSoil, int naturalProfile) {
+        return shape(level, top, surface, scale, structures, independentSoil, naturalProfile, 0, null);
+    }
+
+    static boolean shape(WorldGenLevel level, BlockPos top, NaturalEcology.SurfaceSample surface,
+                         int scale, List<StructureProtection> structures, boolean independentSoil, int naturalProfile,
+                         float dryDeficit, NaturalEcology.PlannedWaterLevels sampled) {
         var s = surface.climate();
         if (surface.terrainBiomeId() != 0 || s.biomeId() == 0 || s.wetness() > .15f
                 || s.marineInfluence() > .15f || top.getY() <= 63
@@ -86,6 +92,7 @@ final class WeatheredSurface {
         if (independentSoil) soilDepth = relief.weatheredDepth(s.slope(), s.temperature(), s.moisture(),
                 hardness, patch, soilDepth);
         var profile = traced && independentSoil ? SlopeDeposits.soil(s, surface.trace(), soilDepth, hardness, patch) : null;
+        int beforeTransport = soilDepth;
         if (profile != null) soilDepth = profile.depth();
         boolean face = independentSoil ? soilDepth == 0 : relief.exposed(s.slope(), hardness, patch);
         boolean talus = relief.talus(patch);
@@ -93,7 +100,34 @@ final class WeatheredSurface {
         // column. Keep the actual previous bedrock, moraine and ice decisions authoritative.
         boolean thinSoil = independentSoil && skin.is(Blocks.STONE) && !face && !talus
                 && CliffProfile.retainsSoil(s.biomeId(), s.slope(), s.temperature(), s.moisture(), patch);
-        if ((sand || s.moisture() < .30f) && !face && !talus) return false;
+        if ((sand || s.moisture() < .30f) && !face && !talus) {
+            if (!(dryDeficit > 0) || !skin.is(Blocks.GRASS_BLOCK) || profile == null || sampled == null) return false;
+            boolean expose = DrylandSoil.expose(dryDeficit, profile, beforeTransport);
+            if (HabitatTrace.watches(x, z)) HabitatTrace.record(x, y, z, "soil.dryland",
+                    "deficit=" + dryDeficit + " " + profile + " beforeTransport=" + beforeTransport
+                            + " expose=" + expose);
+            if (!expose || intersectsStructureEnvelope(structures, top.below())) return false;
+            // Keep thin cave roofs, mineral contacts, and water or planted banks.
+            // Only the turf changes. No new falling material or subsoil writes.
+            BlockState support = level.getBlockState(top.below());
+            if (!support.is(Blocks.DIRT) && !support.is(Blocks.COARSE_DIRT)) return false;
+            boolean dryNeighbour = false;
+            for (Direction side : Direction.Plane.HORIZONTAL) {
+                BlockPos adjacent = top.relative(side);
+                BlockState neighbour = level.getBlockState(adjacent);
+                if (!neighbour.getFluidState().isEmpty() || neighbour.is(Blocks.CACTUS)
+                        || neighbour.is(Blocks.DIRT_PATH) || neighbour.is(Blocks.FARMLAND)) return false;
+                // Require the same drying pressure on at least one side. The dry bank
+                // search already visited all four columns. Never consult painted soil.
+                if (!dryNeighbour) {
+                    var nearby = sampled.sampledClimate(adjacent.getX(), adjacent.getZ());
+                    dryNeighbour = DrylandSoil.supportsExposure(nearby, profile, beforeTransport);
+                }
+            }
+            if (HabitatTrace.watches(x, z)) HabitatTrace.record(x, y, z, "soil.dryland.patch",
+                    "dryNeighbour=" + dryNeighbour);
+            return dryNeighbour && level.setBlock(top, Blocks.COARSE_DIRT.defaultBlockState(), 2);
+        }
         boolean erratic = !talus && !face && s.slope() < .43f && s.treeCover() < .26f
                 && (traced ? SlopeDeposits.iceTrail(surface.trace()) : s.temperature() <= -5);
         float sorting = traced && talus ? SlopeDeposits.sorting(relief, surface.trace(), hardness) : 0;

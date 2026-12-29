@@ -34,6 +34,11 @@ public final class NaturalEcology {
 
     private NaturalEcology() { }
 
+    public static int habitatRevision(ChunkGenerator generator) {
+        var source = TerrainDiffusionBiomeSources.find(generator.getBiomeSource());
+        return source == null ? 0 : source.habitatRevision();
+    }
+
     /**
      * A per-feature view of the shaped wetland water table. It uses the same
      * canonical heightmap fetch as surfaceSample and caches tiles locally.
@@ -67,6 +72,26 @@ public final class NaturalEcology {
             }
             if (data.wetlandWaterLevels == null) return 0;
             return data.wetlandWaterLevels[z - z0][x - x0];
+        }
+
+        /**
+         * nearestLevel always visits the centre first, including dry columns. Read that
+         * exact terrain tile even if the provider has since evicted it. Never fetch one
+         * for a temperature lookup or use the temperature of the nearest water column.
+         */
+        public float sampledTemperature(int x, int z) {
+            var climate = sampledClimate(x, z);
+            if (climate == null)
+                throw new IllegalStateException("Missing sampled groundcover climate at " + x + ", " + z);
+            return climate.temperature();
+        }
+
+        /** Read only a visited tile. Missing climate cannot support dry soil. */
+        EcologyClassifier.Sample sampledClimate(int x, int z) {
+            int x0 = Math.floorDiv(x, tileSize) * tileSize;
+            int z0 = Math.floorDiv(z, tileSize) * tileSize;
+            var data = tiles.get(((long) x0 << 32) ^ (z0 & 0xffffffffL));
+            return data == null || data.ecology == null ? null : data.ecology.sample(x - x0, z - z0);
         }
 
         public int nearestLevel(int x, int z, int radius) {

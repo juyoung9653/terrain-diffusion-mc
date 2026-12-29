@@ -66,6 +66,10 @@ public final class SurfaceRiverProbe {
             report.put("version", WorldSurfaceRiverState.version(level));
             var active = level.getChunkSource().getGenerator().getBiomeSource();
             var td = TerrainDiffusionBiomeSources.find(active);
+            report.put("habitatRevision", td == null ? 0 : td.habitatRevision());
+            HabitatAudit.begin(level);
+            if (Boolean.getBoolean("td.streamsProbe.habitatTrace"))
+                report.put("habitatCodec", HabitatCodecAudit.check(level.registryAccess()));
             if (td != null && td.independentBiomes()) {
                 report.put("biomeSource", active.getClass().getName());
                 report.put("independentPalette", active.possibleBiomes().stream()
@@ -236,6 +240,7 @@ public final class SurfaceRiverProbe {
                 if (!level.getChunkSource().isPositionTicking(pos.toLong())
                         || !level.isPositionEntityTicking(new BlockPos(pos.getMiddleBlockX(), 64, pos.getMiddleBlockZ()))) return;
             if (tickingTicks++ == 0) {
+                HabitatAudit.sample(level, null, "initial");
                 if (realism != null) realism.start(level,report);
                 var samples = measureSites(level);
                 report.put("initialCount", samples.size());
@@ -255,6 +260,7 @@ public final class SurfaceRiverProbe {
                 item.discard();
             }
             if (tickingTicks >= 101) {
+                HabitatAudit.sample(level, null, "tick100");
                 report.put("tickingTicks", tickingTicks - 1);
                 report.put("samples", measureSites(level));
                 report.put("checkedCenters", centers.size());
@@ -282,6 +288,7 @@ public final class SurfaceRiverProbe {
             biomeSurvey = null;
         }
         try {
+            HabitatAudit.finish(report);
             if (item != null && !item.isRemoved()) item.discard();
             for (var pos : forced) level.setChunkForced(pos.x, pos.z, false);
             target = null;

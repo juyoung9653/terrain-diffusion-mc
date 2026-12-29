@@ -20,6 +20,8 @@
     "SnowUnderTreesFeatureMixin",
     "SimpleSnowyFixSnowMixin",
     "NaturalSnowCoverMixin",
+    "NaturalSnowBiomeFilterMixin",
+    "RestoredSurfaceMixin",
     "NaturalSnowWeatherMixin",
     "NaturalPrecipitationMixin",
     "NaturalRainAtMixin",
