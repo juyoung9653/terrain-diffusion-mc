@@ -221,7 +221,19 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
                             case STONE -> Blocks.STONE.defaultBlockState();
                             default -> Blocks.GRASS_BLOCK.defaultBlockState();
                         };
-                        changed |= replace(level, top, target);
+                        boolean painted = replace(level, top, target);
+                        changed |= painted;
+                        // The legacy surface palette is unchanged. Only clear pre-existing dry
+                        // grass/ferns when our own inland mineral write invalidates their support.
+                        if (painted && (target.is(Blocks.STONE) || target.is(Blocks.GRAVEL))
+                                && !waterCover && !riverOverlay && !wetlandBiome && localWaterLevel == 0
+                                && surfaceSample.terrainBiomeId() == 0 && sample.marineInfluence() < .12f
+                                && wetland.total() < .05f && sample.wetness() < .17f
+                                && level.getFluidState(top.above()).isEmpty()
+                                && level.getFluidState(top.above(2)).isEmpty()
+                                && !intersectsStructureEnvelope(protectedStructurePieces, top.above())
+                                && !intersectsStructureEnvelope(protectedStructurePieces, top.above(2)))
+                            changed |= removeUnsupportedGrass(level, top.above());
                     }
                 }
                 // A neighbouring patch can arrive before this chunk paints its soil.

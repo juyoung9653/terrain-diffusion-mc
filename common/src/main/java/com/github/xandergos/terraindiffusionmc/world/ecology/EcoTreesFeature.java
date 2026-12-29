@@ -32,6 +32,8 @@ public final class EcoTreesFeature extends Feature<NoneFeatureConfiguration> {
     private static final ResourceKey<ConfiguredFeature<?, ?>> SPREADING_OAK = key("minecraft", "fancy_oak");
     private static final ResourceKey<ConfiguredFeature<?, ?>> BIRCH = key("minecraft", "birch");
     private static final ResourceKey<ConfiguredFeature<?, ?>> SPRUCE = key("minecraft", "spruce");
+    private static final ResourceKey<ConfiguredFeature<?, ?>> TALL_BIRCH = key("minecraft", "super_birch_bees_0002");
+    private static final ResourceKey<ConfiguredFeature<?, ?>> GIANT_PINE = key("minecraft", "mega_pine");
     private static final ResourceKey<ConfiguredFeature<?, ?>> PINE = key("minecraft", "pine");
     private static final ResourceKey<ConfiguredFeature<?, ?>> ACACIA = key("minecraft", "acacia");
     private static final ResourceKey<ConfiguredFeature<?, ?>> JUNGLE = key("minecraft", "jungle_tree");
@@ -113,11 +115,28 @@ public final class EcoTreesFeature extends Feature<NoneFeatureConfiguration> {
         // survival exactly as before.
         if (choice.wetland() && !fluid.is(Fluids.WATER) && !support.canSurvive(level, treeOrigin)) return false;
         if (!choice.wetland() && (!fluid.isEmpty() || !support.canSurvive(level, treeOrigin))) return false;
+        // Keep the existing establishment draw. Only vary the form of successful inland attempts.
+        boolean inland = !choice.wetland() && source.ecologyShowcase().isEmpty()
+                && ForestLayers.inland(level, treeOrigin, EcoGroundcoverFeature.ecologyPath(level, treeOrigin), surface);
+        float age = 0, variant = 0;
+        if (inland) {
+            age = Habitat.maturity(level.getSeed(), origin.getX(), origin.getZ(), scale);
+            variant = ForestFloor.draw(level.getSeed(), origin.getX(), origin.getZ(), 0x43524F574EL);
+            choice = Habitat.succession(choice, sample, age, variant);
+        }
         // Vanilla giant trunks occupy a 2x2 square towards positive X/Z. Do not let their
         // dirt setters fill an unsupported bank or replace submerged ground.
         if (choice.giant() && !giantFootprint(level, treeOrigin))
             choice = choice == Form.GIANT_SPRUCE ? Form.SPRUCE : Form.JUNGLE;
         var key = treeKey(choice);
+        if (inland) {
+            if (choice == Form.SHORT_SPRUCE) {
+                var crown = CanopyPolicy.spruceCrown(level.getSeed(), origin.getX(), origin.getZ(), scale);
+                if (ForestLayers.windPrunedSpruce(level, treeOrigin, variant, crown)) return true;
+            }
+            if (choice == Form.BIRCH && age > .60f && variant < .64f) key = TALL_BIRCH;
+            if (choice == Form.GIANT_SPRUCE && variant < .12f) key = GIANT_PINE;
+        }
         ConfiguredFeature<?, ?> tree = choice == Form.SHORT_SPRUCE
                 ? directTree(registry, SPRUCE) : directTree(registry, key, terralithVariant(key));
         return tree != null && tree.place(level, generator, context.random(), treeOrigin);

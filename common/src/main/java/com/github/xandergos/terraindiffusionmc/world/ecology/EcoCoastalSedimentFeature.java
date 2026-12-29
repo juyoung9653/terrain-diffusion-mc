@@ -52,7 +52,7 @@ public final class EcoCoastalSedimentFeature extends Feature<NoneFeatureConfigur
         BlockState silt = BuiltInRegistries.BLOCK.getOptional(IMMERSIVE_WEATHERING_SILT)
                 .orElse(Blocks.CLAY).defaultBlockState();
         int seaLevel = generator.getSeaLevel();
-        boolean changed = StreamsWetlandCleanup.clean(level, generator, startX, startZ, protectedPieces);
+        boolean changed = false;
         for (int localZ = 0; localZ < 16; localZ++) for (int localX = 0; localX < 16; localX++) {
             int x = startX + localX, z = startZ + localZ;
             Bed bed = shallowBed(level, x, z, seaLevel, silt);

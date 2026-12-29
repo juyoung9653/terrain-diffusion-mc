@@ -160,8 +160,8 @@ can be visible.
 Existing worlds with natural rivers also require a Streams adapter that supports
 their saved river profile. For example, an enabled V8 save opens with its older
 adapter. The Streams 2.17.3 adapter in the current pack expects V14.
-Use a **new world** for [Streams 3.0.0-pre218](compat/streams/README.md).
 Keep the original mod combination for worlds with TD's 2.x river markers.
+Do not open a Streams 3 world with this 2.17.3 setup.
 
 Test worlds can enable individual terrain experiments with JVM properties. Each
 property below defaults to false.
@@ -393,10 +393,9 @@ previous profile; installing the JAR does not rewrite saved rivers. See the
 [Streams integration setup and validation](tools/streams_probe/README.md).
 The Streams mod is installed separately.
 
-Streams **3.0.0-pre218** on NeoForge 1.21.1 reads TD terrain itself. Its
-optional [river settings pack](compat/streams/README.md) favors longer main
-channels and thinner tributaries. TD supplies biome groups for hydraulic
-banks. The 2.x routing and carving hooks stay off.
+This branch targets **Streams 2.17.3** on NeoForge 1.21.1. The separate
+[3.0 preview notes](compat/streams/README.md) describe a different setup.
+The preview's bank pack and wetland cleanup are absent from this build.
 
 Streams **2.17.1 and 2.17.3** use their original engine with TD natural river profile **V14**
 in fresh TD worlds. TD supplies exact host terrain, binds asynchronous samplers,
@@ -1429,6 +1428,25 @@ In the earlier Structurify audit, version 2.0.42 with an empty per-structure `st
 flatness/overlap filters to villages. Its global placement multiplier still applies:
 1.4 turns a 34-chunk spacing into 47 chunks. This makes villages sparser but does
 not explain missing TD entries in the allowed-biome tags.
+
+### Inland forests and Realm RPG
+
+In newly generated TD forests, tree forms vary by stand age while the original
+tree placement probability stays the same. Low spruce crowns vary in height
+and direction. Leaf shade helps choose groundcover. Suitable sites can also
+hold saplings, snags and mossy fallen logs. The client blends grass and foliage
+colours between neighbouring land biomes, including in existing chunks.
+
+Realm RPG Fallen Adventurers places its own remains and underground rooms.
+When the mod supplies only a legacy `tags/blocks` file, TD also exposes it to
+the 1.21.1 block tag loader. An existing `tags/block` file takes precedence.
+This compatibility fix applies on resource load in every world. To check
+both tag layouts with the original mod JAR, run the following command after
+setting up the NeoForge development runtime.
+
+```text
+python -B tools/structure_placement/run_legacy_placement_block_tags_tests.py <Fallen-Adventurers.jar> --java-home <JDK>
+```
 
 ### TD structure placement
 

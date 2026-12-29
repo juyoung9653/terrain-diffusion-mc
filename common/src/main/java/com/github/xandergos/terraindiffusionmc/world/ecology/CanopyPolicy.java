@@ -18,6 +18,39 @@ final class CanopyPolicy {
 
     private CanopyPolicy() { }
 
+    static int shortSpruceHeight(float variant) {
+        return 3 + (int) (3 * variant);
+    }
+
+    /** Local +X is the long side. Rotate the clearance footprint and leaves together. */
+    record Crown(int east, int south, int reach) {
+        int x(int dx, int dz) { return east * dx - south * dz; }
+        int z(int dx, int dz) { return south * dx + east * dz; }
+
+        int leaf(int dx, int dz, int fromTop) {
+            // Only shorten the outermost tips. Every inner connection stays intact.
+            if (dx == 2 && fromTop > reach + 1) return 0;
+            return shortSpruceLeaf(dx, dz, fromTop);
+        }
+    }
+
+    static Crown spruceCrown(long seed, int x, int z, int scale) {
+        // Vary neighbouring crowns together without requiring a new slope or wind field.
+        float offset = FeatureEcologyMath.broadPatch(seed ^ 0x57494E444CL, x, z, 36 * scale);
+        int reach = (int) (FeatureEcologyMath.decorationSeed(seed, x, z, 0x54495053L) >>> 62);
+        return Math.abs(offset - .5f) <= .20f ? new Crown(1, 0, reach)
+                : new Crown(0, offset < .5f ? -1 : 1, reach);
+    }
+
+    /** Zero skips the cell. Positive distances connect every leaf to the west-pruned trunk. */
+    static int shortSpruceLeaf(int dx, int dz, int fromTop) {
+        int radial = Math.abs(dx) + Math.abs(dz);
+        if (radial == 0 && fromTop > 0 || fromTop < 0 && radial > 0 || fromTop == 0 && radial > 1
+                || fromTop == 1 && (dx < 0 || radial > 1)
+                || fromTop >= 2 && (radial > 2 || dx < 0 && dz != 0)) return 0;
+        return radial + Math.max(0, 1 - fromTop);
+    }
+
     static float establishment(Sample s, Weights wet, float elevation, float patch) {
         // Within the larger regional groves, break open woodland into small copses and clearings.
         // Keep the dry acacia belt despite its naturally low cover.

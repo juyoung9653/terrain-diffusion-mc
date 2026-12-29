@@ -38,6 +38,11 @@ public final class EcoGroundcoverFeature extends Feature<NoneFeatureConfiguratio
         int startX = Math.floorDiv(context.origin().getX(), 16) * 16;
         int startZ = Math.floorDiv(context.origin().getZ(), 16) * 16;
         int scale = WorldScaleManager.getCurrentScale();
+        var source = com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSources.find(
+                context.chunkGenerator().getBiomeSource());
+        boolean layers = source != null && source.naturalBiomes() && source.ecologyShowcase().isEmpty();
+        var structures = layers ? EcoSurfaceFeature.structurePieces(level, level.getChunk(context.origin()),
+                startX >> 4, startZ >> 4) : java.util.List.<EcoSurfaceFeature.StructureProtection>of();
         boolean changed = false;
         for (int localZ = 0; localZ < 16; localZ++) {
             for (int localX = 0; localX < 16; localX++) {
@@ -50,8 +55,17 @@ public final class EcoGroundcoverFeature extends Feature<NoneFeatureConfiguratio
                 if (!freeDryAir(level, pos)) continue;
                 String biome = ecologyPath(level, pos);
                 if (biome == null) continue;
-                EcologyClassifier.Sample sample = NaturalEcology.sample(context.chunkGenerator(), x, z);
-                if (sample == null) continue;
+                var surface = NaturalEcology.surfaceSample(context.chunkGenerator(), x, z);
+                if (surface == null || surface.climate().biomeId() == 0) continue;
+                EcologyClassifier.Sample sample = surface.climate();
+                boolean inland = layers && ForestLayers.inland(level, pos, biome, surface)
+                        && !EcoSurfaceFeature.intersectsStructureEnvelope(structures, pos.below())
+                        && !EcoSurfaceFeature.intersectsStructureEnvelope(structures, pos)
+                        && !EcoSurfaceFeature.intersectsStructureEnvelope(structures, pos.above());
+                if (inland && ForestLayers.decorate(level, pos, surface, scale, structures)) {
+                    changed = true;
+                    continue;
+                }
                 RandomSource random = RandomSource.create(
                         FeatureEcologyMath.decorationSeed(level.getSeed(), x, z, GROUNDCOVER_SALT));
                 if (random.nextFloat() >= FeatureEcologyMath.groundcoverChance(
@@ -60,8 +74,9 @@ public final class EcoGroundcoverFeature extends Feature<NoneFeatureConfiguratio
                 FeatureEcologyMath.GroundcoverKind kind = FeatureEcologyMath.groundcoverWeights(
                         sample.temperature(), sample.moisture(), sample.treeCover(), sample.slope())
                         .choose(random.nextFloat());
-                if (PlantHabitat.allows(biome, kind))
-                    changed |= placeGroundcover(level, pos, kind, random);
+                if (!PlantHabitat.allows(biome, kind)) continue;
+                if (inland) kind = ForestLayers.colony(level, pos, biome, sample, kind);
+                changed |= placeGroundcover(level, pos, kind, random);
             }
         }
         return changed;
