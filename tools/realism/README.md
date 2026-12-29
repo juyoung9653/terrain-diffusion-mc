@@ -427,7 +427,7 @@ python -B tools/realism/evidence/test_scan.py
 python -B tools/realism/evidence/test_lake_extent.py
 ```
 
-실제 강과 마을은 `tools/river_planner/surface/run.py`의 `--infinite --biome-profile 6`으로 새 월드 생성과 재시작을 모두 검사한다. 촬영은 `tools/chunk_profile/run.py prepare`에 `--realism-preview --without-streams --td-surface-rivers`를 추가한다. 이 옵션은 이 PC의 지정된 모드 조합을 대상으로 한다. 독립형 숲의 외관은 [시뮬레이션으로 먼저 확인한다](../../README.md#offline-simulation-review). [게임 사진 검토 절차](../../README.md#player-photo-review)는 촬영이 필요할 때 적용한다.
+실제 강과 마을은 `tools/river_planner/surface/run.py`의 `--infinite --biome-profile 6`으로 새 월드 생성과 재시작을 모두 검사한다. 촬영할 때는 `tools/chunk_profile/run.py prepare`에 `--realism-preview --without-streams --td-surface-rivers`를 추가한다. 이 옵션은 이 PC의 지정된 모드 조합을 대상으로 한다. 독립형 숲의 외관을 비교할 때는 [시뮬레이션](../../README.md#offline-simulation-review)이나 [게임 사진 검토](../../README.md#player-photo-review)를 선택할 수 있다.
 
 ### 기존 일곱 곳 촬영 자료 확인하기
 

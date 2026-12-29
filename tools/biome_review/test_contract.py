@@ -168,24 +168,44 @@ class ReviewContractTest(unittest.TestCase):
             "coverageGaps": [], "additionalCaptures": [], "evidence": [contract.file_ref(raw), contract.file_ref(command),
                 contract.file_ref(started), contract.file_ref(stdout), contract.file_ref(stderr), contract.file_ref(result), contract.file_ref(history)]})
 
-    def test_missing_review_stops_build_before_gradle(self):
+    def test_explicit_failed_review_stops_build_before_gradle(self):
+        review = self.write("review.json", {"kind": "independent-biome-review", "verdict": "fail"})
         with patch.object(build_neoforge, "build_plan", return_value=(["gradle"], {})), \
                 patch.object(build_neoforge, "check_validations", return_value=[{"test": True}]), \
                 patch.object(build_neoforge.subprocess, "run") as child:
-            with self.assertRaisesRegex(ValueError, "requires --biome-review"):
-                build_neoforge.run(self.root, validations=[self.root / "probe.json"])
+            with self.assertRaisesRegex(ValueError, "passing independent"):
+                build_neoforge.run(self.root, validations=[self.root / "probe.json"], biome_review=review)
             child.assert_not_called()
 
-    def test_install_cannot_copy_without_independent_review(self):
-        self.write("candidate.jar.validation.json", {"schema": 1, "kind": "validated-neoforge-build",
-            "modSha256": self.sha, "sourceFingerprint": self.fp, "validations": [{"path": "unused"}]})
-        # Enter the actual installer; old sidecars are deliberately not granted
-        # realism approval by a generic successful probe.
+    def release(self, review=None):
+        result = self.write("probe/result.json", {"success": True})
+        proof = self.write("probe/" + build_evidence.PROBE_RECEIPT, {
+            "schema": 1, "kind": "probe-validation", "success": True, "processExit": 0,
+            "probeStatus": "success", "sourceFingerprint": self.fp,
+            "receipt": result.name, "receiptSha256": contract.digest(result)})
+        validations = build_evidence.check_validations([proof], self.fp, self.root)
+        return build_evidence.write_release(self.root, self.jar, self.fp, validations, [], biome_review=review)
+
+    def test_ecology_release_uses_probe_without_visual_review(self):
+        sidecar = self.release()
+        release = build_evidence.verify_release(self.jar, self.root)
+        self.assertIsNone(release.get("biomeReview"))
+        self.write(sidecar.name, dict(release, biomeReview={}))
+        with self.assertRaisesRegex(ValueError, "invalid installation biome review"):
+            build_evidence.verify_release(self.jar, self.root)
+        self.write(sidecar.name, release)
+        self.write("probe/result.json", {"success": False})
+        with self.assertRaisesRegex(ValueError, "replaced or changed"):
+            build_evidence.verify_release(self.jar, self.root)
+
+    def test_install_rechecks_images_when_review_was_supplied(self):
+        self.release(self.evidence())
+        (self.root / "0-aerial.png").write_bytes(b"changed")
         with patch.object(disk_libraries, "ROOT", self.root), \
                 patch.object(disk_libraries, "verify_release",
-                          side_effect=lambda _: build_evidence.check_biome_review(self.root, None, releasing=True)), \
+                             side_effect=lambda mod: build_evidence.verify_release(mod, self.root)), \
                 patch.object(disk_libraries, "atomic_copy") as copy:
-            with self.assertRaisesRegex(ValueError, "requires --biome-review"):
+            with self.assertRaisesRegex(ValueError, "evidence changed"):
                 disk_libraries.install(self.root / "onnx.properties", self.root / "lib.jar",
                                        self.jar, self.root / "mods")
             copy.assert_not_called()

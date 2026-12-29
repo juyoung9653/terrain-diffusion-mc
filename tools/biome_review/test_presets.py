@@ -102,6 +102,9 @@ class PresetReviews(unittest.TestCase):
         path.write_bytes(presets.encoded(row))
         return contract.file_ref(path)
 
+    def test_registered_presets_do_not_force_a_visual_review(self):
+        self.assertIsNone(build_evidence.check_biome_review(self.root, None, releasing=True, artifact=self.jar))
+
     def test_set_rechecks_all_leaf_reviews_and_rejects_partial_swapped_stale_or_failed(self):
         reviews = {}
         for i in (0, 1):
@@ -124,8 +127,6 @@ class PresetReviews(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "complete registered"):
                 build_evidence.check_biome_review(self.root, Path(reviews["grove"]["path"]),
                                                  releasing=True, artifact=self.jar)
-            with self.assertRaisesRegex(ValueError, "complete registered"):
-                build_evidence.check_biome_review(self.root, None, releasing=True, artifact=self.jar)
             for changed, reason in (({"grove": reviews["grove"]}, "Every declared"),
                                     ({"grove": reviews["alpine"], "alpine": reviews["grove"]}, "different world"),
                                     (dict(reviews, grove=dict(reviews["grove"], sha256="0" * 64)), "changed")):

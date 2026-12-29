@@ -123,8 +123,8 @@ python -X utf8 -B "$tools/package.py" peaks-a --criteria "$ranges/criteria.json"
 
 각 지형의 사진 묶음은 `$out/bundle-p1`과 `$out/bundle-p3`, 원래 갤러리는
 `$out/photos-p1`과 `$out/photos-p3`에 보존합니다. 기존 자료와 내용이 다르면 덮어쓰지 않습니다.
-새 지형의 빌드 검토에는 `$out/photos-p3/photos.json`을 사용합니다. 승인 기록은 플레이어가
-사진을 보고 명확히 동의한 뒤에만 남깁니다.
+사진 검토를 빌드에 포함하려면 플레이어가 사진을 보고 명확히 동의한 뒤
+`$out/photos-p3/photos.json`으로 승인 기록을 만듭니다.
 
 ### 지난 시안의 산지까지 세 가지 비교하기
 

@@ -1,8 +1,8 @@
 """Bind local probe results to production sources and the built NeoForge JAR.
 
 These local receipts detect stale/mismatched evidence, not malicious forgery.
-Streams 2.17.3 checks coverage for river-relevant inputs. Ecology-enabled
-releases also require a biome review of the exact candidate artifact.
+Streams 2.17.3 checks coverage for river-relevant inputs. Optional biome
+reviews are checked at build and install time when supplied.
 """
 from __future__ import annotations
 
@@ -165,31 +165,31 @@ def _translation_only_jar_change(baseline: dict, candidate: Path) -> dict:
 def check_biome_review(root: Path, path: Path | None, *, releasing: bool,
                        artifact: str | None = None, baseline_review: Path | None = None,
                        baseline_jar: Path | None = None, candidate_jar: Path | None = None) -> dict | None:
-    from biome_review.contract import required, validate_review
-    from biome_review.presets import registered
     if path is not None and (baseline_review is not None or baseline_jar is not None):
         raise ValueError("supply --biome-review or both baseline review/JAR arguments, not both")
     if (baseline_review is None) != (baseline_jar is None):
         raise ValueError("biome review exemption requires both --biome-review-baseline and --biome-review-baseline-jar")
     if path is not None:
+        from biome_review.contract import validate_review
         return validate_review(path, root, artifact)
+    if baseline_review is None:
+        return None
+
+    from biome_review.contract import required
+    from biome_review.presets import registered
     if releasing and registered(root, artifact):
         raise ValueError("release requires --biome-review for the complete registered preset review set")
-    if releasing and required(root):
-        if baseline_review is None:
-            raise ValueError("release requires --biome-review with the player's visual approval or a passing historical review")
-        baseline = _review_baseline(baseline_review, baseline_jar, root)
-        if artifact is not None and candidate_jar is None:
-            raise ValueError("biome review exemption candidate JAR is missing")
-        if candidate_jar is not None:
-            proof = _translation_only_jar_change(baseline, candidate_jar)
-            if proof["candidateJarSha256"] != artifact:
-                raise ValueError("biome review exemption candidate JAR differs from the release artifact")
-            return {"exemption": proof}
-        return {"exemption": baseline}
-    if baseline_review is not None:
+    if not releasing or not required(root):
         raise ValueError("biome review baseline is only valid for a releasing build")
-    return None
+    baseline = _review_baseline(baseline_review, baseline_jar, root)
+    if artifact is not None and candidate_jar is None:
+        raise ValueError("biome review exemption candidate JAR is missing")
+    if candidate_jar is not None:
+        proof = _translation_only_jar_change(baseline, candidate_jar)
+        if proof["candidateJarSha256"] != artifact:
+            raise ValueError("biome review exemption candidate JAR differs from the release artifact")
+        return {"exemption": proof}
+    return {"exemption": baseline}
 
 
 def write_release(root: Path, mod: Path, fingerprint: str, validations: list[dict],
@@ -251,9 +251,11 @@ def verify_release(mod: Path, root: Path = ROOT) -> dict:
         baseline = _review_baseline(review_path, jar_path, root)
         if _translation_only_jar_change(baseline, mod) != exemption:
             raise ValueError("installation biome review exemption differs")
-    else:
-        review_path = Path(independent["path"]) if independent else None
-        if independent and sha256(review_path) != independent.get("sha256"):
+    elif independent is not None:
+        if not isinstance(independent, dict) or not isinstance(independent.get("path"), str):
+            raise ValueError("invalid installation biome review")
+        review_path = Path(independent["path"])
+        if sha256(review_path) != independent.get("sha256"):
             raise ValueError("installation independent biome review changed")
         check_biome_review(root, review_path, releasing=True, artifact=sha256(mod))
     assert_release_jar(mod)

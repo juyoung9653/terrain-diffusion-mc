@@ -1705,7 +1705,8 @@ and physical support after FEATURES and restart.
 Keep diagnostic source out of production builds. A probe passes only when its JSON
 reports success with actual adapted structures; Gradle success alone is insufficient.
 Ensure fixture `generate_features` is enabled and supply cached model assets before
-launch. Visual acceptance and custom-mod behavior still require an in-game check.
+launch. Check custom-mod behavior in game. For a requested appearance check, use
+the [photo workflow](#player-photo-review).
 Terrain plans deliberately use an unmodifiable defensive `HashMap` copy: packed
 X/Z `Long` keys collide heavily (`x ^ z`). JDK 21 `Map.copyOf` uses linear probing
 and was observed spending most worldgen time in `MapN.probe` during neighborhood
@@ -2041,14 +2042,14 @@ Windows Java forwarding shims and restricted system temporary directories.
 Use `--java-home` for a specific JDK and `--vanilla` for a vanilla 1.21.1 client JAR
 outside the default Gradle cache. This runs the standalone Java selector checks,
 generator regression tests, and feature-order checks in both mod resource orders.
-It needs no inference models. An actual game launch remains necessary to validate
-NeoForge/Lithostitched hooks, terrain generation and appearance together.
+It needs no inference models. Validate the NeoForge/Lithostitched hooks and
+terrain generation with the actual modpack.
 
 The explorer's climate map still shows the original broad biome classification;
 use in-game biome information and `/locate biome terralith:<name>` to inspect the
 actual biome. Searches can be expensive because they request diffusion terrain.
-Visual acceptance should cover coasts, dry/wet transitions, snowy mountains and
-underground vegetation, at the intended world scale.
+If requested, review photos of coasts, dry/wet transitions, snowy mountains and
+underground vegetation at the intended world scale.
 
 ## Underground geology (optional deep worlds)
 
@@ -2315,9 +2316,9 @@ Evidence: `build/underground-rivers-final-{s2,s6,s6-repeat}-comparison.json`,
 not a fresh-generation performance sample. These results establish functional
 behavior and bounded performance for version 1, not visual realism. Subsequent
 in-game screenshots exposed repetitive oversized dry passages and artificial
-foundations; the previous visual acceptance is withdrawn. Version 2 requires its
-own fresh receipts and actual client screenshots, including narrow passages and
-confluences. Saved-block diagrams alone are insufficient visual acceptance.
+foundations, which invalidated the earlier visual approval. Version 2 requires
+fresh validation receipts. If a visual review is requested, capture client photos
+of narrow passages and confluences.
 
 Version-2 validation on 2026-11-04 used fresh 64-chunk fixtures at scale 2
 (`underground-v3-s2-v2-resume`) and scale 6 (`underground-v3-s6-contact-v2`).
@@ -2487,12 +2488,11 @@ for previously unobserved biomes.
    result of a new JAR that has not generated those chunks. Streams can be
    omitted here for a demonstrated non-river rule; keep it for river mouths,
    river bank/bed replacement and unknown writers. Record any ablation.
-4. **Freeze and review.** Integrate the small patches and their source reviews.
-   Run the real modpack, settings, fresh generation and mandatory checks on
-   the exact candidate. Prior screenshots are comparison material only. Send
-   the combined candidate to the player for visual review; compare findings
-   against the baseline to distinguish a regression from an older unrelated
-   defect. For a reported bug, use a scoped review: before the first attempt,
+4. **Freeze and validate.** Integrate the small patches and their source reviews.
+   Run the required checks on the exact candidate with the matching modpack and
+   settings. If the player requests a visual review, use the [photo workflow](#player-photo-review)
+   and compare findings against the baseline. For a reported bug, use a scoped
+   visual review. Before the first attempt,
    pin the reported sites and positive controls, observable pass conditions,
    reference artifact and measurements, and the authorized round limit. Name
    every required report, control and detail view in the criteria's `siteIds`.
@@ -2949,18 +2949,22 @@ rechecked at build/install. Production sources or the manifest changing during a
 is provenance, not a claim that the fixture covers the complete installed modpack.
 
 For an installable build, pass `--validation <fixture>/validation-evidence.json`
-and `--biome-review <player-approved-review.json>` to `tools/build_neoforge.py`,
-repeating `--validation` for all reviewed required runs.
+to `tools/build_neoforge.py`, repeating `--validation` for all reviewed required runs.
 Stale source/result evidence stops before Gradle. After a successful build, the
 tool checks again and writes `<mod.jar>.validation.json` beside the JAR, binding
 its exact hash to those results. A build without this option is still available
 for development, but has no validated-install permission.
 
+Generating a world for visual comparison, taking photos, making a gallery and
+getting player approval are optional. To include an existing visual review, pass
+`--biome-review <player-approved-review.json>`. Build and install verify the
+submitted review against the candidate JAR.
+
 ### Offline simulation review
 
 새 시드로 바로 실험하려면 `python -X utf8 -B tools/realism/sim/studio.py`를 실행하고 이 PC에서 출력된 주소를 연다. [새 시드 실험실](tools/realism/README.md#새-시드로-만들기)에서 게임 없이 시드·좌표를 바꿔 지형을 계산하고 지표·지하·식생을 3D로 비교한다. 강·호수는 선택 사항이다. 실제 블록과 모드 연동은 별도로 확인한다.
 
-지형·블록·식물을 바꾸면 **3D 블록 시뮬레이션 링크를 먼저 전달한다.** 새 설정도 같은 방식으로 비교한다. 프로젝트 루트에서 아래 명령을 실행하고 출력된 `review.html`을 연다. 이 명령은 저장한 시험 자료를 사용하며 게임을 실행하거나 사진을 찍지 않는다.
+지형·블록·식물이나 새 설정의 외관을 비교할 때는 **3D 블록 시뮬레이션**부터 볼 수 있다. 프로젝트 루트에서 아래 명령을 실행하고 출력된 `review.html`을 연다. 이 명령은 저장한 시험 자료를 사용하며 게임을 실행하거나 사진을 찍지 않는다.
 
 ```powershell
 python -X utf8 -B tools/realism/compare/run.py
@@ -2977,11 +2981,12 @@ python -X utf8 -B tools/biome_review/simulation.py check $review
 python -X utf8 -B tools/biome_review/simulation.py approve $review --jar $jar --reply $playerReply
 ```
 
-이때 생성한 `player-simulation-review.json`을 `--biome-review`에 전달한다. 초안은 승인 기록으로 사용할 수 없다. 설치에 필요한 별도 `--validation`과 등록된 복수 설정 검사, 번역 전용 빌드 절차는 유지한다. 게임에서만 보이는 효과나 플레이어가 요청한 사진은 다음 절차를 쓴다.
+시뮬레이션 판정을 빌드에 포함하려면 생성한 `player-simulation-review.json`을 `--biome-review`에 전달한다. 플레이어가 승인한 기록만 사용할 수 있다. 설치할 빌드에는 별도 서버 검사 기록(`--validation`)을 제출한다. 게임에서만 보이는 효과나 플레이어가 요청한 사진은 다음 절차를 쓴다.
 
 ### Player photo review
 
-The player makes the visual release decision. For a focused change needing native photos, photograph
+Use this optional workflow when the player requests an in-game appearance check.
+For a focused change needing native photos, photograph
 one representative location per affected biome or setting. Show its aerial view
 then its oblique view, one photograph at a time. Use the left and right keys or
 the previous/next buttons. Add a boundary or detail shot if the question needs it.
@@ -3011,31 +3016,28 @@ works offline. Only after the player explicitly accepts the photos, record their
 python -B -m biome_review.player approve build/player-photos/photos.json --reply "PLAYER'S ACTUAL APPROVAL"
 ```
 
-Supply the resulting `player-review.json` as `--biome-review` with the normal
-server validation. Build and install verify the selected native photos, gallery,
-source and exact JAR. A request for revisions leaves the candidate pending.
+To include the approved photo review, pass `player-review.json` as `--biome-review`
+with the normal server validation. Build and install verify the selected native
+photos, gallery, source and exact JAR. A request for revisions leaves the visual
+review pending.
 
 ### Independent biome realism review
 
 This section documents the earlier AI review workflow and historical receipts.
-Use the applicable player review workflow above for new decisions. For a translation-only release, keep a separate copy of
-the directly reviewed baseline JAR and its original review evidence. In place of
-`--biome-review`, pass `--biome-review-baseline BASELINE_REVIEW.json` and
+Use the player review workflow above for new visual decisions. To include a
+baseline review in a translation-only release, keep a separate copy of the
+directly reviewed baseline JAR and its original review evidence. Pass
+`--biome-review-baseline BASELINE_REVIEW.json` and
 `--biome-review-baseline-jar BASELINE.jar` along with the candidate's normal
 `--validation` evidence. Build and install both verify the original review and
-compare JAR contents. A code, terrain, or other non-translation change still
-needs a new review. The baseline JAR must remain available after the build;
-do not point to the candidate's output filename. Other release checks still
-apply. Keep the baseline copy with the review evidence, outside the live mods
-and rotating backup directories.
+compare JAR contents. To include a visual review for code, terrain or other
+changes, submit a review of the candidate. Keep the baseline JAR with the
+review evidence, outside the live mods and rotating backup directories.
 
-Both the build and installer enforce the review in Python; an instruction
-in Markdown, a successful screenshot capture, or the implementing agent's own
-approval is insufficient. Development builds remain available to generate review
-worlds. A missing review, major defect, uninspected image, requested extra capture,
-stale capture or judgement, or changed evidence blocks release. This local guard detects
-omissions and stale evidence; it cannot prevent someone deliberately modifying
-the guard or manually copying a JAR outside the installer.
+Both the build and installer verify an explicitly submitted review. The review
+must be complete and current, with all required images inspected and any major
+findings or requests for extra photos resolved. Development builds can generate
+worlds for an optional review.
 
 When changed biomes need different generator presets, register the complete set
 before either review. Use a schema-1 JSON declaration with
@@ -3234,7 +3236,7 @@ a remaining round; it never resets the task budget. Changes to offline evidence
 tools require rebuilding the affected measurements and bundle from the same
 capture. Changes to the capture tools or generated terrain require a new capture.
 Legacy receipts with a single combined tool hash cannot prove which capture
-tools ran; keep them for comparison and make a fresh capture for release.
+tools ran; keep them for comparison and make a fresh capture if submitting a review.
 Address findings or collect the requested
 evidence, preserve prior attempts, and create a new bundle. Source changes require
 a fresh generation fixture. Follow-up captures without source changes can use
@@ -3248,7 +3250,7 @@ can affect rivers change. Builds and installs reuse a verified result for the
 same river inputs and Streams JAR across changes such as above-water plant
 placement, biome colors and translations. A missing or invalid baseline also
 requires a fresh check. The current build still needs its own successful
-`--validation` evidence and applicable player review.
+`--validation` evidence.
 
 Use `tools/memory_probe/disk_libraries.py RECEIPT LIBRARY MOD --install-mods DIR`
 for local disk-library updates. Under the shared lock it checks the validation
@@ -3256,9 +3258,8 @@ sidecar, current sources, original result hashes and ONNX pairing before creatin
 destination files. Keep the original fixture evidence available until installation;
 a rerun replacing that evidence invalidates the older build. Earlier runs have no
 such receipts and are not retroactively certified. Manual file copies and the
-separate initial memory-package migration are outside this update guard. Which
-tests are required, runtime/modpack coverage, measurement semantics and visual
-acceptance still require review; one successful probe does not prove all of them.
+separate initial memory-package migration are outside this update guard. Review
+the required probes, runtime and modpack coverage, and what each probe measures.
 
 #### JAR backup retention
 

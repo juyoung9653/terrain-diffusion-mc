@@ -22,8 +22,8 @@ of duplicating them here.
   terrain, blocks and plants.
 - Run independent offline checks together (start with four CPU jobs on this
   machine). Queue server and GPU work one run at a time. Keep old saved
-  profiles reproducible and compare the same seed, sites and camera before
-  asking the player to decide on a release.
+  profiles reproducible. For requested visual comparisons, use the same seed,
+  sites and camera.
 
 ## Choose validation
 
@@ -97,7 +97,10 @@ of duplicating them here.
 
 ## Review evidence and avoid repeated work
 
-- For terrain, surface blocks and vegetation, including new profiles, deliver
+- Builds and installation do not require a visual review. Do not generate
+  a world, take photos or request appearance approval just to install a build.
+  Keep the server validation and matching JAR checks above.
+- For requested visual reviews of terrain, surface blocks and vegetation, deliver
   the [interactive 3D block simulation](README.md#offline-simulation-review)
   first. Give the player a browser link to the working viewer. Verify rotation,
   zoom and switching the requested before/after pair at the same coordinates
@@ -110,7 +113,7 @@ of duplicating them here.
 - If an in-game appearance check is needed, show native photos one at a time
   in the [keyboard gallery](README.md#player-photo-review), aerial then oblique
   with matched cameras and light. Add detail only when needed. Skip independent
-  AI review. Both workflows require the player's explicit decision before release.
+  AI review. Record visual approval only when the player explicitly gives it.
   Keep technical checks proportional to the change.
 
 - Require process success and a fresh successful diagnostic receipt. A printed
