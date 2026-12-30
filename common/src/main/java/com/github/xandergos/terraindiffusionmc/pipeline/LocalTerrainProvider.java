@@ -1,5 +1,14 @@
 package com.github.xandergos.terraindiffusionmc.pipeline;
 
+import com.github.xandergos.terraindiffusionmc.hydrology.CoastalOutlet;
+import com.github.xandergos.terraindiffusionmc.hydrology.OrogenySpillPolicy;
+import com.github.xandergos.terraindiffusionmc.hydrology.OrogenyWaterTile;
+import com.github.xandergos.terraindiffusionmc.hydrology.RiverCarver;
+import com.github.xandergos.terraindiffusionmc.hydrology.RiverMap;
+import com.github.xandergos.terraindiffusionmc.hydrology.RiverService;
+import com.github.xandergos.terraindiffusionmc.world.HeightConverter;
+import com.github.xandergos.terraindiffusionmc.world.river.WorldOrogenyRiverState;
+
 import com.github.xandergos.terraindiffusionmc.infinitetensor.FloatTensor;
 import com.github.xandergos.terraindiffusionmc.world.WorldScaleManager;
 import com.github.xandergos.terraindiffusionmc.config.TerrainDiffusionConfig;
@@ -29,6 +38,8 @@ public final class LocalTerrainProvider {
     private static final Logger LOG = LoggerFactory.getLogger(LocalTerrainProvider.class);
 
     private static final float NATIVE_RESOLUTION = WorldPipelineModelConfig.nativeResolution();
+    private static final int OROGENY_HALO = 32;
+    private RiverService orogenyRivers;
 
     public static final class HeightmapData {
         public final short[][] heightmap;
@@ -37,6 +48,7 @@ public final class LocalTerrainProvider {
         public final EcologyData ecology;
         /** Exclusive fluid surface Y for a shaped wetland column; zero means no local water. */
         public final short[][] wetlandWaterLevels;
+        public final OrogenyWaterTile orogenyWater;
         public final int width;
         public final int height;
 
@@ -55,11 +67,18 @@ public final class LocalTerrainProvider {
 
         public HeightmapData(short[][] heightmap, short[][] biomeIds, short[][] terralithBiomeIds,
                              EcologyData ecology, short[][] wetlandWaterLevels, int width, int height) {
+            this(heightmap, biomeIds, terralithBiomeIds, ecology, wetlandWaterLevels, width, height, null);
+        }
+
+        private HeightmapData(short[][] heightmap, short[][] biomeIds, short[][] terralithBiomeIds,
+                             EcologyData ecology, short[][] wetlandWaterLevels, int width, int height,
+                             OrogenyWaterTile orogenyWater) {
             this.heightmap = heightmap;
             this.biomeIds  = biomeIds;
             this.terralithBiomeIds = terralithBiomeIds;
             this.ecology = ecology;
             this.wetlandWaterLevels = wetlandWaterLevels;
+            this.orogenyWater = orogenyWater;
             this.width     = width;
             this.height    = height;
         }
@@ -867,6 +886,81 @@ public final class LocalTerrainProvider {
         return result;
     }
 
+    /** The owner tile includes a halo. A caller always chooses its owner from the queried world column. */
+    public static OrogenyWaterTile getOrogenyWaterTile(int x, int z) {
+        var settings = WorldOrogenyRiverState.settings();
+        return settings == null ? null : orogenyColumnTile(x, z).orogenyWater;
+    }
+
+    public static short getOrogenyBaseMeters(int x, int z) {
+        int tileSize = TerrainDiffusionConfig.tileSize();
+        return orogenyColumnTile(x, z).heightmap[Math.floorMod(z, tileSize)][Math.floorMod(x, tileSize)];
+    }
+
+    public static int getOrogenyBaseGroundY(int x, int z) {
+        var settings = WorldOrogenyRiverState.settings();
+        if (settings == null) throw new IllegalStateException("Orogeny rivers are not active");
+        return HeightConverter.convertToMinecraftHeight(getOrogenyBaseMeters(x, z), settings.scale(), settings.terrainProfile()) - 1;
+    }
+
+    private static HeightmapData orogenyColumnTile(int x, int z) {
+        int tileSize = TerrainDiffusionConfig.tileSize();
+        int left = x - Math.floorMod(x, tileSize), top = z - Math.floorMod(z, tileSize);
+        return getInstance().fetchHeightmap(top, left, top + tileSize, left + tileSize);
+    }
+
+    private HeightmapData planOrogenyRivers(HeightmapData data, int i1, int j1, int i2, int j2, int scale) {
+        var settings = WorldOrogenyRiverState.settings();
+        int tileSize = TerrainDiffusionConfig.tileSize();
+        if (settings == null || settings.seed() != seed || settings.scale() != scale
+                || i2 - i1 != tileSize || j2 - j1 != tileSize
+                || Math.floorMod(i1, tileSize) != 0 || Math.floorMod(j1, tileSize) != 0) return data;
+        if (orogenyRivers == null) {
+            var params = new RiverMap.Params().forScale(scale, 1f);
+            params.blockScale = scale;
+            orogenyRivers = new RiverService(256, params.flowSteps + 16, params);
+        }
+        int halo = settings.fitsContours() ? OrogenySpillPolicy.CONTOUR_HALO
+                : settings.fitsBanks() ? OrogenySpillPolicy.FITTED_BANK_HALO : OROGENY_HALO;
+        int i0 = i1 - halo, j0 = j1 - halo;
+        HeightmapData padded = scale <= 1
+                ? handle1x(i0, j0, i2 + halo, j2 + halo)
+                : handleUpsampled(i0, j0, i2 + halo, j2 + halo, scale);
+        for (int r = 0; r < tileSize; r++) {
+            System.arraycopy(data.heightmap[r], 0, padded.heightmap[r + halo], halo, tileSize);
+        }
+        java.util.function.IntUnaryOperator groundY = meters ->
+                HeightConverter.convertToMinecraftHeight((short) meters, scale, settings.terrainProfile()) - 1;
+        var tile = RiverCarver.apply(padded.heightmap, i0, j0, scale, groundY,
+                orogenyRivers.regionSize(), orogenyRivers.trust(),
+                (ri, rj) -> orogenyRivers.region(ri, rj, (a, b, c, d) -> pipeline.get(a, b, c, d, true)),
+                settings.regional());
+        if (tile == null) return data;
+        protectOrogenyHostWater(tile, padded, groundY);
+        CoastalOutlet.connect(tile, padded.heightmap, groundY, scale);
+        if (settings.fitsContours()) OrogenySpillPolicy.fitContours(tile, padded.heightmap, groundY);
+        else if (settings.fitsPlains()) OrogenySpillPolicy.fitPlains(tile, padded.heightmap, groundY);
+        else if (settings.fitsBanks()) OrogenySpillPolicy.fitBanks(tile, padded.heightmap, groundY);
+        else if (settings.lowerSources()) OrogenySpillPolicy.lowerSources(tile, padded.heightmap, groundY);
+        return new HeightmapData(data.heightmap, data.biomeIds, data.terralithBiomeIds, data.ecology,
+                data.wetlandWaterLevels, data.width, data.height, tile);
+    }
+
+    private static void protectOrogenyHostWater(OrogenyWaterTile tile, HeightmapData base,
+                                                java.util.function.IntUnaryOperator groundY) {
+        if (base.wetlandWaterLevels == null) return;
+        for (int z = 0; z < tile.height; z++) for (int x = 0; x < tile.width; x++) {
+            int level = base.wetlandWaterLevels[z][x];
+            if (level == 0 || groundY.applyAsInt(base.heightmap[z][x]) >= level - 1) continue;
+            tile.isLake[z][x] = true;
+            tile.surfaceY[z][x] = OrogenyWaterTile.NONE;
+            tile.waterY[z][x] = OrogenyWaterTile.NONE;
+            tile.nearMouth[z][x] = false;
+            tile.downstreamX[z][x] = 0;
+            tile.downstreamZ[z][x] = 0;
+        }
+    }
+
     private HeightmapData genHeightmap(CacheKey key, int i1, int j1, int i2, int j2) {
         int scale = key.scale;
         FutureTask<HeightmapData> task;
@@ -893,6 +987,7 @@ public final class LocalTerrainProvider {
                         HeightmapData data = scale <= 1
                                 ? handle1x(i1, j1, i2, j2)
                                 : handleUpsampled(i1, j1, i2, j2, scale);
+                        data = planOrogenyRivers(data, i1, j1, i2, j2, scale);
                         prepareEcology(data);
                         long windows = pipeline.getTotalComputedWindowCount() - before;
                         long elapsed = System.nanoTime() - started;
@@ -1361,7 +1456,7 @@ public final class LocalTerrainProvider {
         short[][] terralith = cropShort(source.terralithBiomeIds, r, c, h, w);
         EcologyData ecology = source.ecology == null ? null : source.ecology.crop(c, r, w, h);
         return new HeightmapData(ground, biomes, terralith, ecology,
-                cropShort(source.wetlandWaterLevels, r, c, h, w), w, h);
+                cropShort(source.wetlandWaterLevels, r, c, h, w), w, h, source.orogenyWater);
     }
 
     private static short[][] cropShort(short[][] source, int r, int c, int h, int w) {
@@ -1493,6 +1588,8 @@ public final class LocalTerrainProvider {
         int h = data.height, w = data.width, n = h * w;
         BroadEcologyClimate climate = pipeline.getBroadEcologyClimate(i0, j0, i0 + h, j0 + w, scale);
         float[] snowRetention = EcologyClassifier.snowRetention(paddedElevation, h, w, metersPerBlock);
+        var settings = previewOwner == null ? WorldOrogenyRiverState.settings() : null;
+        boolean regional = settings != null && settings.seed() == seed && settings.scale() == scale && settings.regional();
         short[] biomes = new short[n], terrain = new short[n];
         float[] cover = new float[n], temperature = new float[n], moisture = new float[n];
         float[] openWater = new float[n], wetness = new float[n], marine = new float[n];
@@ -1500,7 +1597,12 @@ public final class LocalTerrainProvider {
         for (int r = 0; r < h; r++) for (int c = 0; c < w; c++) {
             int index = r * w + c, x = j0 + c, z = i0 + r;
             var broad = climate.sample(x, z);
-            var selection = EcologyClassifier.select(x, z, elevation[index], slopes[index],
+            var selection = regional ? EcologyClassifier.selectRegional(x, z, elevation[index], slopes[index],
+                    broad.temperature(), broad.precipitation(), broad.elevation(),
+                    shore.waterDistanceBlocks(index), shore.openWaterFraction(index), shore.reliefSlope(index),
+                    shore.valleyPotential(index), shore.marinePotential(index), shore.alpineRelief(index),
+                    EcologyClassifier.sunExposure(paddedElevation, (r+1)*(w+2)+c+1, w+2, metersPerBlock))
+                    : EcologyClassifier.select(x, z, elevation[index], slopes[index],
                     broad.temperature(), broad.precipitation(), broad.elevation(),
                     shore.waterDistanceBlocks(index), shore.openWaterFraction(index), shore.reliefSlope(index),
                     shore.valleyPotential(index), shore.marinePotential(index), shore.alpineRelief(index));

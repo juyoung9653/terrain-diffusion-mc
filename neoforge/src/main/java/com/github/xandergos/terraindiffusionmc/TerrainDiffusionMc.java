@@ -28,6 +28,9 @@ public class TerrainDiffusionMc {
 
     public TerrainDiffusionMc(IEventBus modEventBus) {
         LOG.info("Initializing terrain-diffusion-mc for NeoForge");
+        com.github.xandergos.terraindiffusionmc.world.river.WorldOrogenyRiverState.setStreamsPresent(
+                net.neoforged.fml.loading.FMLLoader.getLoadingModList().getMods().stream()
+                        .anyMatch(mod -> "streamsreflowing".equals(mod.getModId())));
         com.github.xandergos.terraindiffusionmc.world.ecology.GreeneriesSoilPolicy.setNativeWorldgenPolicyEnabled(
                 net.neoforged.fml.loading.FMLLoader.getLoadingModList().getMods().stream()
                         .anyMatch(mod -> "greeneries".equals(mod.getModId())));
@@ -45,6 +48,7 @@ public class TerrainDiffusionMc {
                                 : com.github.xandergos.terraindiffusionmc.world.river.NaturalRiverProfile.LEGACY_ADAPTER_VERSION);
         modEventBus.addListener(this::onRegister);
         modEventBus.addListener(this::onAddPacks);
+        SurfaceRiverCurrentSync.register(modEventBus);
         TerrainDiffusionLifecycle.bootstrap(FMLPaths.CONFIGDIR.get(), FMLPaths.GAMEDIR.get());
 
         NeoForge.EVENT_BUS.addListener(this::onServerStarting);

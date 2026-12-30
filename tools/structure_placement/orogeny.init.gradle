@@ -1,0 +1,26 @@
+gradle.projectsEvaluated {
+    def project = gradle.rootProject.findProject(':neoforge')
+    if (project == null) return
+    def dir = gradle.rootProject.findProperty('tdStructureProbeDir')
+    def variant = gradle.rootProject.findProperty('tdOrogenyVariant')
+    def plan = gradle.rootProject.findProperty('tdOrogenyPlan')
+    if (!dir || !(variant in ['bank', 'lower', 'plains', 'contours', 'regional']) || variant == 'lower' && !plan)
+        throw new GradleException('Use a dedicated Orogeny fixture and a matching plan')
+    project.sourceSets.main.java.srcDir(new File(gradle.rootProject.rootDir, 'tools/structure_placement/orogeny-java'))
+    project.extensions.getByName('neoForge').runs.named('server') {
+        gameDirectory = project.file(dir)
+    }
+    project.tasks.named('runServer') {
+        args 'nogui'
+        maxHeapSize = '10G'
+        systemProperty 'td.orogeny.probe', 'true'
+        if (variant == 'plains' || variant == 'contours' || variant == 'regional') {
+            // Exercise the shipped default. The probe flag selects checks only.
+            systemProperty "td.orogeny.${variant}Probe", 'true'
+        } else {
+            systemProperty 'td.rivers.orogeny', 'true'
+            systemProperty 'td.rivers.orogeny.lowerSources', (variant == 'lower').toString()
+        }
+        if (plan) systemProperty 'td.orogeny.plan', plan
+    }
+}

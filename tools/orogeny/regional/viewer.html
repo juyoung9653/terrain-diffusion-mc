@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>기후와 강 · 같은 월드 전후 비교</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101b22;color:#f3f6f7;font:14px/1.6 "Malgun Gothic",sans-serif;letter-spacing:-.025em}button{font:inherit;color:inherit;background:#24343d;border:1px solid #45545b;cursor:pointer;border-radius:8px;padding:8px 15px;white-space:nowrap;touch-action:manipulation}button:hover{background:#384e58}button[aria-pressed=true]{background:#ade7d0;color:#142b29;border-color:#ade7d0;font-weight:bold}button:focus-visible{outline:3px solid #ffc36d;outline-offset:2px}
+header,nav,.row,footer{display:flex;align-items:center;gap:8px}header{height:76px;padding:0 24px;justify-content:space-between;border-bottom:1px solid #30444f;background:#13212b}nav{gap:6px}nav button{border:0;background:none}h1,h2,p{margin:0}h1{font-size:18px}h2{font-size:19px;line-height:1.4}small{color:#aec1c8;font-size:12px}.muted{color:#afc0c5}main{height:calc(100dvh - 76px);display:grid;grid-template-columns:minmax(0,1fr) 300px}
+#stage{position:relative;overflow:hidden;min-height:300px;background:radial-gradient(ellipse at 45% 46%,#33454c,#182934 76%)}canvas{width:100%;height:100%;position:absolute;touch-action:none;cursor:grab;display:block}canvas:active{cursor:grabbing}
+aside{overflow:auto;padding:24px 20px;border-left:1px solid #34505d;background:#14232d}p{margin-top:10px;font-size:13px;color:#c1d1d7;word-break:keep-all}#stats{margin:20px 0;background:#0f1d26;border-radius:10px;padding:12px 14px}.big{font-weight:bold;font-size:22px;color:#b1e5ce;font-variant-numeric:tabular-nums}#legend{display:grid;grid-template-columns:1fr 1fr;gap:7px 2px;margin:10px 0 20px;font-size:12px}i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:7px;vertical-align:-1px}hr{margin:18px 0;border:0;border-top:1px solid #334751}
+#tabs{position:absolute;top:15px;left:50%;transform:translateX(-50%);padding:5px;background:#0e1a22e8;border-radius:12px}#tabs button{min-width:80px}
+#buttons{position:absolute;right:12px;bottom:50px;display:grid;gap:5px}#buttons button{background:#14232dec;font-size:13px;padding:8px 10px}#buttons button:hover{background:#375462}
+footer{position:absolute;bottom:0;width:100%;height:36px;background:#101e27da;padding:0 15px;font-size:12px;justify-content:space-between;color:#c7d7de}
+#keys{width:100%;display:grid;grid-template-columns:1fr 1fr;gap:6px}#keys button{padding:6px;font-size:12px}
+#probe{position:absolute;left:14px;bottom:50px;padding:9px 13px;background:#0f1b24e6;border:1px solid #324450;border-radius:8px;font-size:12px;pointer-events:none}#probe:empty{display:none}
+#load{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);pointer-events:none}
+@media(max-width:820px){header{height:auto;flex-direction:column;gap:5px;padding:8px}h1{font-size:15px}header small{display:none}main{display:block;height:auto}#stage{height:62dvh}aside{padding:16px}nav button{font-size:13px;padding:6px 9px}#tabs{top:9px;gap:4px}#tabs button{padding:6px 10px;font-size:12px;min-width:66px}#buttons{right:5px;bottom:42px}#buttons button{padding:5px 7px}#probe{left:6px;bottom:43px}footer{font-size:11px;padding:0 8px}#legend{grid-template-columns:repeat(3,1fr)}}
+button[aria-pressed=true]:hover{background:#c3f6dd}
+#showSnow{margin-top:12px;display:block}#showSnow[hidden]{display:none}
+input{accent-color:#ade7d0}
+</style></head>
+<body><header><div><h1>기후와 강 · 같은 월드 전후 비교</h1><small>시드 6625205117135903454　배율 2　·　오프라인 3D 블록 시뮬레이션</small></div>
+<nav><button id="climate">① 지역 기후</button><button id="river">④ 강 연결</button><button id="snow">② 눈 디더링</button></nav></header>
+<main><div id="stage"><canvas id="scene" aria-label="블록 지형을 끌어 회전하거나 휠로 확대하세요"></canvas><span id="load">지형을 불러오는 중…</span>
+<div class="row" id="tabs"><button id="before">변경 전</button><button id="after">변경 후</button><button id="diff">바뀐 곳</button></div>
+<div id="buttons"><button id="zoomIn" aria-label="확대">＋</button><button id="zoomOut" aria-label="축소">－</button><button id="top">위에서</button><button id="reset">처음</button></div>
+<div id="probe"></div><footer><span id="scale"></span><span id="coords"></span></footer></div>
+<aside><h2 id="title"></h2><p id="info"></p><label id="showSnow"><input id="overlay" type="checkbox"> 눈 디더링까지 적용한 적설 보기</label><div id="stats"></div><b>같은 자리로 이동</b><div id="keys" style="margin-top:8px"></div><hr>
+<b>색상 안내</b><div id="legend"></div><p id="explain"></p><hr><p>드래그로 회전하고 휠로 확대하세요. 지점을 클릭하면 중앙으로 옮깁니다. Shift를 누르고 끌면 이동합니다.</p><p>스페이스 키로 시점을 유지한 채 전후를 전환합니다. ‘바뀐 곳’은 달라진 위치만 밝게 표시합니다.</p>
+</aside></main>
+<script>
+'use strict';
+const model=/*DATA*/;
+const $=k=>document.getElementById(k), canvas=$('scene'),ctx=canvas.getContext('2d',{alpha:true}), number=n=>n.toLocaleString('ko-KR');
+const titles=['바이옴 경계의 변화','끊긴 하류와 바다','눈이 쌓이는 경계'];
+const info=['온도와 습도에 고도, 햇빛을 받는 방향, 주변 지형을 반영했을 때의 차이입니다. 지도에서 보였던 긴 스텝 띠를 살펴보세요.','강을 계산하는 두 영역이 만나는 곳에서 하류로 물길을 이어 봅니다. 기존 강 끝과 남서쪽 해안 사이를 비교하세요.','두 화면 모두 기존 기후입니다. 눈을 놓을 때 네 칸이 함께 쓰던 난수를 한 칸마다 따로 뽑습니다.'];
+const legends=['바이옴을 구분하기 위한 색입니다. 지면 높이와 기후 분류를 표시하며 눈과 나무는 생략했습니다. 4칸마다 한 지점을 계산했습니다.','강의 수면과 바닥 높이를 계산했습니다. 바다와 육지의 색은 높이에 따라 구분합니다. 물이 흐른 뒤의 모습이나 식물은 포함하지 않습니다.','사진 속 X 812, Z −2008 일대의 적설 판정입니다. 눈은 흰색입니다. 실제 눈 두께와 다른 모드의 배치는 생략했습니다.'];
+const nav=['climate','river','snow'],statLabels=['스텝으로 분류된 표본','강물이 있는 칸','눈이 쌓이는 칸'];
+const presets=[[['넓게 보기'],['띠 경계',980,-1450,2.5],['설원 경계',870,-1980,2.7]],[['넓게 보기'],['기존 강 끝',992,-1139,4],['바다 근처',770,-890,3.8]],[['넓게 보기'],['사진 위치',812,-2008,3.7]]];
+const clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
+let scene,kind=0,mode=1,difference=false,ready=false,frame=0,drag,cam,layer,buf,pick,W,H;
+const palette=model.colors.map(hex=>[0,2,4].map(i=>parseInt(hex.slice(i,i+2),16)));
+function tint(id,k) {
+  const p=palette[id],ch=j=>clamp(Math.floor(p[j]*k),0,255);
+  return (255<<24)|(ch(2)<<16)|(ch(1)<<8)|ch(0);
+}
+async function unpack(d){
+  const bytes=Uint8Array.from(atob(d.payload),c=>c.charCodeAt(0));
+  const raw=await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+  const n=d.w*d.h;
+  if(raw.byteLength!==n*6)throw Error('표본 수 오류');
+  if(d.snow){
+    const packed=Uint8Array.from(atob(d.snow),c=>c.charCodeAt(0));
+    const snow=await new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+    d.panels.forEach((p,k)=>p.snow=new Uint8Array(snow,n*k,n));
+  }
+  d.panels.forEach((p,k)=>{
+    p.y=new Int16Array(raw.slice(k*3*n,k*3*n+2*n));
+    p.id=new Uint8Array(raw,k*3*n+2*n,n);
+    p.paint=new Int32Array(n);p.dark=new Int32Array(n);
+    for(let i=0;i<n;i++){
+      const id=p.id[i],x=i%d.w,z=i/d.w|0;
+      let sl=(p.y[i]-p.y[x?i-1:i]+p.y[i]-p.y[z?i-d.w:i])/d.s;
+      let light=1+clamp(sl*.069,-.15,.14)+(((Math.imul(i^0x36432,1130520761)>>>24)/255)-.5)*.068;
+      if(id===24)light=1.08;
+      if(id===0)light=.93+.04*Math.sin((x+z)*.08);
+      p.paint[i]=tint(id,light);
+      p.dark[i]=tint(id,light*.69);
+    }
+  });
+}
+function active(id,on){$(id).setAttribute('aria-pressed',String(Boolean(on)))}
+function legendName(i){
+  if(kind===1 && i===3)return '낮은 지대';
+  if(kind===1 && i===15)return '높은 지대';
+  return model.names[i];
+}
+function details(){
+  const snowy=kind===0&&$('overlay').checked;
+  $('showSnow').hidden=kind!==0;
+  $('explain').textContent=snowy?'흰색은 기후와 디더링을 함께 반영한 예상 적설입니다. 수치는 눈 아래의 바이옴 분류를 기준으로 합니다.':legends[kind];
+  $('legend').innerHTML=[...scene.palette,...(snowy?[25]:[])].map(i=>'<span><i style="background:#'+model.colors[i]+'"></i>'+legendName(i)+'</span>').join('');
+  mark();
+}
+function mark(){if(ready&&!frame)frame=requestAnimationFrame(draw)}
+function select(k){
+  kind=k;scene=model.scenes[k];nav.forEach((v,i)=>active(v,i===k));
+  $('title').textContent=titles[k];$('info').textContent=info[k];$('explain').textContent=legends[k];
+  details();
+  $('keys').replaceChildren(...presets[k].map(([label,x,z,zoom])=>{const b=document.createElement('button');b.textContent=label;b.onclick=()=>{reset();if(zoom){focus((x-scene.x)/scene.s,(z-scene.z)/scene.s);cam.zoom=zoom;cam.tilt=1.36;mark()}};return b}));
+  const [a,b]=scene.panels.map(p=>p.stat);
+  $('stats').innerHTML='<small>'+statLabels[k]+'</small><div class="big">'+number(a)+' → '+number(b)+'</div><small>'+ (k===0?'분류가 바뀐 표본':k===1?'물과 땅이 바뀐 칸':'눈 판정이 바뀐 칸')+' '+number(scene.count)+'</small>';
+  reset();setMode(mode);
+}
+function focus(x,z){
+  const d=scene;
+  cam.x=clamp(x,0,d.w-1);cam.z=clamp(z,0,d.h-1);
+  cam.y=d.panels[0].y[Math.round(cam.x)+Math.round(cam.z)*d.w];$('probe').textContent='';mark();
+}
+function reset(){
+  cam={yaw:kind===0?-.13:kind===1?-.075:-.36,tilt:kind===0?1.19:kind===1?1.04:1.05,zoom:1};
+  focus(scene.w/2,scene.h/2);
+  if(kind===1)cam.y=99;
+  if(kind===0)cam.y=178;
+}
+function setMode(v){
+  mode=v;layer=scene.panels[v];active('before',!v);active('after',v);active('diff',difference);
+  $('probe').textContent='';mark();
+}
+function renderScale(){return Math.min((W-60)/scene.w,(H-116)/scene.h)*cam.zoom*(kind===0?.86:kind===2?.81:.96)}
+function draw(){
+  frame=0;
+  const res=Math.min(devicePixelRatio||1,1.7),w=Math.round(canvas.clientWidth*res),h=Math.round(canvas.clientHeight*res);
+  if(W!==w||H!==h){canvas.width=W=w;canvas.height=H=h;buf=ctx.createImageData(W,H);pick=new Int32Array(W*H)}
+  const pixels=new Int32Array(buf.data.buffer);pixels.fill(0);pick.fill(-1);
+  const d=scene, p=layer, scale=renderScale(),u=Math.cos(cam.yaw),v=Math.sin(cam.yaw),ct=Math.cos(cam.tilt),st=Math.sin(cam.tilt);
+  const ix=v<0?-1:1,iz=u<0?-1:1,dx=u*scale*ix,dz=-v*scale*iz,dyx=v*st*scale*ix,dyz=u*st*scale*iz;
+  const l=Math.min(dx,dz),r=Math.max(dx,dz),wid=r-l,sy=ct*scale/d.s;
+  const lx=l===dx?dyx:dyz,rx=l===dx?dyz:dyx;
+  const mid=dx+dz,mh=dyx+dyz,top=H*.52+cam.y*sy;
+  const bx=W*.5-(cam.x*u-cam.z*v)*scale+(ix<0?u*scale:0)-(iz<0?v*scale:0);
+  const by=top-(cam.x*v+cam.z*u)*st*scale+(ix<0?v*st*scale:0)+(iz<0?u*st*scale:0);
+  const endX=ix>0?d.w:-1,endZ=iz>0?d.h:-1;
+  const other=d.panels[1-mode],snowy=kind===0&&$('overlay').checked;
+  for(let z=iz>0?0:d.h-1;z!==endZ;z+=iz){
+    const row=z*d.w,ox=bx-z*v*scale,oy=by+z*u*st*scale;
+    for(let x=ix>0?0:d.w-1;x!==endX;x+=ix){
+      const i=row+x,X=ox+x*u*scale;
+      if(X+r<0||X+l>W)continue;
+      const y=p.y[i],Y=oy+x*v*st*scale-y*sy;
+      if(Y>H||Y+mh+sy*20<0)continue;
+      const changed=kind===1?(p.id[i]===24)!==(other.id[i]===24):p.id[i]!==other.id[i]||snowy&&p.snow[i]!==other.snow[i];
+      let color=p.paint[i],side=p.dark[i];
+      if(snowy&&p.snow[i]&&p.id[i]!==0){color=0xfffaf6ee;side=0xffd4c8b8}
+      if(difference){
+        if(!changed){const g=55+((color>>>8)&255)*.25|0;color=0xff000000|g<<16|g<<8|(g-11);side=0xff323835}
+        else if(kind===1){color=0xff5edcff;side=0xff478fa7}
+      }
+      const dropX=Math.max(0,y-(x+ix===endX?y-3*d.s:p.y[i+ix]))*sy;
+      const dropZ=Math.max(0,y-(z+iz===endZ?y-3*d.s:p.y[i+iz*d.w]))*sy;
+      const dropL=l===dx?dropX:dropZ,dropR=l===dx?dropZ:dropX;
+      const stop=Math.min(W,Math.ceil(X+r-.5));
+      for(let col=Math.max(0,Math.ceil(X+l-.5));col<stop;col++){
+        const a=col+.5-X;
+        const y0=a<0?lx*a/l:rx*a/r;
+        const y1=a<mid?lx+rx*(a-l)/r:rx+lx*(a-r)/l;
+        let j=Math.max(0,Math.ceil(Y+y0-.5)),b=Math.min(H,Math.ceil(Y+y1-.5));
+        const last=Math.min(H,Math.ceil(Y+y1+(a<mid?dropL:dropR)-.5));
+        for(let q=j*W+col;j<b;j++,q+=W){pixels[q]=color;pick[q]=i}
+        for(let q=j*W+col;j<last;j++,q+=W){pixels[q]=side;pick[q]=i}
+      }
+    }
+  }
+  ctx.putImageData(buf,0,0);
+  canvas.dataset.mode=mode;canvas.dataset.scene=kind;canvas.dataset.camera=JSON.stringify(cam);
+  $('coords').textContent='X '+Math.round(d.x+cam.x*d.s)+'　Z '+Math.round(d.z+cam.z*d.s);
+  $('scale').textContent=number(d.w*d.s)+' × '+number(d.h*d.s)+' 블록　·　'+cam.zoom.toFixed(1)+'배';
+}
+function indexAt(e){
+  const b=canvas.getBoundingClientRect();
+  return pick?pick[Math.floor((e.clientY-b.top)*H/b.height)*W+Math.floor((e.clientX-b.left)*W/b.width)]:-1;
+}
+function inspect(e){
+  const i=indexAt(e);if(!(i>=0)){$('probe').textContent='';return}
+  const d=scene,a=d.panels[0],b=d.panels[1],x=d.x+(i%d.w)*d.s,z=d.z+Math.floor(i/d.w)*d.s;
+  const tag=p=>legendName(p.id[i])+' Y'+p.y[i];
+  $('probe').textContent='X '+x+'　Z '+z+'　'+tag(a)+(tag(b)===tag(a)?'':' → '+tag(b));
+}
+function zoom(n){cam.zoom=clamp(cam.zoom*n,.6,35);mark()}
+canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);drag={x:e.clientX,y:e.clientY,total:0,pan:e.shiftKey||e.button===2}};
+canvas.onpointermove=e=>{
+ if(!drag){inspect(e);return}
+ const a=e.clientX-drag.x,b=e.clientY-drag.y;drag.total+=Math.abs(a)+Math.abs(b);drag.x=e.clientX;drag.y=e.clientY;
+ if(drag.pan){const k=W/canvas.clientWidth/renderScale(),u=Math.cos(cam.yaw),v=Math.sin(cam.yaw),dy=b/Math.sin(cam.tilt);
+   cam.x-=k*(u*a+v*dy);cam.z-=k*(-v*a+u*dy)}
+ else {cam.yaw+=a*.006;cam.tilt=clamp(cam.tilt+b*.006,.17,Math.PI/2)}
+ mark();
+};
+canvas.onpointerup=e=>{if(drag&&drag.total<4){const i=indexAt(e);if(i>=0){focus(i%scene.w+.5,Math.floor(i/scene.w)+.5);inspect(e)}}drag=null};
+canvas.onpointercancel=()=>drag=null;canvas.oncontextmenu=e=>e.preventDefault();
+canvas.onwheel=e=>{e.preventDefault();zoom(Math.exp(-.0015*e.deltaY))};
+$('before').onclick=()=>setMode(0);$('after').onclick=()=>setMode(1);$('diff').onclick=()=>{difference=!difference;setMode(mode)};
+$('reset').onclick=reset;$('top').onclick=()=>{cam.yaw=0;cam.tilt=Math.PI/2;mark()};
+$('zoomIn').onclick=()=>zoom(1.35);$('zoomOut').onclick=()=>zoom(1/1.35);
+nav.forEach((k,i)=>$(k).onclick=()=>{if(ready)select(i)});
+onkeydown=e=>{if(!ready)return;if(e.code==='Space'){e.preventDefault();if(!e.repeat)setMode(1-mode)}else if(e.key==='r')reset()};
+$('overlay').onchange=details;
+onresize=mark;
+Promise.all(model.scenes.map(unpack)).then(()=>{ready=true;$('load').remove();select(0)}).catch(e=>{$('load').textContent='지형을 읽을 수 없습니다. '+e.message;throw e});
+</script></body></html>

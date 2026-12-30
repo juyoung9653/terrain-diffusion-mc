@@ -74,12 +74,19 @@ public final class EcologyClassifier {
     }
 
     public static boolean naturalSnowCover(int x, int z, float elevation, float temperature, float retention) {
+        return naturalSnowCover(x, z, elevation, temperature, retention, false);
+    }
+
+    /** The saved profile owns both snow and ice spacing. Legacy worlds keep their 2x2 thresholds. */
+    public static boolean naturalSnowCover(int x, int z, float elevation, float temperature, float retention,
+                                           boolean perBlock) {
         float coverage = naturalSnowCoverage(temperature, retention);
         if (coverage <= 0) return false;
         if (coverage >= 1) return true;
-        // Column-scale texture only. No broad noise mask can invent detached climate regions.
-        long bits = (long) Math.floorDiv(x, 2) * 0x9E3779B97F4A7C15L
-                ^ (long) Math.floorDiv(z, 2) * 0xC2B2AE3D27D4EB4FL;
+        int sampleX = perBlock ? x : Math.floorDiv(x, 2);
+        int sampleZ = perBlock ? z : Math.floorDiv(z, 2);
+        long bits = (long) sampleX * 0x9E3779B97F4A7C15L
+                ^ (long) sampleZ * 0xC2B2AE3D27D4EB4FL;
         bits = (bits ^ (bits >>> 30)) * 0xBF58476D1CE4E5B9L;
         bits = (bits ^ (bits >>> 27)) * 0x94D049BB133111EBL;
         float threshold = ((bits ^ (bits >>> 31)) >>> 40) / 16777216f;
@@ -93,6 +100,11 @@ public final class EcologyClassifier {
      */
     public static boolean naturalIceCover(int x, int z, float elevation, float temperature, float retention) {
         return naturalSnowCover(x, z, elevation, temperature, retention);
+    }
+
+    public static boolean naturalIceCover(int x, int z, float elevation, float temperature, float retention,
+                                          boolean perBlock) {
+        return naturalSnowCover(x, z, elevation, temperature, retention, perBlock);
     }
 
     public static boolean naturalIceCover(int x, int z, float elevation, float temperature) {
@@ -175,11 +187,34 @@ public final class EcologyClassifier {
                             float regionalTemperature, float regionalRainfall, float regionalElevation,
                             float waterDistance, float openWater, float relief, float valleyPotential,
                             float marineTerrainPotential, float alpineRelief) {
+        return classify(x, z, elevation, slope, regionalTemperature, regionalRainfall, regionalElevation,
+                waterDistance, openWater, relief, valleyPotential, marineTerrainPotential, alpineRelief, false, 0);
+    }
+
+    /** South-facing slopes receive more sun. The same metre-scale halo drives snow retention. */
+    public static float sunExposure(float[] padded, int i, int stride, float spacing) {
+        float south = padded[i - stride] - padded[i + stride];
+        float east = padded[i - 1] - padded[i + 1];
+        float incidence = south / (float) Math.sqrt(4 * spacing * spacing + east * east + south * south);
+        return Float.isFinite(incidence) ? clamp(incidence * 1.65f, -1, 1) : 0;
+    }
+
+    public static Selection selectRegional(int x, int z, float elevation, float slope,
+                                           float regionalTemperature, float regionalRainfall, float regionalElevation,
+                                           float waterDistance, float openWater, float relief, float valleyPotential,
+                                           float marineTerrainPotential, float alpineRelief, float sun) {
+        return classify(x, z, elevation, slope, regionalTemperature, regionalRainfall, regionalElevation,
+                waterDistance, openWater, relief, valleyPotential, marineTerrainPotential, alpineRelief, true, sun);
+    }
+
+    private static Selection classify(int x, int z, float elevation, float slope,
+                                      float regionalTemperature, float regionalRainfall, float regionalElevation,
+                                      float waterDistance, float openWater, float relief, float valleyPotential,
+                                      float marineTerrainPotential, float alpineRelief, boolean regional, float sun) {
         // The model temperature already reflects its coarse altitude. Correct only the local difference.
         float temperature = localTemperature(elevation, regionalTemperature, regionalElevation);
         float regionalMoisture = clamp(regionalRainfall / (500f + 20f * Math.max(0, regionalTemperature)), 0, 2);
-        // Relative relief changes soil retention, not rainfall or regional biome identity.
-        // Multiplicative bounds preserve deserts and wet forests; no neighbouring tile is queried.
+        // Relative relief changes soil retention, not regional rainfall.
         float drainage = .08f * smooth(30, 450, elevation - regionalElevation)
                 + .06f * smooth(.15f, 1.0f, slope);
         float shelter = .06f * smooth(30, 400, regionalElevation - elevation);
@@ -201,6 +236,24 @@ public final class EcologyClassifier {
                 waterDistance, openWater, relief);
         if (shore != 0 && marine < .15f) return terrain(shore, temperature, moisture, slope);
         if (shore != 0) wetness *= smooth(.15f, .45f, marine);
+        // Keep existing coast, wetland and basin inputs. Use the profile-6 lapse and
+        // exposure on dry land, with a gradual return to the old climate at wet edges.
+        float climate = regionalTemperature;
+        if (regional && shore == 0) {
+            float land = 1 - smooth(0, .15f, Math.max(wetness, marine));
+            float humidity = smooth(.35f, 1.45f, regionalMoisture);
+            float rate = .007f - .0015f * humidity * smooth(-20, 5, regionalTemperature);
+            float adjusted = regionalTemperature - rate * (elevation - Math.max(0, regionalElevation));
+            float exposure = sun * smooth(20, 110, elevation) * smooth(.03f, .24f, slope)
+                    * (1 - smooth(.02f, .35f, valleyPotential));
+            float drying = .22f * exposure * smooth(-3, 14, adjusted);
+            temperature += land * (adjusted + 1.6f * exposure - temperature);
+            climate += land * (temperature - regionalTemperature);
+            moisture = clamp(moisture - land * regionalMoisture * drying, 0, 2);
+            // Only part of the local soil anomaly moves the regional boundary.
+            // Otherwise every shaded block on a slope could become a separate patch.
+            regionalMoisture += .35f * land * (moisture - regionalMoisture);
+        }
         float cold = coldState(temperature);
         float alpine = alpineExposure(temperature, slope, alpineRelief);
 
@@ -213,13 +266,12 @@ public final class EcologyClassifier {
         // Finish thinning before the alpine identity starts; temperature and relief vary continuously.
         cover *= 1 - smooth(.15f, .65f, alpine);
         int id;
-        // Warm identities stay regional. Cold identities below share the actual local cold state.
-        if (regionalMoisture < .30f && regionalTemperature > 10) id = 11;
-        else if (regionalTemperature < 5) id = regionalCover > .65f ? 4 : regionalCover > .22f ? 5 : 6;
-        else if (regionalTemperature >= 23 && regionalMoisture >= .65f) id = regionalCover > .65f ? 9 : 10;
+        if (regionalMoisture < .30f && climate > 10) id = 11;
+        else if (climate < 5) id = regionalCover > .65f ? 4 : regionalCover > .22f ? 5 : 6;
+        else if (climate >= 23 && regionalMoisture >= .65f) id = regionalCover > .65f ? 9 : 10;
         // Dry woodland needs its own aridity band: the generic cover cut-off restricted
         // it to moisture 0.635..0.65. Cover itself remains continuous across this label.
-        else if (regionalMoisture < .65f && regionalTemperature > 17) id = regionalMoisture >= .52f ? 7 : 8;
+        else if (regionalMoisture < .65f && climate > 17) id = regionalMoisture >= .52f ? 7 : 8;
         else id = regionalCover > .65f ? 1 : regionalCover > .22f ? 2 : 3;
         // Append finer regional identities without changing existing numeric IDs
         // or using labels to change continuous vegetation/material controls.
@@ -230,7 +282,7 @@ public final class EcologyClassifier {
         }
         else if (id == 1 && regionalElevation >= 700) id = 14;
         else if (id == 1 && regionalMoisture >= 1.45f) id = 13;
-        else if (id == 3 && regionalTemperature <= 17 && regionalMoisture < .52f) id = 15;
+        else if (id == 3 && climate <= 17 && regionalMoisture < .52f) id = 15;
         Sample habitat = new Sample(id, clamp(cover, 0, 1), temperature, moisture, slope, wetness, marine);
         id = WetlandEcology.biomeId(id, habitat);
         cover = WetlandEcology.treeCover(cover, WetlandEcology.weights(habitat));

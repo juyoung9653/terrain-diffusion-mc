@@ -1,6 +1,7 @@
 package com.github.xandergos.terraindiffusionmc.mixin;
 
 import com.github.xandergos.terraindiffusionmc.world.geology.RiverChannelData;
+import com.github.xandergos.terraindiffusionmc.world.river.SurfaceRiverCurrents;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.ProtoChunk;
@@ -16,5 +17,6 @@ public abstract class LevelChunkRiverChannelDataMixin {
     private void terrainDiffusion$copyRiverChannels(ServerLevel level, ProtoChunk proto,
                                                     LevelChunk.PostLoadProcessor postLoad, CallbackInfo ci) {
         RiverChannelData.copy(proto, (LevelChunk) (Object) this);
+        SurfaceRiverCurrents.copy(proto, (LevelChunk) (Object) this);
     }
 }

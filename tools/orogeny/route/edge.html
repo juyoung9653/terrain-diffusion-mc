@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>강변과 수원 비교</title>
+<style>__STYLE__
+main{grid-template-columns:minmax(0,1fr) clamp(348px,27vw,416px)}
+aside{padding:19px 20px}
+.tools,.legend{gap:7px}
+.legend{gap:16px}
+#cutbox{top:67px}
+.modes{margin:13px 0;gap:7px}
+.modes button{padding:10px;min-height:54px}
+.modes small{margin-top:3px}
+#method{min-height:3.3em}
+section{margin-top:14px;padding-top:12px}
+table{margin:8px 0}
+th,td{padding:6px 2px}
+th:first-child,td:first-child{width:46%}
+.hint{font-size:12px}
+#when{display:flex;gap:3px;border-radius:12px;background:#e6ede8;padding:4px}
+#when button{flex:1;border:0;background:none;font-size:13px;padding:8px 4px;color:#41605a}
+#when button[aria-pressed=true]{color:#fff;background:var(--green);box-shadow:0 1px 4px #245b5240}
+#compare{max-width:58%;padding:6px;font-size:12px}
+.timing{margin-top:14px}
+.note{margin-top:10px}
+#detail{font-size:13px;margin-top:10px;color:#295951;line-height:1.5}
+@media(max-height:835px) and (min-width:841px){.modes button{min-height:46px;padding:7px 10px}.modes{margin:10px 0}aside{padding:12px 16px}th,td{padding:5px 2px}}
+@media(max-width:840px){.modes{grid-template-columns:repeat(3,1fr)}.modes button{padding:8px 3px}aside{padding:14px}.tools button{font-size:12px;padding:0 8px}.legend{gap:7px;font-size:11px}.legend span{gap:4px}.tools{gap:4px}#cutbox{top:98px}#method{min-height:0}#help{display:none}}
+</style>
+<header>
+<div class="title">
+<svg width="40" height="40" viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="12" fill="#126452"/><path d="M4 21L12 8L19 21L28 6L36 21" fill="#8ed195"/><path d="M30 15Q3 19 22 23T12 38L26 38Q42 29 25 24T30 15" fill="#bcf0ff"/></svg>
+<h1>강변과 수원<span>3D 모의실험</span></h1>
+</div>
+<div class="choose"><label for="site">시험 지형</label><select id="site" aria-label="시험 지형"></select></div>
+</header>
+<main>
+<div id="stage">
+<canvas id="scene" tabindex="0" aria-label="물길을 끌어 회전하거나 휠로 확대하고, 블록을 가리켜 높이를 확인할 수 있습니다."></canvas>
+<div class="tools">
+<button id="highlight">변경 표시</button>
+<button id="slice">단면</button>
+<button id="dry">물 숨기기</button>
+<button id="overview">전체 보기</button>
+</div>
+<div id="cutbox" hidden><label for="cut">단면 <span id="cutpos"></span> <input type="range" id="cut"></label></div>
+<div class="zoom">
+<button id="reset" title="처음 시점" aria-label="처음 시점"><svg viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 1 7M4 4v6h6"/></svg></button>
+<button id="plus" aria-label="확대">+</button><button id="minus" aria-label="축소">−</button>
+</div>
+<div class="legend">
+<span id="cutMark"><i style="background:#b26949"></i>깎은 땅</span>
+<span id="fillMark"><i style="background:#c5cb69"></i>메운 땅</span>
+<span id="sourceMark"><i style="background:#227cb2"></i>수원</span>
+<span id="flowMark"><i style="background:#64e7cd"></i>흐른 물</span>
+<span id="dropMark"><i style="background:#fff;border:2px solid #d07305"></i>내린 곳</span>
+<span id="restoreMark"><i style="background:#9754ae"></i>재생된 수원</span>
+<span id="spillMark"><i style="background:#e5604e"></i>넘친 물</span>
+<span id="help">끌어서 회전 · 휠로 확대</span>
+</div>
+<div id="tip" class="tip" hidden></div>
+</div>
+<aside>
+<div class="row"><h2>강변을 만드는 방법</h2><span class="hint">추천 방식 ③</span></div>
+<div class="modes"><button id="first"></button><button id="second"></button><button id="best"></button></div>
+<p id="method"></p>
+<div id="when" class="timing"><button id="start">처음 놓은 물</button><button id="settled">100틱 뒤</button></div>
+<p id="detail"></p>
+<section>
+<div class="row"><h3>같은 지형 비교</h3><select id="compare" aria-label="두 번째 비교 방식"></select></div>
+<table id="metrics" aria-label="선택한 세 가지 방식 비교"></table>
+<p class="note">표의 높이 차는 물길 각 칸의 원래 지면과 100틱 뒤 수면을 비교한 평균입니다. 물이 다시 찬 곳 중 일부는 흐르는 물입니다. 맨 아래 행은 400틱 뒤 강 밖에 물이 있는 칸 수입니다.</p>
+<p class="note">시험용 지형에 물 흐름을 단순화해 적용했습니다. 실제 게임의 물 갱신 순서와 차이가 있습니다.</p>
+</section>
+</aside>
+</main>
+<script type="application/json" id="data">__SCENES__</script>
+<script>__VIEWER__</script>
+</html>

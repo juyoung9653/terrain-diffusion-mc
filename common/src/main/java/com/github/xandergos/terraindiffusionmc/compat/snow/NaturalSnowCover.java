@@ -5,6 +5,7 @@ import com.github.xandergos.terraindiffusionmc.config.TerrainDiffusionConfig;
 import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSource;
 import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSources;
 import com.github.xandergos.terraindiffusionmc.world.ecology.NaturalEcology;
+import com.github.xandergos.terraindiffusionmc.world.river.WorldOrogenyRiverState;
 import net.minecraft.core.BlockPos;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.BlockGetter;
@@ -53,7 +54,12 @@ public final class NaturalSnowCover {
     public static boolean eligible(ChunkGenerator generator, int x, int z) {
         var surface = NaturalEcology.surfaceSample(generator, x, z);
         return surface != null && EcologyClassifier.naturalSnowCover(x, z, surface.elevation(),
-                surface.climate().temperature(), surface.snowRetention());
+                surface.climate().temperature(), surface.snowRetention(), perBlock());
+    }
+
+    private static boolean perBlock() {
+        var settings = WorldOrogenyRiverState.settings();
+        return settings != null && settings.regional();
     }
 
     /** Null delegates to vanilla outside TD; weather must never start model inference. */
@@ -71,9 +77,9 @@ public final class NaturalSnowCover {
         }
         return freezing
                 ? EcologyClassifier.naturalIceCover(pos.getX(), pos.getZ(), surface.elevation(),
-                        surface.climate().temperature(), surface.snowRetention())
+                        surface.climate().temperature(), surface.snowRetention(), perBlock())
                 : EcologyClassifier.naturalSnowCover(pos.getX(), pos.getZ(), surface.elevation(),
-                        surface.climate().temperature(), surface.snowRetention());
+                        surface.climate().temperature(), surface.snowRetention(), perBlock());
     }
 
     /** Retain vanilla water freezing while replacing its biome-label-driven snow placement. */

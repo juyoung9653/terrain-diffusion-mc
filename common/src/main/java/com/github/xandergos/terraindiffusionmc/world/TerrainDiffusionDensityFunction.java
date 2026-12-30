@@ -2,6 +2,7 @@ package com.github.xandergos.terraindiffusionmc.world;
 
 import com.github.xandergos.terraindiffusionmc.pipeline.LocalTerrainProvider;
 import com.github.xandergos.terraindiffusionmc.pipeline.LocalTerrainProvider.HeightmapData;
+import com.github.xandergos.terraindiffusionmc.hydrology.OrogenyWaterTile;
 import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.Codec;
 import net.minecraft.util.KeyDispatchDataCodec;
@@ -35,6 +36,9 @@ public class TerrainDiffusionDensityFunction implements DensityFunction {
         int z = pos.blockZ();
         int y = pos.blockY();
 
+        int channelHeight = orogenyHeight(x, z);
+        if (channelHeight != Integer.MIN_VALUE) return channelHeight - y;
+
         int sampledHeight = LocalTerrainProvider.scopedGroundHeight(x, z);
         if (sampledHeight != Integer.MIN_VALUE) {
             return height((short) sampledHeight) - y;
@@ -67,6 +71,13 @@ public class TerrainDiffusionDensityFunction implements DensityFunction {
         );
 
         return targetHeight - y;
+    }
+
+    private static int orogenyHeight(int x, int z) {
+        OrogenyWaterTile tile = LocalTerrainProvider.getOrogenyWaterTile(x, z);
+        if (tile == null) return Integer.MIN_VALUE;
+        short surface = tile.surfaceY[z - tile.minZ][x - tile.minX];
+        return surface == OrogenyWaterTile.NONE ? Integer.MIN_VALUE : surface + 1;
     }
 
     private static final class FillContext {
@@ -106,6 +117,12 @@ public class TerrainDiffusionDensityFunction implements DensityFunction {
             if (i == 0 || x != previousX || z != previousZ) {
                 previousX = x;
                 previousZ = z;
+                int channelHeight = orogenyHeight(x, z);
+                if (channelHeight != Integer.MIN_VALUE) {
+                    targetHeight = channelHeight;
+                    densities[i] = targetHeight - pos.blockY();
+                    continue;
+                }
                 int meters = LocalTerrainProvider.scopedGroundHeight(x, z);
                 if (meters == Integer.MIN_VALUE) {
                     ctx.update(x, z);

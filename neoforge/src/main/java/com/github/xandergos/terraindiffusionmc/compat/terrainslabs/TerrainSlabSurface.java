@@ -46,6 +46,10 @@ public final class TerrainSlabSurface {
         String path = TerrainSlabSurfacePolicy.replacement(version, source, true, true, supported,
                 climate.temperature(), climate.moisture(), material);
         if (path == null) return proposed;
+        return withMaterial(proposed, path, supported);
+    }
+
+    static BlockState withMaterial(BlockState proposed, String path, boolean supported) {
         BlockState target = BuiltInRegistries.BLOCK.get(ResourceLocation.fromNamespaceAndPath("terrain_slabs", path))
                 .defaultBlockState();
         if (!(target.getBlock() instanceof SlabBlock) || !supported && target.getBlock() instanceof Fallable) return proposed;
@@ -58,7 +62,7 @@ public final class TerrainSlabSurface {
         return generated(target) ? target : proposed;
     }
 
-    private static boolean generated(BlockState state) {
+    static boolean generated(BlockState state) {
         Property<?> property = state.getBlock().getStateDefinition().getProperty("generated");
         return property != null && Boolean.TRUE.equals(state.getValues().get(property));
     }

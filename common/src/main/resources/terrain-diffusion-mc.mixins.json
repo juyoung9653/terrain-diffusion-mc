@@ -39,6 +39,7 @@
     "StructureStartPolicyMixin",
     "MinecraftServerMixin",
     "RiverPreviewBootstrapMixin",
+    "OrogenyRiverGenerationMixin",
     "RiverPreviewCarverMixin",
     "CarvingContextMixin",
     "WorldCarverMixin"

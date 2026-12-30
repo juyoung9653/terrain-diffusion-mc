@@ -11,6 +11,7 @@
     "vanillakelp.VanillaKelpPlacedFeatureMixin",
     "vanillakelp.VanillaKelpNoiseCountMixin",
     "TerrainSlabRiverFeatureMixin",
+    "RegionalBedMaterialMixin",
     "SubmergedTreeGroundMixin",
     "IncendiumFunctionMixin",
     "IncendiumOriginLifecycleMixin",
@@ -71,7 +72,12 @@
     "StreamsBankMaterial2138Mixin",
     "StreamsBankMaterial2152Mixin"
   ],
-  "client": ["ChunkPacketFailureCaptureMixin"],
+  "client": [
+    "ChunkPacketFailureCaptureMixin",
+    "client.RiverFluidRendererMixin",
+    "client.RiverPlayerFluidMixin",
+    "client.RiverPlayerTravelMixin"
+  ],
   "injectors": {
     "defaultRequire": 1
   }

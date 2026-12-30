@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>골짜기를 따라 흐르는 강</title>
+<style>__STYLE__
+main{grid-template-columns:minmax(0,1fr) clamp(340px,26vw,410px)}
+.modes{margin:12px 0;gap:7px}
+.modes button{min-height:54px;padding:9px 12px}
+aside{padding:18px 20px}
+#method{min-height:3.2em}
+section{margin-top:12px;padding-top:12px}
+th,td{padding:6px 3px}
+.legend{max-width:calc(100% - 48px);gap:12px}
+.info{display:none}
+#cutbox{top:72px}
+.note{margin-top:10px}
+#profile{display:block;width:100%;height:72px;margin-top:7px}
+#profile text{fill:#486867;font-size:11px}
+#profile .trace{stroke:#06755c;stroke-linejoin:round;fill:none;stroke-width:2.5}
+#profile .ground{stroke:#a17648;stroke-width:1.6;fill:none;stroke-dasharray:4 2}
+#key{display:flex;gap:14px;font-size:12px;align-items:center;color:#466765}
+#key i{display:inline-block;width:16px;border-top:2px solid #06755c;vertical-align:middle;margin-right:6px}
+#key .land{border-top:2px dashed #a17648}
+@media(max-width:840px){.modes button{padding:10px 3px}#cutbox{top:98px}.legend{font-size:11px;gap:7px}.tools{gap:4px}.tools button{padding:0 7px;font-size:12px}.modes small,h1 span{display:none}}
+@media(max-height:810px) and (min-width:841px){aside{padding:14px 18px}#profile{height:60px}th,td{padding:5px 3px}.modes button{min-height:50px;padding:7px 11px}}
+</style>
+<header>
+<div class="title">
+<svg width="40" height="40" viewBox="0 0 40 40" aria-hidden="true">
+<rect width="40" height="40" rx="12" fill="#126452"/>
+<path d="M4 21L12 8L19 21L28 6L36 21" fill="#8ed195"/>
+<path d="M30 15Q3 19 22 23T12 38L26 38Q42 29 25 24T30 15" fill="#bcf0ff"/>
+</svg>
+<h1>골짜기 물길<span>3D 모의실험</span></h1></div>
+<div class="choose"><label for="site">시험 지형</label><select id="site" aria-label="시험 지형"></select></div>
+</header>
+<main>
+<div id="stage">
+<canvas id="scene" tabindex="0" aria-label="3D 물길. 끌어서 회전하고 휠로 확대합니다."></canvas>
+<div class="tools">
+<button id="line" aria-pressed="true">경로 비교</button>
+<button id="highlight">변경 표시</button>
+<button id="slice">단면</button>
+<button id="dry">물 숨기기</button>
+<button id="overview">가까이</button>
+</div>
+<div id="cutbox" hidden><label for="cut">단면 <span id="cutpos"></span> <input type="range" id="cut"></label></div>
+<div class="zoom">
+<button id="reset" title="처음 시점으로" aria-label="처음 시점으로"><svg viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 1 7M4 4v6h6"/></svg></button>
+<button id="plus" aria-label="확대">+</button>
+<button id="minus" aria-label="축소">−</button>
+</div>
+<div class="legend">
+<span id="old"><i style="height:0;width:19px;border-top:3px dashed #a65625;border-radius:0"></i>고정 경로</span>
+<span id="now"><i style="background:#115c8c"></i>선택 경로</span>
+<span id="cutMark"><i style="background:#b26949"></i>깎은 땅</span>
+<span id="fillMark"><i style="background:#c5cb69"></i>메운 땅</span>
+<span id="wallMark"><i style="background:#e39a39"></i>추가 둑</span>
+<span id="hint">끌어서 회전 · 휠로 확대</span>
+</div>
+<div class="tip" id="tip" hidden></div>
+</div>
+<aside>
+<div class="row"><h2>강 만드는 방식</h2><span class="hint">D · E · F 키로 전환</span></div>
+<div class="modes">
+<button id="D"><b>D</b><span>기존 보정<small>정해진 길에서 수면 맞추기</small></span><i></i></button>
+<button id="E"><b>E</b><span>물길 탐색<small>낮은 지형을 따라 돌아가기</small></span><i></i></button>
+<button id="F"><b>F</b><span>물길과 강변<small>돌아간 길 옆의 경사도 다듬기</small></span><i></i></button>
+</div>
+<p id="method"></p>
+<section>
+<div class="row"><h3>물길 중심의 높이</h3><span class="hint">상류 → 하류</span></div>
+<svg viewBox="0 0 304 72" id="profile" role="img" aria-label="상류부터 하류까지 물길 중심의 원래 지면과 수원 높이"></svg>
+<div id="key"><span><i class="land"></i>원래 지면</span><span><i></i>계획 수면</span></div>
+</section>
+<section>
+<div class="row"><h3>같은 지형에서 비교</h3><span class="hint">블록 단위</span></div>
+<table id="metrics" aria-label="같은 지형에서 방식별 차이"></table>
+<p class="note">합성 지형에서 강의 양끝과 폭, 수심을 고정했습니다. 물가 턱은 100틱 뒤 물과 땅이 맞닿은 면, 새 턱은 흙을 다듬으며 더 가팔라진 2칸 이상의 단차를 셉니다. 물 흐름은 단순화했습니다.</p>
+</section>
+</aside>
+</main>
+<script type="application/json" id="data">__SCENES__</script>
+<script>__VIEWER__</script>
+</html>
