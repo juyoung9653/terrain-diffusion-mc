@@ -34,6 +34,8 @@ public final class EcoWetlandGroundcoverFeature extends Feature<NoneFeatureConfi
         int startZ = Math.floorDiv(context.origin().getZ(), 16) * 16;
         CoastalContext coastalSamples = new CoastalContext(context.chunkGenerator());
         var water = NaturalEcology.plannedWaterLevels(context.chunkGenerator());
+        var river = NaturalEcology.stands(level) ? com.github.xandergos.terraindiffusionmc.pipeline.LocalTerrainProvider
+                .getOrogenyWaterTile(startX, startZ) : null;
         var structures = EcoSurfaceFeature.structurePieces(level, level.getChunk(startX >> 4, startZ >> 4),
                 startX >> 4, startZ >> 4);
         boolean changed = false;
@@ -54,10 +56,14 @@ public final class EcoWetlandGroundcoverFeature extends Feature<NoneFeatureConfi
                         || EcoSurfaceFeature.intersectsStructureEnvelope(structures, bank.above())) continue;
                 EcologyClassifier.Sample sample = surface.climate();
                 WetlandEcology.Weights wetland = WetlandEcology.weights(sample);
-                if (wetland.total() > 0 && (biome == null || !PlantHabitat.isExtreme(biome))) {
+                boolean bankReeds = river != null && sample.temperature() > 5 && sample.slope() < .24f
+                        && sample.marineInfluence() < .12f && freeDryAir(level, bank)
+                        && StandEcology.nearWater(river, x, z, bank.getY() - 1, 2, 1);
+                if ((wetland.total() > 0 || bankReeds) && (biome == null || !PlantHabitat.isExtreme(biome))) {
                     float patch = Understory.patch(level.getSeed() ^ REED_SALT, x, z);
-                    changed |= placeLilyPad(level, x, z, sample, wetland, coastalSamples, patch);
-                    changed |= placeReed(level, bank, sample, wetland, patch);
+                    if (wetland.total() > 0)
+                        changed |= placeLilyPad(level, x, z, sample, wetland, coastalSamples, patch);
+                    changed |= placeReed(level, bank, sample, wetland, patch, bankReeds);
                 }
                 if (biome != null && freeDryAir(level, bank))
                     changed |= placeColony(level, bank, biome, surface, wetland, water);
@@ -88,8 +94,9 @@ public final class EcoWetlandGroundcoverFeature extends Feature<NoneFeatureConfi
 
     private static boolean placeReed(WorldGenLevel level, BlockPos pos,
                                      EcologyClassifier.Sample sample,
-                                     WetlandEcology.Weights wetland, float patch) {
+                                     WetlandEcology.Weights wetland, float patch, boolean bankReeds) {
         float chance = Understory.bankChance(wetland, sample.temperature(), sample.slope(), patch, false);
+        if (bankReeds) chance = Math.max(chance, .5f * EcologyClassifier.smooth(.33f, .78f, patch));
         if (!FeatureEcologyMath.coordinateChance(level.getSeed(), pos.getX(), pos.getZ(), REED_SALT, chance))
             return false;
         BlockState reed = Blocks.SUGAR_CANE.defaultBlockState();

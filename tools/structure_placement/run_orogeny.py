@@ -96,6 +96,8 @@ def plains_receipt(path,*,contours=False,regional=False):
             or any(marker[k,][3] != profile[k] for k in ('version','seed','scale','terrainProfile','lowerSources'))):
         return 'wrong_saved_plains_profile'
     if regional:
+        if profile.get('forestEcology') is not True or marker['forestEcology',][3] != 1:
+            return 'missing_saved_forest_ecology'
         if not data.get('contours') or (profile['seed'],profile['scale'])!=(data['seed'],data['scale']):
             return 'invalid_regional_profile'
         points=[('channel',992,-1139),('upstream',1007,-1152),('downstream',980,-1125),

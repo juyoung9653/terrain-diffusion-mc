@@ -2,6 +2,7 @@ package com.github.xandergos.terraindiffusionmc.world.ecology;
 
 import com.github.xandergos.terraindiffusionmc.pipeline.EcologyClassifier;
 import com.github.xandergos.terraindiffusionmc.pipeline.WetlandEcology;
+import com.github.xandergos.terraindiffusionmc.pipeline.LocalTerrainProvider;
 import com.github.xandergos.terraindiffusionmc.world.WorldScaleManager;
 import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSources;
 import com.github.xandergos.terraindiffusionmc.world.ecology.CanopyPolicy.Form;
@@ -69,6 +70,10 @@ public final class EcoTreesFeature extends Feature<NoneFeatureConfiguration> {
         var source = TerrainDiffusionBiomeSources.find(generator.getBiomeSource());
         if (source.naturalTerrainProfile() >= 2 && source.ecologyShowcase().isEmpty())
             chance *= FeatureEcologyMath.alpineTreeEstablishment(surface.elevation(), sample.temperature(), sample.treeCover());
+        boolean stands = surface.terrainBiomeId() == 0 && NaturalEcology.stands(level);
+        int x = origin.getX(), z = origin.getZ();
+        float stage = stands ? StandEcology.age(sample, level.getSeed(), x, z, scale) : 0;
+        if (stands) chance *= StandEcology.density(sample.biomeId(), stage, patch);
         if (context.random().nextFloat() >= chance) return false;
 
         Registry<ConfiguredFeature<?, ?>> registry = level.registryAccess().registryOrThrow(Registries.CONFIGURED_FEATURE);
@@ -82,6 +87,22 @@ public final class EcoTreesFeature extends Feature<NoneFeatureConfiguration> {
                 sample.wetness(), sample.slope());
         Form choice = choose(surface, habitat, context.random(), saturatedWetland, coastalCanopy);
         if (choice == null) return false;
+        if (stands && choice == Form.SWAMP_OAK && habitat.freshwaterSwamp() <= .08f
+                && !StandEcology.nearWater(LocalTerrainProvider.getOrogenyWaterTile(x, z), x, z,
+                        origin.getY() - 1, 48, 3)) {
+            choice = CanopyPolicy.dryForm(sample, habitat, surface.elevation(), coastalCanopy,
+                    ForestFloor.draw(level.getSeed(), x, z, 0x445259L));
+        }
+        if (stands && !coastalCanopy && !saturatedWetland && !choice.wetland()
+                && sample.marineInfluence() < .12f) {
+            choice = StandEcology.species(choice, sample, level.getSeed(), x, z, scale);
+            if (sample.temperature() > 4 && sample.slope() < .28f && sample.moisture() > .5f
+                    && (sample.biomeId() <= 10 || sample.biomeId() == 13 || sample.biomeId() == 23)
+                    && FeatureEcologyMath.broadPatch(level.getSeed() ^ 0x42414E4BL, x, z, 21) > .47f
+                    && StandEcology.nearWater(LocalTerrainProvider.getOrogenyWaterTile(x, z), x, z,
+                            origin.getY() - 1, 48, 3))
+                choice = Form.SWAMP_OAK;
+        }
         BlockPos wetlandRoot = choice.wetland() ? shallowWetlandRoot(level, origin) : null;
         if (choice == Form.MANGROVE && wetlandRoot == null && !mangroveSite(level, origin, sample)) {
             // A saturated mangrove site without real mud/water support is not a
@@ -120,7 +141,7 @@ public final class EcoTreesFeature extends Feature<NoneFeatureConfiguration> {
                 && ForestLayers.inland(level, treeOrigin, EcoGroundcoverFeature.ecologyPath(level, treeOrigin), surface);
         float age = 0, variant = 0;
         if (inland) {
-            age = Habitat.maturity(level.getSeed(), origin.getX(), origin.getZ(), scale);
+            age = stands ? stage : Habitat.maturity(level.getSeed(), x, z, scale);
             variant = ForestFloor.draw(level.getSeed(), origin.getX(), origin.getZ(), 0x43524F574EL);
             choice = Habitat.succession(choice, sample, age, variant);
         }

@@ -105,8 +105,13 @@ final class ForestLayers {
 
     static GroundcoverKind colony(WorldGenLevel level, BlockPos pos, String biome, Sample sample, GroundcoverKind kind) {
         if (sample.treeCover() < .26f || sample.moisture() < .55f) return kind;
-        var choice = ForestFloor.colony(kind, sample, shade(level, pos, sample, true),
-                ForestFloor.draw(level.getSeed(), pos.getX(), pos.getZ(), 0x4C49474854L));
+        float lightCover = shade(level, pos, sample, true);
+        float roll = ForestFloor.draw(level.getSeed(), pos.getX(), pos.getZ(), 0x4C49474854L);
+        var choice = ForestFloor.colony(kind, sample, lightCover, roll);
+        if (NaturalEcology.stands(level) && sample.temperature() > 0 && lightCover > .65f
+                && sample.moisture() > .9f && roll < .14f
+                && FeatureEcologyMath.broadPatch(level.getSeed() ^ 0x46554E47L, pos.getX(), pos.getZ(), 6) > .53f)
+            choice = GroundcoverKind.MUSHROOM;
         return PlantHabitat.allows(biome, choice) ? choice : kind;
     }
 
@@ -117,10 +122,12 @@ final class ForestLayers {
         float roll = ForestFloor.draw(seed, x, z, 0x534E414753L);
         if (roll >= .062f) return false;
         Sample s = surface.climate();
-        float age = Habitat.maturity(seed, x, z, scale);
+        boolean stands = NaturalEcology.stands(level);
+        float age = stands ? StandEcology.age(s, seed, x, z, scale) : Habitat.maturity(seed, x, z, scale);
         var wood = ForestFloor.wood(s, shade(level, pos, s, true), age, roll);
         if (wood == ForestFloor.Wood.NONE) return false;
         var species = ForestFloor.recruit(s, surface.elevation(), age, seed, x, z);
+        if (stands) species = StandEcology.species(species, s, seed, x, z, scale);
         return switch (wood) {
             case YOUNG -> seedling(level, pos, species, structures);
             case SNAG -> snag(level, pos, species, structures);

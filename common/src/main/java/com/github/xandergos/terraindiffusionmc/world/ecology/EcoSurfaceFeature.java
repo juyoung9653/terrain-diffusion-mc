@@ -62,6 +62,9 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
         int startZ = context.origin().getZ();
         BoundedSurfaceSampler boundarySamples = new BoundedSurfaceSampler();
         NaturalEcology.PlannedWaterLevels plannedWater = NaturalEcology.plannedWaterLevels(generator);
+        boolean stands = NaturalEcology.stands(level);
+        var river = stands ? com.github.xandergos.terraindiffusionmc.pipeline.LocalTerrainProvider
+                .getOrogenyWaterTile(startX, startZ) : null;
         // Wetland water is now shaped with the terrain density before carvers and
         // surface generation. Do not add post-surface single-chunk pools here:
         // they cannot cross a chunk edge and make a biome-sized water table look
@@ -209,6 +212,22 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
                     // whole structure envelope.  Only wetland sediment may use
                     // a known Structory template's empty cells.
                     if (intersectsStructureEnvelope(protectedStructurePieces, top)) continue;
+                    if (stands && material == FeatureEcologyMath.SurfaceMaterial.GRASS && !waterCover
+                            && !wetlandBiome && localWaterLevel == 0 && surfaceSample.terrainBiomeId() == 0
+                            && sample.marineInfluence() < .12f && sample.slope() < .26f
+                            && level.getBlockState(top.above()).isAir()
+                            && (surface.is(Blocks.GRASS_BLOCK) || surface.is(Blocks.DIRT))) {
+                        float drift = .68f * FeatureEcologyMath.broadPatch(level.getSeed() ^ 0x534F494CL, x, z, 13)
+                                + .32f * FeatureEcologyMath.broadPatch(level.getSeed() ^ 0x53544EL, x, z, 5);
+                        if (drift > .56f && level.getBlockState(top.below()).isFaceSturdy(level, top.below(), Direction.UP)
+                                && StandEcology.nearWater(river, x, z, topY, 16, 2)) {
+                            material = FeatureEcologyMath.SurfaceMaterial.GRAVEL;
+                        } else if (sample.treeCover() > .48f && sample.moisture() > .78f
+                                && sample.temperature() > -5 && drift < .46f
+                                && StandEcology.age(sample, level.getSeed(), x, z, WorldScaleManager.getCurrentScale()) > .68f) {
+                            material = FeatureEcologyMath.SurfaceMaterial.PODZOL;
+                        }
+                    }
                     if (material == FeatureEcologyMath.SurfaceMaterial.SAND) {
                         changed |= placeSupportedSand(level, top, allowImmersiveWeatheringSandySoil);
                     } else if (dryGravelShore) {

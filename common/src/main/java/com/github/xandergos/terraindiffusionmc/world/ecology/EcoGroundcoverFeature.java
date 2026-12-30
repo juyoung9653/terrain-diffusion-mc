@@ -41,6 +41,7 @@ public final class EcoGroundcoverFeature extends Feature<NoneFeatureConfiguratio
         var source = com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSources.find(
                 context.chunkGenerator().getBiomeSource());
         boolean layers = source != null && source.naturalBiomes() && source.ecologyShowcase().isEmpty();
+        boolean stands = layers && NaturalEcology.stands(level);
         var structures = layers ? EcoSurfaceFeature.structurePieces(level, level.getChunk(context.origin()),
                 startX >> 4, startZ >> 4) : java.util.List.<EcoSurfaceFeature.StructureProtection>of();
         boolean changed = false;
@@ -68,12 +69,23 @@ public final class EcoGroundcoverFeature extends Feature<NoneFeatureConfiguratio
                 }
                 RandomSource random = RandomSource.create(
                         FeatureEcologyMath.decorationSeed(level.getSeed(), x, z, GROUNDCOVER_SALT));
-                if (random.nextFloat() >= FeatureEcologyMath.groundcoverChance(
+                boolean mosaic = stands && surface.terrainBiomeId() == 0 && !PlantHabitat.isExtreme(biome)
+                        && !EcoSurfaceFeature.intersectsStructureEnvelope(structures, pos)
+                        && !EcoSurfaceFeature.intersectsStructureEnvelope(structures, pos.above())
+                        && !EcoSurfaceFeature.intersectsStructureEnvelope(structures, pos.below());
+                float patch = mosaic ? StandEcology.herbs(sample, level.getSeed(), x, z, scale) : .5f;
+                float chance = FeatureEcologyMath.groundcoverChance(
                         sample.temperature(), sample.moisture(), sample.treeCover(), sample.slope(),
-                        level.getSeed(), x, z, scale)) continue;
+                        level.getSeed(), x, z, scale);
+                if (mosaic) chance *= .58f + .84f * EcologyClassifier.smooth(.25f, .75f, patch);
+                if (random.nextFloat() >= chance) continue;
                 FeatureEcologyMath.GroundcoverKind kind = FeatureEcologyMath.groundcoverWeights(
                         sample.temperature(), sample.moisture(), sample.treeCover(), sample.slope())
                         .choose(random.nextFloat());
+                if (mosaic && patch > .60f && sample.temperature() > 2 && sample.moisture() > .45f
+                        && kind == FeatureEcologyMath.GroundcoverKind.GRASS)
+                    kind = random.nextFloat() < .33f ? FeatureEcologyMath.GroundcoverKind.FLOWER
+                            : FeatureEcologyMath.GroundcoverKind.TALL_GRASS;
                 if (!PlantHabitat.allows(biome, kind)) continue;
                 if (inland) kind = ForestLayers.colony(level, pos, biome, sample, kind);
                 changed |= placeGroundcover(level, pos, kind, random);

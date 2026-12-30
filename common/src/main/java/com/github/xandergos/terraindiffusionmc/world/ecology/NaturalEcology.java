@@ -5,6 +5,8 @@ import com.github.xandergos.terraindiffusionmc.pipeline.EcologyClassifier;
 import com.github.xandergos.terraindiffusionmc.pipeline.EcologyShowcaseProfile;
 import com.github.xandergos.terraindiffusionmc.pipeline.LocalTerrainProvider;
 import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSources;
+import com.github.xandergos.terraindiffusionmc.world.river.WorldOrogenyRiverState;
+import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 
 import java.util.HashMap;
@@ -16,6 +18,11 @@ public final class NaturalEcology {
                                 float snowRetention) { }
 
     private NaturalEcology() { }
+
+    static boolean stands(WorldGenLevel level) {
+        var plan = WorldOrogenyRiverState.settings();
+        return plan != null && plan.forestEcology() && WorldOrogenyRiverState.enabled(level.getLevel());
+    }
 
     /**
      * A per-feature view of the shaped wetland water table. It uses the same

@@ -34,7 +34,12 @@ public final class WorldOrogenyRiverState {
     private static volatile boolean streamsPresent;
     private static volatile Binding active;
 
-    public record Settings(long seed, int scale, int terrainProfile, boolean lowerSources, int version) {
+    public record Settings(long seed, int scale, int terrainProfile, boolean lowerSources, int version,
+                           boolean forestEcology) {
+        public Settings(long seed, int scale, int terrainProfile, boolean lowerSources, int version) {
+            this(seed, scale, terrainProfile, lowerSources, version, false);
+        }
+
         public boolean fitsBanks() {
             return version == FITTED_BANKS_VERSION || fitsPlains();
         }
@@ -91,7 +96,8 @@ public final class WorldOrogenyRiverState {
             } else {
                 boolean lowerSources = Boolean.getBoolean("td.rivers.orogeny.lowerSources");
                 current = new Settings(level.getSeed(), scale, terrainProfile, lowerSources,
-                        lowerSources ? ORIGINAL_VERSION : REGIONAL_VERSION);
+                        lowerSources ? ORIGINAL_VERSION : REGIONAL_VERSION,
+                        !lowerSources && biomeSource.naturalBiomes() && biomeSource.ecologyShowcase().isEmpty());
                 write(path, current);
                 if (!read(path).equals(current)) throw new IOException("River settings readback mismatch");
             }
@@ -127,7 +133,8 @@ public final class WorldOrogenyRiverState {
             throw new IOException("Unrecognized Orogeny river profile");
         }
         return new Settings(nbt.getLong("seed"), nbt.getInt("scale"),
-                nbt.getInt("terrainProfile"), lowerSources, version);
+                nbt.getInt("terrainProfile"), lowerSources, version,
+                version == REGIONAL_VERSION && nbt.getBoolean("forestEcology"));
     }
 
     private static void write(Path path, Settings settings) throws IOException {
@@ -137,6 +144,7 @@ public final class WorldOrogenyRiverState {
         nbt.putInt("scale", settings.scale());
         nbt.putInt("terrainProfile", settings.terrainProfile());
         nbt.putBoolean("lowerSources", settings.lowerSources());
+        if (settings.forestEcology()) nbt.putBoolean("forestEcology", true);
         Files.createDirectories(path.getParent());
         Path temporary = Files.createTempFile(path.getParent(), "td-orogeny-rivers-", ".tmp");
         try {
