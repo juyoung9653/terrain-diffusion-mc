@@ -1,0 +1,34 @@
+plugins {
+    id 'java-library'
+    id 'net.neoforged.moddev' version '2.0.146'
+}
+
+group = 'dev.juyoung'
+version = '1.0.7-td5-experimental'
+base { archivesName = 'better-cubic-lod-neoforge-1.21.1' }
+java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+
+repositories { mavenCentral() }
+
+dependencies {
+    // External mods are supplied by the instance and never packaged in this JAR.
+    compileOnly files(providers.gradleProperty('bccJar').getOrElse('.tmp/bcc.jar'))
+    compileOnly files(providers.gradleProperty('tdJar').getOrElse('../terrain-diffusion-mc/neoforge/build/libs/NeoForge-terrain-diffusion-mc-2.3.0-cuda+1.21.1.jar'))
+    compileOnly files(providers.gradleProperty('voxyJar').getOrElse('../Voxy-Neoforge.-1.21.1/build/libs/voxy-0.2.12-alpha.jar'))
+}
+
+neoForge {
+    version = '21.1.264'
+    mods {
+        bettercubiclod { sourceSet(sourceSets.main) }
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+processResources {
+    inputs.property('version', project.version)
+    filesMatching('META-INF/neoforge.mods.toml') { expand(version: project.version) }
+}

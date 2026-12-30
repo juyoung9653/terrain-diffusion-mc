@@ -1,0 +1,30 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "dev.juyoung.bettercubiclod.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": [
+    "TerrainCarversMixin",
+    "C2meFluidFilterMixin",
+    "RiverCurrentMixin",
+    "BeforeDecorationMixin",
+    "CurrentWaterMixin",
+    "InitialSpawnMixin",
+    "CubeStorageMixin",
+    "ColumnWorldMixin",
+    "ColumnStorageMixin",
+    "SubsurfaceMixin",
+    "UndergroundSlabAnchorMixin",
+    "UndergroundSlabWindowMixin"
+  ],
+  "client": [
+    "CreateWorldScreenMixin",
+    "TerrainWorldCreationMixin",
+    "CubeDeliveryMixin",
+    "VoxyIngestMixin",
+    "VoxyRenderHeightMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}
