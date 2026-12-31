@@ -8,6 +8,8 @@
     "TerrainGeneratorSelectionMixin",
     "FastNoiseBiomePaletteMixin",
     "CubicGenerationBudgetMixin",
+    "CubicViewBoundsMixin",
+    "CubicViewIndexMixin",
     "CubicRiverCurrentSyncMixin",
     "vanillakelp.VanillaKelpNoiseCountAccessor",
     "vanillakelp.VanillaKelpHeightmapAccessor",

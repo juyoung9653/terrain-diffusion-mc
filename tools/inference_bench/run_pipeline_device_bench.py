@@ -73,7 +73,8 @@ def main() -> int:
         pipeline.mkdir(parents=True)
         production = ROOT / "common/src/main/java" / PACKAGE / "pipeline"
         source_hashes = {}
-        for name in ("WorldPipeline.java", "PipelineModels.java", "OnnxModel.java", "WorldPipelineModelConfig.java"):
+        for name in ("WorldPipeline.java", "PipelineModels.java", "OnnxModel.java",
+                     "GenerationTimeline.java", "WorldPipelineModelConfig.java"):
             source_hashes[name] = sha(production / name)
             text = (production / name).read_text(encoding="utf-8")
             if name == "OnnxModel.java":

@@ -219,7 +219,8 @@ def main() -> None:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content, encoding="utf-8")
         result = subprocess.run(
-            [javac, "-d", str(work / "classes"), str(ONNX_MODEL), *map(str, work.rglob("*.java"))],
+            [javac, "-d", str(work / "classes"), str(ONNX_MODEL),
+             str(ONNX_MODEL.with_name("GenerationTimeline.java")), *map(str, work.rglob("*.java"))],
             text=True, capture_output=True,
         )
         if result.returncode:

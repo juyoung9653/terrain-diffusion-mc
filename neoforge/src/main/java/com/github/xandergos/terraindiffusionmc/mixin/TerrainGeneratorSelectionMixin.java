@@ -2,6 +2,7 @@ package com.github.xandergos.terraindiffusionmc.mixin;
 
 import com.github.xandergos.terraindiffusionmc.world.structure.TerrainDiffusionChunkGenerator;
 import net.minecraft.server.level.ChunkMap;
+import com.github.xandergos.terraindiffusionmc.world.GenerationProfile;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.chunk.ChunkGenerator;
@@ -19,7 +20,7 @@ public abstract class TerrainGeneratorSelectionMixin {
     @ModifyVariable(method = "<init>", argsOnly = true, at = @At(value = "INVOKE",
             target = "Lnet/minecraft/server/level/ServerLevel;getSeed()J", ordinal = 0))
     private ChunkGenerator terrainDiffusion$selectGenerator(ChunkGenerator original) {
-        if (level.dimension() != Level.OVERWORLD || !Boolean.getBoolean("td.generator.enabled")) return original;
+        if (level.dimension() != Level.OVERWORLD || !GenerationProfile.useGenerator()) return original;
         return TerrainDiffusionChunkGenerator.select(original);
     }
 }

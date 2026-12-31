@@ -95,7 +95,8 @@ def main() -> None:
         work=Path(temp)
         for relative, content in SOURCES.items():
             path=work / relative; path.parent.mkdir(parents=True,exist_ok=True); path.write_text(content,encoding="utf-8")
-        result=subprocess.run([javac,"-d",str(work/"classes"),str(ONNX_MODEL),*map(str,work.rglob("*.java"))],text=True,capture_output=True)
+        result=subprocess.run([javac,"-d",str(work/"classes"),str(ONNX_MODEL),
+                               str(ONNX_MODEL.with_name("GenerationTimeline.java")),*map(str,work.rglob("*.java"))],text=True,capture_output=True)
         if result.returncode: raise SystemExit(result.stdout+result.stderr)
         result=subprocess.run([java, "-Djava.io.tmpdir=" + str(work / "jvm-tmp"), "-cp",str(work/"classes"),"Harness"],text=True,capture_output=True)
         if result.returncode: raise SystemExit(result.stdout+result.stderr)
