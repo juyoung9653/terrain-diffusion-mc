@@ -97,34 +97,47 @@ public final class DrainageNetwork {
 
         long[] heap = new long[n];
         int size = 0;
-        int[] order = new int[n];
+        boolean contracted = runoff == null && seaLevel == 0f && edgesAreOutlets && i0 != Integer.MIN_VALUE && width >= 3 && height >= 3;
+        int[] order = contracted ? null : new int[n];
         int popped = 0;
 
-        for (int i = 0; i < n; i++) {
-            int r = i / width, c = i % width;
-            boolean ocean = elev[i] <= seaLevel;
-            boolean edge = edgesAreOutlets && (r == 0 || c == 0 || r == height - 1 || c == width - 1);
-            boolean sink = sinks != null && sinks[i];
-            if (ocean || edge || sink) {
-                closed[i] = true;
-                filled[i] = elev[i];
-                // An ocean cell surrounded by eight other outlets cannot open
-                // a neighbour or be a routing candidate. Its order is immaterial.
-                if (ocean && r > 0 && c > 0 && r + 1 < height && c + 1 < width
-                        && elev[i - 1] <= seaLevel && elev[i + 1] <= seaLevel
-                        && elev[i - width] <= seaLevel && elev[i + width] <= seaLevel
-                        && elev[i - width - 1] <= seaLevel && elev[i - width + 1] <= seaLevel
-                        && elev[i + width - 1] <= seaLevel && elev[i + width + 1] <= seaLevel) continue;
-                size = push(heap, size, key(elev[i], i));
+        if (contracted) {
+            size = contractSlopes(elev, filled, downstream, closed, sinks, heap, height, width);
+            if (size < 0) {
+                // Exceptional elevations retain the original queue ordering.
+                contracted = false;
+                order = new int[n];
+                size = 0;
             }
         }
-        // If nothing is an outlet, seed from the lowest cell so the algorithm still terminates.
-        if (size == 0) {
-            int best = 0;
-            for (int i = 1; i < n; i++) if (elev[i] < elev[best]) best = i;
-            closed[best] = true;
-            filled[best] = elev[best];
-            size = push(heap, size, key(elev[best], best));
+        if (!contracted) {
+            for (int i = 0; i < n; i++) {
+                int r = i / width, c = i % width;
+                boolean ocean = elev[i] <= seaLevel;
+                boolean edge = edgesAreOutlets && (r == 0 || c == 0 || r == height - 1 || c == width - 1);
+                boolean sink = sinks != null && sinks[i];
+                if (ocean || edge || sink) {
+                    closed[i] = true;
+                    filled[i] = elev[i];
+                    // An ocean cell surrounded by eight other outlets cannot open
+                    // a neighbour or be a routing candidate. Its order is immaterial.
+                    if (ocean && r > 0 && c > 0 && r + 1 < height && c + 1 < width
+                            && elev[i - 1] <= seaLevel && elev[i + 1] <= seaLevel
+                            && elev[i - width] <= seaLevel && elev[i + width] <= seaLevel
+                            && elev[i - width - 1] <= seaLevel && elev[i - width + 1] <= seaLevel
+                            && elev[i + width - 1] <= seaLevel && elev[i + width + 1] <= seaLevel) continue;
+                    size = push(heap, size, key(elev[i], i));
+                }
+            }
+            // If nothing is an outlet, seed from the lowest cell so the algorithm still terminates.
+            if (size == 0) {
+                int best = 0;
+                for (int i = 1; i < n; i++) if (elev[i] < elev[best]) best = i;
+                closed[best] = true;
+                filled[best] = elev[best];
+                size = push(heap, size, key(elev[best], best));
+            }
+
         }
 
         final float eps = 1e-3f;
@@ -133,7 +146,7 @@ public final class DrainageNetwork {
             long top = heap[0];
             size = pop(heap, size);
             int i = (int) top;
-            order[popped++] = i;
+            if (order != null) order[popped++] = i;
             int r = i / width, c = i % width;
             float fi = filled[i];
             boolean interior = r > 0 && r + 1 < height && c > 0 && c + 1 < width;
@@ -161,6 +174,14 @@ public final class DrainageNetwork {
 
         if (i0 != Integer.MIN_VALUE) route(filled, dep, downstream, order, popped, height, width, i0, j0, guide);
 
+        if (contracted) {
+            // The rare underflow case can leave a certified slope with no winning facet.
+            for (int i = 0; i < n; i++) if (downstream[i] == i) {
+                long best = Long.MAX_VALUE;
+                for (int off : offsets) best = Math.min(best, key(filled[i + off], i + off));
+                downstream[i] = (int) best;
+            }
+        }
         if (runoff == null) return new DrainageNetwork(height, width, downstream, null, filled, dep);
 
         // Cells were popped in non-decreasing filled order and every cell is popped after its
@@ -173,6 +194,59 @@ public final class DrainageNetwork {
             if (d >= 0) discharge[d] += discharge[i];
         }
         return new DrainageNetwork(height, width, downstream, discharge, filled, dep);
+    }
+
+    /**
+     * Cells with a strictly descending path to an outlet will be reached below their own
+     * altitude. Flooding cannot raise or mark them as depressions. Two cheap sweeps prove
+     * a subset of these paths. Only their frontier must enter the heap: every omitted
+     * cell has all neighbours already closed. The unresolved interior uses the unchanged
+     * ordered flood, including random increments and index tie breaking.
+     *
+     * The river path uses bounded accumulation only. Rho8 accepts strictly lower neighbours,
+     * which necessarily precede a cell in a finite monotone flood. This avoids materialising
+     * a pop-order permutation and then inverting it. Recover a certified cell's original
+     * lowest parent in case the Rho8 step leaves it untouched.
+     */
+    private static int contractSlopes(float[] elev, float[] filled, int[] downstream, boolean[] closed,
+                                      boolean[] sinks, long[] heap, int h, int w) {
+        final int n = h * w;
+        for (float e : elev) if (!Float.isFinite(e)) return -1;
+        System.arraycopy(elev, 0, filled, 0, n);
+        java.util.Arrays.fill(closed, 0, w, true);
+        java.util.Arrays.fill(closed, n - w, n, true);
+        for (int row = w; row < n - w; row += w) {
+            closed[row] = closed[row + w - 1] = true;
+            for (int i = row + 1; i < row + w - 1; i++) {
+                float x = elev[i];
+                if (x <= 0f || (sinks != null && sinks[i])) closed[i] = true;
+                else if ((closed[i-w] && elev[i-w] < x) || (closed[i-1] && elev[i-1] < x)
+                        || (closed[i-w-1] && elev[i-w-1] < x) || (closed[i-w+1] && elev[i-w+1] < x)) {
+                    closed[i] = true;
+                    downstream[i] = i;
+                }
+            }
+        }
+        for (int row = n - 2*w; row > 0; row -= w) {
+            for (int i = row + w - 2; i > row; i--) {
+                if (closed[i]) continue;
+                float x = elev[i];
+                if ((closed[i+w] && elev[i+w] < x) || (closed[i+1] && elev[i+1] < x)
+                        || (closed[i+w-1] && elev[i+w-1] < x) || (closed[i+w+1] && elev[i+w+1] < x)) {
+                    closed[i] = true;
+                    downstream[i] = i;
+                }
+            }
+        }
+        int size = 0;
+        for (int i = 0; i < n; i++) {
+            if (!closed[i]) continue;
+            if (i >= w && i < n - w && i % w != 0 && i % w != w - 1
+                    && closed[i-1] && closed[i+1] && closed[i-w] && closed[i+w]
+                    && closed[i-w-1] && closed[i-w+1] && closed[i+w-1] && closed[i+w+1]) continue;
+            size = push(heap, size, key(elev[i], i));
+        }
+        return size;
     }
 
     private static final float DIAG = (float) Math.sqrt(2);
@@ -201,9 +275,12 @@ public final class DrainageNetwork {
     private static void route(float[] filled, boolean[] dep, int[] downstream, int[] order, int popped, int H, int W,
                               int i0, int j0, float[] guide) {
         int n = H * W;
-        int[] pos = new int[n];
-        java.util.Arrays.fill(pos, Integer.MAX_VALUE);
-        for (int t = 0; t < popped; t++) pos[order[t]] = t;
+        int[] pos = null;
+        if (order != null) {
+            pos = new int[n];
+            java.util.Arrays.fill(pos, Integer.MAX_VALUE);
+            for (int t = 0; t < popped; t++) pos[order[t]] = t;
+        }
         for (int i = 0; i < n; i++) {
             if (downstream[i] < 0 || dep[i]) continue;
             int r = i / W, c = i % W;
@@ -236,8 +313,8 @@ public final class DrainageNetwork {
             int[] fc = FACETS[bestF];
             int a1 = (r + fc[0]) * W + c + fc[1], a2 = (r + fc[2]) * W + c + fc[3];
             int pick = diag ? a2 : a1, other = diag ? a1 : a2;
-            if (pos[pick] < pos[i] && filled[pick] < e0) downstream[i] = pick;
-            else if (pos[other] < pos[i] && filled[other] < e0) downstream[i] = other;
+            if ((pos == null || pos[pick] < pos[i]) && filled[pick] < e0) downstream[i] = pick;
+            else if ((pos == null || pos[other] < pos[i]) && filled[other] < e0) downstream[i] = other;
             // else: keep the flood's parent
         }
     }
@@ -262,8 +339,8 @@ public final class DrainageNetwork {
         int lo = (int) Math.floor(h8);
         int pick = u < h8 - lo ? lo + 1 : lo, other = pick == lo ? lo + 1 : lo;
         int a = i + HR[pick & 7] * W + HC[pick & 7], b = i + HR[other & 7] * W + HC[other & 7];
-        if (pos[a] < pos[i] && filled[a] < filled[i]) return a;
-        if (pos[b] < pos[i] && filled[b] < filled[i]) return b;
+        if ((pos == null || pos[a] < pos[i]) && filled[a] < filled[i]) return a;
+        if ((pos == null || pos[b] < pos[i]) && filled[b] < filled[i]) return b;
         return -1;
     }
 

@@ -8,9 +8,9 @@ import java.util.function.Supplier;
  */
 public final class GenerationTimeline {
     public static final boolean ENABLED = Boolean.getBoolean("td.inference.metrics");
-    public static final int MODEL = 0, TERRAIN = 1, RIVER = 2, CUBE = 3;
-    private static final int[] active = new int[4];
-    private static final long[] running = new long[16];
+    public static final int MODEL = 0, TERRAIN = 1, RIVER = 2, CUBE = 3, DRAINAGE = 4;
+    private static final int[] active = new int[5];
+    private static final long[] running = new long[32];
     private static long last = System.nanoTime(), cubeWait, cubeWork, cubeCount, modelLockWait;
     private static int mask;
 

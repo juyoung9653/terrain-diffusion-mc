@@ -152,6 +152,49 @@ public final class RiverCarver {
 
     /** Preserve the original lake window and row-major source request order.
      * Only zero distance was consumed, so membership is enough. */
+    /**
+     * Enumerate exactly the first accesses of LakeMask. ownerRegion first asks
+     * for the owner, then possibly a prefix of the same ordered neighbour list
+     * that lakeRegion always visits in full. This is independent of lake data.
+     * Between region edges and the two margin edges the list is constant.
+     */
+    public static long[] lakeInputs(int z, int x, int h, int w, int scale, int size, int margin) {
+        if (margin < 0 || margin >= size || h <= 0 || w <= 0) return new long[0];
+        int pad = Math.max(3, scale) / scale + 1;
+        int top = Math.floorDiv(z, scale) - pad, left = Math.floorDiv(x, scale) - pad;
+        int bottom = Math.floorDiv(z + h - 1, scale) + pad;
+        int right = Math.floorDiv(x + w - 1, scale) + pad;
+        // TileRegions holds at most sixteen distinct keys on this path.
+        if (Math.floorDiv(bottom, size) - Math.floorDiv(top, size) > 1 ||
+                Math.floorDiv(right, size) - Math.floorDiv(left, size) > 1) return new long[0];
+        long[] keys = new long[16];
+        int used = 0;
+        for (int i = top; i <= bottom; i = nextBoundary(i, size, margin))
+            for (int j = left; j <= right; j = nextBoundary(j, size, margin)) {
+                int ri = Math.floorDiv(i, size), rj = Math.floorDiv(j, size);
+                used = recordFirst(keys, used, ri, rj);
+                for (int di = -1; di <= 1; di++) for (int dj = -1; dj <= 1; dj++)
+                    if (inWindow(i,j,ri+di,rj+dj,size,margin))
+                        used = recordFirst(keys, used, ri+di, rj+dj);
+            }
+        return Arrays.copyOf(keys, used);
+    }
+
+    private static int nextBoundary(int n, int size, int margin) {
+        int start = Math.floorDiv(n, size) * size;
+        int next = start + size;
+        if (start + margin > n) next = Math.min(next, start + margin);
+        if (start + size - margin > n) next = Math.min(next, start + size - margin);
+        return next;
+    }
+
+    private static int recordFirst(long[] keys, int used, int i, int j) {
+        long key = ((long) i << 32) ^ (j & 0xffffffffL);
+        for (int k = 0; k < used; k++) if (keys[k] == key) return used;
+        keys[used] = key;
+        return used + 1;
+    }
+
     private static final class LakeMask {
         final int scale, top, left, width;
         final boolean[] lake;

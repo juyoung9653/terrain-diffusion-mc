@@ -31,7 +31,6 @@ public final class WetlandTerrain {
             -24, -22, -17, -9, 0, 9, 17, 22};
     private static final int[] DRAINAGE_Z = {0, 9, 17, 22, 24, 22, 17, 9,
             0, -9, -17, -22, -24, -22, -17, -9};
-    private static final int[] TENT_WEIGHTS = {1, 4, 6, 4, 1};
     // An owner-plane margin is at most sixteen columns.  Higher dry banks
     // retain the separate five-block cap below, never a general flattening rule.
     private static final int MAX_FRESH_BANK_LOWERING = 5;
@@ -195,11 +194,8 @@ public final class WetlandTerrain {
             }
         }
         float[] terrainSuitability = new float[planes.length];
-        for (int z = 0; z < height; z++) for (int x = 0; x < width; x++) {
-            int target = z * width + x;
-            terrainSuitability[target] = smoothedTerrainLandform(terrainLandform, landformWidth,
-                    x + 2, z + 2);
-        }
+        for (int z = 0; z < height; z++)
+            smoothLandformRow(terrainLandform, landformWidth, z, terrainSuitability, z * width, width);
         byte[] cropped = new byte[width * height];
         short[] croppedPlanes = new short[width * height];
         for (int z = 0; z < height; z++) {
@@ -560,21 +556,44 @@ public final class WetlandTerrain {
         return smooth(.005f, .05f, drainage) * (1 - smooth(.10f, .32f, slope));
     }
 
-    /** A compact separable five-column tent suppresses one-cell derivative flips without
-     * extending wetland ecology beyond its separately checked climate habitat. */
-    private static float smoothedTerrainLandform(float[] values, int width, int x, int z) {
-        float total = 0;
-        for (int dz = -2; dz <= 2; dz++) {
-            int wz = TENT_WEIGHTS[dz + 2];
-            int start = (z + dz) * width + x - 2;
-            // Preserve row-major float accumulation. Regrouping alters threshold cases.
-            total += values[start] * wz;
-            total += values[start + 1] * 4 * wz;
-            total += values[start + 2] * 6 * wz;
-            total += values[start + 3] * 4 * wz;
-            total += values[start + 4] * wz;
+    /**
+     * Fold the fixed stencil in the original order for every output column.
+     * Independent adjacent columns expose unit-stride loads to the JVM's
+     * vectorizer. This has no optional VM module or explicit native dependency.
+     */
+    private static void smoothLandformRow(float[] field, int stride, int z, float[] result,
+                                          int target, int width) {
+        int top = z * stride, upper = top + stride, center = upper + stride;
+        int lower = center + stride, bottom = lower + stride;
+        for (int x = 0; x < width; x++) {
+            float total = 0;
+            total += field[top + x];
+            total += field[top + x + 1] * 4;
+            total += field[top + x + 2] * 6;
+            total += field[top + x + 3] * 4;
+            total += field[top + x + 4];
+            total += field[upper + x] * 4;
+            total += field[upper + x + 1] * 4 * 4;
+            total += field[upper + x + 2] * 6 * 4;
+            total += field[upper + x + 3] * 4 * 4;
+            total += field[upper + x + 4] * 4;
+            total += field[center + x] * 6;
+            total += field[center + x + 1] * 4 * 6;
+            total += field[center + x + 2] * 6 * 6;
+            total += field[center + x + 3] * 4 * 6;
+            total += field[center + x + 4] * 6;
+            total += field[lower + x] * 4;
+            total += field[lower + x + 1] * 4 * 4;
+            total += field[lower + x + 2] * 6 * 4;
+            total += field[lower + x + 3] * 4 * 4;
+            total += field[lower + x + 4] * 4;
+            total += field[bottom + x];
+            total += field[bottom + x + 1] * 4;
+            total += field[bottom + x + 2] * 6;
+            total += field[bottom + x + 3] * 4;
+            total += field[bottom + x + 4];
+            result[target + x] = total / 256f;
         }
-        return total / 256f;
     }
 
     /** Each full window combines a suffix of one block and a prefix of the next.

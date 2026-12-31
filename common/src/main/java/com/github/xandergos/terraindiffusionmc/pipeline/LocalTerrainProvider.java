@@ -47,6 +47,14 @@ public final class LocalTerrainProvider {
     // One center and at most one river margin per raster. The next tile's native read may overlap the previous finish.
     // Every continuation joins both jobs before publication or cancellation drains.
     private static final class PostProcessing {
+        static final boolean PARALLEL_RIVERS = Boolean.parseBoolean(
+                System.getProperty("td.river.concurrent", "true")) && Runtime.getRuntime().availableProcessors() >= 4;
+        static final ThreadPoolExecutor DRAINAGE = new ThreadPoolExecutor(2, 2, 30,
+                java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.ArrayBlockingQueue<>(3),
+                Thread.ofPlatform().daemon().name("terrain-diffusion-drainage-", 0).factory(),
+                new ThreadPoolExecutor.CallerRunsPolicy());
+        static { DRAINAGE.allowCoreThreadTimeOut(true); }
+
         static final ThreadPoolExecutor WORKER = worker("terrain-diffusion-post");
         static final ThreadPoolExecutor MARGIN = worker("terrain-diffusion-margin");
 
@@ -240,19 +248,20 @@ public final class LocalTerrainProvider {
     public record StageTimes(long terrainInputNanos, long terrainPostNanos, long centerPostNanos,
                              long ringPostNanos, long centerWaitNanos, long riverInputNanos,
                              long riverMapNanos, long riverPlanNanos, long riverCarveNanos,
-                             long ecologyPackNanos, long riverRegions, long ringTiles) { }
+                             long ecologyPackNanos, long riverRegions, long ringTiles, long drainageWaitNanos) { }
 
     private final LongAdder terrainInputNanos = new LongAdder(), centerPostNanos = new LongAdder(),
             ringPostNanos = new LongAdder(), centerWaitNanos = new LongAdder(),
             riverInputNanos = new LongAdder(), riverMapNanos = new LongAdder(),
             riverPlanNanos = new LongAdder(), riverCarveNanos = new LongAdder(),
-            ecologyPackNanos = new LongAdder(), riverRegions = new LongAdder(), ringTiles = new LongAdder();
+            ecologyPackNanos = new LongAdder(), riverRegions = new LongAdder(), ringTiles = new LongAdder(),
+            drainageWaitNanos = new LongAdder();
 
     private StageTimes stageTimes() {
         long center = centerPostNanos.sum(), ring = ringPostNanos.sum();
         return new StageTimes(terrainInputNanos.sum(), center + ring, center, ring, centerWaitNanos.sum(),
                 riverInputNanos.sum(), riverMapNanos.sum(), riverPlanNanos.sum(), riverCarveNanos.sum(),
-                ecologyPackNanos.sum(), riverRegions.sum(), ringTiles.sum());
+                ecologyPackNanos.sum(), riverRegions.sum(), ringTiles.sum(), drainageWaitNanos.sum());
     }
 
     public record PerformanceSnapshot(long hits, long misses, long pendingJoins, long evictions,
@@ -280,7 +289,7 @@ public final class LocalTerrainProvider {
         if (requestTelemetry != null) synchronized (cacheLock) { requestTelemetry.resetCounters(); }
         terrainInputNanos.reset(); centerPostNanos.reset(); ringPostNanos.reset(); centerWaitNanos.reset();
         riverInputNanos.reset(); riverMapNanos.reset(); riverPlanNanos.reset(); riverCarveNanos.reset();
-        ecologyPackNanos.reset(); riverRegions.reset(); ringTiles.reset();
+        ecologyPackNanos.reset(); riverRegions.reset(); ringTiles.reset(); drainageWaitNanos.reset();
         INFERENCE_EXECUTOR.resetMetrics();
     }
 
@@ -1092,6 +1101,20 @@ public final class LocalTerrainProvider {
         }
         Regions regions = new Regions();
         long started = System.nanoTime();
+        if (PostProcessing.PARALLEL_RIVERS) {
+            orogenyRivers.prepareLakes(i0, j0, span, scale, regions, job ->
+                    PostProcessing.DRAINAGE.execute(() -> {
+                        long begin = System.nanoTime();
+                        GenerationTimeline.measure(GenerationTimeline.DRAINAGE, () -> {
+                            job.run();
+                            return null;
+                        });
+                        riverMapNanos.add(System.nanoTime() - begin);
+                    }));
+            drainageWaitNanos.add(System.nanoTime() - started - regions.input);
+            regions.mapStarted = 0;
+            started = System.nanoTime() - regions.input;
+        }
         var result = RiverCarver.plan(span, span, i0, j0, scale, groundY,
                 orogenyRivers.regionSize(), orogenyRivers.trust(), regions);
         riverPlanNanos.add(System.nanoTime() - started - regions.input - regions.map);
