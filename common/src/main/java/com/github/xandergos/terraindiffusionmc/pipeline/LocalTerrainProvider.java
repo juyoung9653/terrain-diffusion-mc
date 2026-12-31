@@ -1084,7 +1084,7 @@ public final class LocalTerrainProvider {
             long input, map, mapStarted, count;
             @Override public float[][] get(int a, int b, int c, int d) {
                 long started = System.nanoTime();
-                float[][] data = pipeline.get(a, b, c, d, true);
+                float[][] data = pipeline.riverInput(a, b, c, d, false);
                 mapStarted = System.nanoTime();
                 input += mapStarted - started;
                 count++;
@@ -1756,7 +1756,8 @@ public final class LocalTerrainProvider {
         int macroI2 = i2n + haloNative, macroJ2 = j2n + haloNative;
         int macroH = macroI2 - macroI0, macroW = macroJ2 - macroJ0;
         // Preserve the model read sequence even when only river heights are consumed.
-        float[][] macro = pipeline.get(macroI0, macroJ0, macroI2, macroJ2, true);
+        float[][] macro = riverOnly ? pipeline.riverInput(macroI0, macroJ0, macroI2, macroJ2, true)
+                : pipeline.get(macroI0, macroJ0, macroI2, macroJ2, true);
         BroadEcologyClimate broad = pipeline.getBroadEcologyClimate(i1, j1, i2, j2, scale);
         return () -> {
             int h = i2 - i1, w = j2 - j1;
