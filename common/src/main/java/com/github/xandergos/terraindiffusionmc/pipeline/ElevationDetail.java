@@ -11,6 +11,49 @@ final class ElevationDetail {
 
     private ElevationDetail() { }
 
+    // Only the two fixed noise fields are position-only. A window's elevation, Sobel
+    // gradient and final detail remain window-specific, including their rounding.
+    // Keep at most 512 pairs of 64x64 float planes (16 MiB) per gameplay provider.
+    static final class NoiseTiles {
+        private static final int SIDE = 64, LIMIT = 512;
+        private static final ThreadLocal<NoiseTiles> ACTIVE = new ThreadLocal<>();
+        private final java.util.LinkedHashMap<Long, float[]> tiles =
+                new java.util.LinkedHashMap<>(64, .75f, true);
+
+        <T> T run(java.util.function.Supplier<T> action) {
+            NoiseTiles previous = ACTIVE.get();
+            ACTIVE.set(this);
+            try { return action.get(); }
+            finally {
+                if (previous == null) ACTIVE.remove();
+                else ACTIVE.set(previous);
+            }
+        }
+
+        synchronized void clear() { tiles.clear(); }
+
+        private float[] tile(int x0, int z0) {
+            long key = ((long) x0 << 32) | (z0 & 0xffff_ffffL);
+            synchronized (this) {
+                float[] hit = tiles.get(key);
+                if (hit != null) return hit;
+            }
+            // Do not serialize the two workers during noise evaluation. The first
+            // immutable result can be used by either one if cold reads coincide.
+            float[] next = new float[2 * SIDE * SIDE];
+            for (int z = 0, k = 0; z < SIDE; z++) for (int x = 0; x < SIDE; x++) {
+                next[k++] = COARSE.GetNoise(x0 + x, z0 + z);
+                next[k++] = FINE.GetNoise(x0 + x, z0 + z);
+            }
+            synchronized (this) {
+                float[] prior = tiles.putIfAbsent(key, next);
+                if (prior != null) return prior;
+                if (tiles.size() > LIMIT) tiles.pollFirstEntry();
+                return next;
+            }
+        }
+    }
+
     static float[] apply(float[] smooth, float[] padded, int i0, int j0, int height, int width,
                          float metresPerBlock, float nativeResolution) {
         return apply(smooth, padded, i0, j0, height, width, metresPerBlock, nativeResolution, null, false, false);
@@ -46,7 +89,14 @@ final class ElevationDetail {
         float norm = 40f * metresPerBlock / nativeResolution;
         float coarse = 100f * metresPerBlock / nativeResolution;
         float fine = 70f * metresPerBlock / nativeResolution;
+        // A band keeps map lookups out of the inner loop and acquires a tile
+        // lazily, avoiding work for fully submerged or otherwise skipped patches.
+        NoiseTiles tiles = upsampled && !regionalRelief && !deepOceanRelief ? NoiseTiles.ACTIVE.get() : null;
+        final int side = NoiseTiles.SIDE, mask = side - 1;
+        final int firstX = j0 & ~mask;
+        float[][] band = tiles == null ? null : new float[((j0 - firstX + width - 1) / side) + 1][];
         for (int z = 0; z < height; z++) for (int x = 0; x < width; x++) {
+            if (band != null && x == 0 && ((i0 + z) & mask) == 0) java.util.Arrays.fill(band, null);
             int at = z * width + x;
             int center = (z + 1) * (width + 2) + x + 1;
             float ground = smooth == null ? padded[center] : smooth[at];
@@ -67,7 +117,14 @@ final class ElevationDetail {
             }
             float slope = Math.min(1f, gradient / norm);
             slope = slope * slope * (float) Math.sqrt(slope);
-            if (upsampled) {
+            if (band != null) {
+                int column = (worldX - firstX) / side;
+                float[] values = band[column];
+                if (values == null)
+                    band[column] = values = tiles.tile(worldX & ~mask, worldZ & ~mask);
+                int k = 2 * ((worldZ & mask) * side + (worldX & mask));
+                result[at] = ground + values[k] * coarse * slope + values[k + 1] * fine * slope;
+            } else if (upsampled) {
                 FastNoiseLite coarseNoise = regionalRelief ? region.coarse : COARSE;
                 FastNoiseLite fineNoise = regionalRelief ? region.fine : FINE;
                 result[at] = ground + coarseNoise.GetNoise(worldX, worldZ) * coarse * slope

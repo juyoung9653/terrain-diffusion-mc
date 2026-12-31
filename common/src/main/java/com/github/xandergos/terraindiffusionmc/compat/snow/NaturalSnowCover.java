@@ -58,8 +58,7 @@ public final class NaturalSnowCover {
     }
 
     private static boolean perBlock() {
-        var settings = WorldOrogenyRiverState.settings();
-        return settings != null && settings.regional();
+        return WorldOrogenyRiverState.settings() != null;
     }
 
     /** Null delegates to vanilla outside TD; weather must never start model inference. */

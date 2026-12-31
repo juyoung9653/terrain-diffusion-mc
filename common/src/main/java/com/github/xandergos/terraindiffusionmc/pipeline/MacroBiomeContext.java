@@ -82,19 +82,24 @@ final class MacroBiomeContext {
         int fieldI0 = i0 - CONTEXT_PAD, fieldJ0 = j0 - CONTEXT_PAD;
         int fieldH = height + 2 * CONTEXT_PAD, fieldW = width + 2 * CONTEXT_PAD;
         float[] smooth = new float[fieldH * fieldW];
-        for (int r = 0; r < fieldH; r++) for (int c = 0; c < fieldW; c++)
-            smooth[r * fieldW + c] = sampleWorld(elevation, 0, nativeI0, nativeJ0, nativeH, nativeW,
-                    scale, fieldI0 + r, fieldJ0 + c);
+        sampleRows(elevation, nativeI0, nativeJ0, nativeH, nativeW, scale,
+                fieldI0, fieldJ0, fieldH, fieldW, smooth);
 
-        int[] oceanDistance = coastDistance(smooth, fieldH, fieldW, height, width);
-        int[] waterArea = waterArea(smooth, fieldH, fieldW);
-        int[] marineDistance = marineDistances(smooth, waterArea, fieldH, fieldW, physicalPixelSize);
+        // Every coast and marine path starts at a negative cell inside this very
+        // field. A dry field cannot admit either kind of path, even at its edges.
+        boolean hasWater = false;
+        for (float value : smooth) if (value < 0) { hasWater = true; break; }
+        int[] oceanDistance = hasWater ? coastDistance(smooth, fieldH, fieldW, height, width) : null;
+        int[] marineDistance = hasWater ? marineDistances(smooth, waterArea(smooth, fieldH, fieldW),
+                fieldH, fieldW, physicalPixelSize) : null;
         // Habitat follows a valley floor, not individual block-scale bumps.
         // Keep this field separate: coast distance, climate anchors and terrain
         // continue to use the original samples. The global halo keeps tile overlaps exact.
         float[] habitat = habitatHeights(smooth, fieldH, fieldW);
         int n = height * width;
-        float[] e = new float[n], slope = new float[n], temp = new float[n], precip = new float[n], cv = new float[n];
+        int labels = terrainOnly ? 0 : n;
+        float[] e = new float[labels], slope = new float[labels], temp = new float[labels];
+        float[] precip = new float[labels], cv = new float[labels];
         boolean[] coast = new boolean[n];
         float[] distance = new float[n], open = new float[n], relief = new float[n], valley = new float[n];
         float[] marine = new float[n];
@@ -115,7 +120,7 @@ final class MacroBiomeContext {
                 cv[out] = anchor.cv;
             }
             int local = out;
-            coast[out] = oceanDistance[local] <= COAST_BLOCKS * COAST_BLOCKS;
+            coast[out] = hasWater && oceanDistance[local] <= COAST_BLOCKS * COAST_BLOCKS;
             // The bounded distance transform is exact only within the coast radius.
             distance[out] = coast[out] ? (float) Math.sqrt(oceanDistance[local]) : Float.POSITIVE_INFINITY;
             // The same global halo is used on both sides of a tile border. Opposite
@@ -132,8 +137,8 @@ final class MacroBiomeContext {
             }
             float habitatSlope = habitatSlope(habitat, fieldW, center, physicalPixelSize);
             valley[out] = WetlandEcology.inlandPotential(habitatSlope, crossValley);
-            marine[out] = marinePotential(habitat, fieldW, center, marineDistance,
-                    physicalPixelSize);
+            if (hasWater)
+                marine[out] = marinePotential(habitat, fieldW, center, marineDistance, physicalPixelSize);
             if (!coast[out]) continue;
             int wet = 0;
             float lo = Float.POSITIVE_INFINITY, hi = Float.NEGATIVE_INFINITY;
@@ -170,13 +175,19 @@ final class MacroBiomeContext {
         }
         // Shore/climate admission uses smooth terrain.  Water containment must
         // instead see the exact post-detail density floor at every scale.
-        // The existing 288-block halo leaves one cell for Sobel detail and the
-        // full warped wetland envelope plus its five-block dry-bank distance.
+        // Marine exposure needs the full 288 blocks. A warped basin reads only
+        // 160 + 8 + 16, plus one Sobel cell before adding elevation detail.
         boolean applyDetail = scale > 1 || ElevationDetail.atNativeResolution();
-        float[] wetlandGround = applyDetail ? ElevationDetail.interior(smooth, fieldH, fieldW,
-                fieldI0, fieldJ0, physicalPixelSize, physicalPixelSize * scale, worldSeed) : smooth;
-        int trim = applyDetail ? 1 : 0;
-        int wetlandPad = CONTEXT_PAD - trim, wetlandH = fieldH - 2 * trim, wetlandW = fieldW - 2 * trim;
+        int wetlandPad = WetlandTerrain.WARPED_HALO;
+        int wetlandH = height + 2 * wetlandPad, wetlandW = width + 2 * wetlandPad;
+        int border = applyDetail ? 1 : 0;
+        int trim = CONTEXT_PAD - wetlandPad - border;
+        int cropH = wetlandH + 2 * border, cropW = wetlandW + 2 * border;
+        float[] local = new float[cropH * cropW];
+        for (int r = 0; r < cropH; r++)
+            System.arraycopy(smooth, (r + trim) * fieldW + trim, local, r * cropW, cropW);
+        float[] wetlandGround = applyDetail ? ElevationDetail.interior(local, cropH, cropW,
+                fieldI0 + trim, fieldJ0 + trim, physicalPixelSize, physicalPixelSize * scale, worldSeed) : local;
         return new BiomeClassifier.TerralithContext(e, slope, temp, precip, cv, coast,
                 new ShoreContext(distance, open, relief, valley, marine,
                         inlandAlpine ? alpineRelief(smooth, fieldW, i0, j0, height, width, scale, physicalPixelSize) : null,
@@ -364,13 +375,19 @@ final class MacroBiomeContext {
                         - source[r * width + Math.max(0, c - radius)];
             }
         }
-        for (int c = 0; c < width; c++) {
-            double sum = 0;
-            for (int r = -radius; r <= radius; r++) sum += rows[Math.max(0, Math.min(height - 1, r)) * width + c];
-            for (int r = 0; r < height; r++) {
-                result[r * width + c] = (float) (sum / diameter);
-                sum += (double) rows[Math.min(height - 1, r + radius + 1) * width + c]
-                        - rows[Math.max(0, r - radius) * width + c];
+        // Each column keeps its original double addition order, with adjacent
+        // columns updated together to avoid repeatedly striding the entire field.
+        double[] sums = new double[width];
+        for (int r = -radius; r <= radius; r++) {
+            int first = Math.max(0, Math.min(height - 1, r)) * width;
+            for (int c = 0; c < width; c++) sums[c] += rows[first + c];
+        }
+        for (int r = 0; r < height; r++) {
+            int next = Math.min(height - 1, r + radius + 1) * width;
+            int previous = Math.max(0, r - radius) * width;
+            for (int c = 0; c < width; c++) {
+                result[r * width + c] = (float) (sums[c] / diameter);
+                sums[c] += (double) rows[next + c] - rows[previous + c];
             }
         }
         return result;
@@ -446,6 +463,47 @@ final class MacroBiomeContext {
         int offset = channel * h * w;
         return sampleWorld(data, offset, i0, j0, h, w, scale, i, j);
     }
+    /** Use the same world coordinates and float operations as sampleWorld. Adjacent
+     * block rows at scale >1 frequently interpolate between the same two native rows. */
+    private static void sampleRows(float[] data, int i0, int j0, int h, int w, int scale,
+                                   int worldI, int worldJ, int rows, int cols, float[] result) {
+        int[] index = new int[cols];
+        float[] weight = new float[cols], top = new float[cols], bottom = new float[cols];
+        for (int c = 0; c < cols; c++) {
+            double x = ((double) (worldJ + c) + .5d) / scale - .5d - j0;
+            int left = (int) Math.floor(x);
+            if (left < 0 || left + 1 >= w)
+                throw new IllegalArgumentException("macro context read lacks its required halo");
+            index[c] = left;
+            weight[c] = (float) (x - left);
+        }
+        int previous = -2;
+        for (int r = 0; r < rows; r++) {
+            double y = ((double) (worldI + r) + .5d) / scale - .5d - i0;
+            int first = (int) Math.floor(y);
+            if (first < 0 || first + 1 >= h)
+                throw new IllegalArgumentException("macro context read lacks its required halo");
+            if (first != previous) {
+                if (first == previous + 1) {
+                    float[] old = top; top = bottom; bottom = old;
+                } else interpolateRow(data, first * w, index, weight, top);
+                interpolateRow(data, (first + 1) * w, index, weight, bottom);
+                previous = first;
+            }
+            float fy = (float) (y - first);
+            for (int c = 0; c < cols; c++)
+                result[r * cols + c] = top[c] + (bottom[c] - top[c]) * fy;
+        }
+    }
+
+    private static void interpolateRow(float[] data, int base, int[] index, float[] weight, float[] row) {
+        for (int c = 0; c < row.length; c++) {
+            int at = base + index[c];
+            float a = data[at];
+            row[c] = a + (data[at + 1] - a) * weight[c];
+        }
+    }
+
     private static float sampleWorld(float[] data, int offset, int i0, int j0, int h, int w, int scale, int worldI, int worldJ) {
         double i = ((double) worldI + .5d) / scale - .5d, j = ((double) worldJ + .5d) / scale - .5d;
         double y = i - i0, x = j - j0; int y0 = (int)Math.floor(y), x0 = (int)Math.floor(x); float fy = (float)(y - y0), fx = (float)(x - x0);

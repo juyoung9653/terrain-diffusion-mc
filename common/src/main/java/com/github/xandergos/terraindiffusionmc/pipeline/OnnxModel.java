@@ -43,6 +43,18 @@ public final class OnnxModel implements AutoCloseable {
 
     private static final Logger LOG = LoggerFactory.getLogger(OnnxModel.class);
     private static final String OPTIMIZED_MODELS_DIR_NAME = "onnx-cache";
+    private static final String GRAPH_DLL = System.getProperty("td.inference.decoderGraphDll", "");
+    private static final LongAdder GRAPH_SESSIONS = new LongAdder(), GRAPH_CALLS = new LongAdder(),
+            GRAPH_NANOS = new LongAdder(), GRAPH_FALLBACKS = new LongAdder(), GRAPH_CLOSED = new LongAdder();
+    private boolean graphDisabled;
+
+    public record DecoderGraphMetrics(long sessions, long calls, long nanos, long fallbacks, long closed) { }
+
+    public static DecoderGraphMetrics decoderGraphMetrics() {
+        return new DecoderGraphMetrics(GRAPH_SESSIONS.sum(), GRAPH_CALLS.sum(), GRAPH_NANOS.sum(),
+                GRAPH_FALLBACKS.sum(), GRAPH_CLOSED.sum());
+    }
+
     private static final boolean METRICS = Boolean.getBoolean("td.inference.metrics");
     private static final boolean REUSE_DECODER_BUFFERS = !Boolean.getBoolean("td.inference.disableDecoderBufferReuse");
     private static final LongAdder SESSION_ATTEMPTS = new LongAdder();
@@ -149,6 +161,7 @@ public final class OnnxModel implements AutoCloseable {
         final OrtSession session;
         final OrtSession.SessionOptions options;
         DecoderBuffers decoder;
+        CompactDecoder graph;
         boolean checkedDecoder;
 
         ModelSession(OrtSession session, OrtSession.SessionOptions options) {
@@ -157,6 +170,24 @@ public final class OnnxModel implements AutoCloseable {
         }
 
         void close() {
+            if (graph == null) {
+                closeLocal();
+                return;
+            }
+            try {
+                graph.call(() -> {
+                    try { graph.unbind(); }
+                    finally { closeLocal(); }
+                    return null;
+                });
+                GRAPH_CLOSED.increment();
+                LOG.info("Closed CUDA decoder graph after {} successful calls", graph.calls());
+            } finally {
+                graph.shutdown();
+            }
+        }
+
+        private void closeLocal() {
             try {
                 try {
                     if (decoder != null) decoder.close();
@@ -429,11 +460,57 @@ public final class OnnxModel implements AutoCloseable {
     }
 
     private ModelSession openSession(byte[] modelBytes, SessionMode mode) throws OrtException {
+        if (mode == SessionMode.RESIDENT_GPU && !graphDisabled && !GRAPH_DLL.isBlank()
+                && REUSE_DECODER_BUFFERS && "decoder".equals(name)
+                && "gpu".equals(TerrainDiffusionConfig.inferenceDevice())
+                && "256".equals(System.getProperty("td.inference.decoderSide", "256"))
+                && sourceModelPath.equals(sessionModelPath) && CompactDecoder.SHA256.equals(sourceDigest)
+                && sourceDigest.equals(sha256Hex(modelBytes))) {
+            try {
+                System.load(GRAPH_DLL);
+                CompactDecoder graph = new CompactDecoder();
+                boolean opened = false;
+                try {
+                    ModelSession session = graph.call(() -> {
+                        ModelSession result = openLocalSession(modelBytes, mode, true);
+                        try {
+                            graph.bind(result.session);
+                            result.graph = graph;
+                            return result;
+                        } finally {
+                            if (result.graph == null) result.closeLocal();
+                        }
+                    });
+                    opened = true;
+                    GRAPH_SESSIONS.increment();
+                    return session;
+                } finally {
+                    if (!opened) graph.shutdown();
+                }
+            } catch (RuntimeException | LinkageError failure) {
+                disableGraph(failure);
+            }
+        }
+        return openLocalSession(modelBytes, mode, false);
+    }
+
+    private void disableGraph(Throwable failure) {
+        graphDisabled = true;
+        GRAPH_FALLBACKS.increment();
+        LOG.warn("Using original decoder after CUDA graph failure", failure);
+    }
+
+    private ModelSession openLocalSession(byte[] modelBytes, SessionMode mode, boolean graph) throws OrtException {
         var options = new OrtSession.SessionOptions();
         try {
             options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT);
+            if (graph) {
+                options.setSymbolicDimensionValue("batch", 1);
+                options.setSymbolicDimensionValue("height", 256);
+                options.setSymbolicDimensionValue("width", 256);
+            }
             if (mode != SessionMode.CPU) {
-                addGpuProvider(options);
+                addGpuProvider(options, graph);
                 if (mode == SessionMode.RESIDENT_GPU && "CoreML".equals(resolvedInferenceProvider)) {
                     throw new OrtException("CoreML requires inference.offload_models=true");
                 }
@@ -502,30 +579,45 @@ public final class OnnxModel implements AutoCloseable {
      * @return the output tensor as a flat float array
      */
     public float[] run(Object[][] inputs) {
+        long requested = METRICS ? System.nanoTime() : 0;
         synchronized (GPU_SLOT_LOCK) {
-            if (closed) {
-                throw new IllegalStateException("ONNX model '" + name + "' is closed");
-            }
-            if (cpuSession != null) {
-                return runWithSession(cpuSession, inputs);
-            }
-            try {
-                if (persistentGpu) {
-                    if (gpuSession == null) {
-                        try {
-                            gpuSession = openPreparedSession(SessionMode.RESIDENT_GPU);
-                            LOG.info("Reloaded GPU model '{}' after idle unload", name);
-                        } catch (Exception e) {
-                            throw new RuntimeException("Failed to reload GPU model: " + name, e);
-                        }
+            if (!METRICS) return runLocked(inputs);
+            long start = GenerationTimeline.modelAcquired(requested);
+            try { return runLocked(inputs); }
+            finally { GenerationTimeline.modelFinished(start); }
+        }
+    }
+
+    private float[] runLocked(Object[][] inputs) {
+        if (closed) {
+            throw new IllegalStateException("ONNX model '" + name + "' is closed");
+        }
+        if (cpuSession != null) {
+            return runWithSession(cpuSession, inputs);
+        }
+        try {
+            if (persistentGpu) {
+                if (gpuSession == null) {
+                    try {
+                        gpuSession = openPreparedSession(SessionMode.RESIDENT_GPU);
+                        LOG.info("Reloaded GPU model '{}' after idle unload", name);
+                    } catch (Exception e) {
+                        throw new RuntimeException("Failed to reload GPU model: " + name, e);
                     }
-                    return runWithSession(gpuSession, inputs);
                 }
-                claimGpuSlot();
-                return runWithSession(activeGpuSession, inputs);
-            } finally {
-                lastGpuActivityNanos = System.nanoTime();
+                if (gpuSession.graph != null) {
+                    try {
+                        return runGraph(gpuSession.graph, inputs);
+                    } catch (RuntimeException | LinkageError failure) {
+                        reloadAfterGraphFailure(failure);
+                    }
+                }
+                return runWithSession(gpuSession, inputs);
             }
+            claimGpuSlot();
+            return runWithSession(activeGpuSession, inputs);
+        } finally {
+            lastGpuActivityNanos = System.nanoTime();
         }
     }
 
@@ -576,7 +668,7 @@ public final class OnnxModel implements AutoCloseable {
         gpuSlotHolder = null;
     }
 
-    private void addGpuProvider(OrtSession.SessionOptions opts) throws OrtException {
+    private void addGpuProvider(OrtSession.SessionOptions opts, boolean graph) throws OrtException {
         boolean gpuRequired = "gpu".equals(TerrainDiffusionConfig.inferenceDevice());
         boolean added = false;
 
@@ -586,10 +678,15 @@ public final class OnnxModel implements AutoCloseable {
             // Heuristic: fast startup, no exhaustive benchmarking, workspace-efficient.
             cudaOpts.add("cudnn_conv_algo_search", "HEURISTIC");
             cudaOpts.add("do_copy_in_default_stream", "1");
+            if (graph) cudaOpts.add("enable_cuda_graph", "1");
             opts.addCUDA(cudaOpts);
             added = true;
             setResolvedProviderOnce("CUDA");
         } catch (Throwable t) {
+            if (graph) {
+                if (t instanceof Error fatal && !(t instanceof LinkageError)) throw fatal;
+                throw new IllegalStateException("CUDA Graph unavailable", t);
+            }
             if (cudaWarnLoggedOnce.compareAndSet(false, true)) {
                 LOG.warn("CUDA not available: {} - {}. This is expected if you are not using a CUDA build.",
                         t.getClass().getSimpleName(), t.getMessage());
@@ -632,6 +729,67 @@ public final class OnnxModel implements AutoCloseable {
             setResolvedProviderOnce("CPU");
             if (noGpuWarnLoggedOnce.compareAndSet(false, true)) {
                 LOG.warn("No GPU provider loaded. Check drivers and that the mod jar is the GPU build.");
+            }
+        }
+    }
+
+    private void reloadAfterGraphFailure(Throwable failure) {
+        disableGraph(failure);
+        ModelSession failed = gpuSession;
+        gpuSession = null;
+        failed.close();
+        try {
+            gpuSession = openPreparedSession(SessionMode.RESIDENT_GPU);
+        } catch (OrtException | IOException reload) {
+            reload.addSuppressed(failure);
+            throw new IllegalStateException("Original decoder reload failed", reload);
+        }
+    }
+
+    /** Returns null if the caller should expand its planes and use the regular model. */
+    float[] tryDecoderPlanes(float[] noise, float[] latents, float label) {
+        long requested = METRICS ? System.nanoTime() : 0;
+        synchronized (GPU_SLOT_LOCK) {
+            if (closed || gpuSession == null || gpuSession.graph == null) return null;
+            long start = METRICS ? GenerationTimeline.modelAcquired(requested) : 0;
+            try {
+                return runGraph(gpuSession.graph, noise, latents, label);
+            } catch (RuntimeException | LinkageError failure) {
+                reloadAfterGraphFailure(failure);
+                return null;
+            } finally {
+                lastGpuActivityNanos = System.nanoTime();
+                if (METRICS) GenerationTimeline.modelFinished(start);
+            }
+        }
+    }
+
+    private float[] runGraph(CompactDecoder graph, Object[][] inputs) {
+        if (!DecoderBuffers.accepts(inputs)) throw new IllegalArgumentException("Unexpected graph input shape");
+        float[] image = (float[]) inputs[0][1];
+        float label = ((float[]) inputs[1][1])[0];
+        return runGraph(graph, image, null, label);
+    }
+
+    private float[] runGraph(CompactDecoder graph, float[] image, float[] latents, float label) {
+        long started = System.nanoTime();
+        if (METRICS) RUN_ATTEMPTS.increment();
+        try {
+            float[] result = graph.call(() -> latents == null ? graph.run(image, label)
+                    : graph.runPlanes(image, latents, label));
+            long elapsed = System.nanoTime() - started;
+            GRAPH_CALLS.increment();
+            GRAPH_NANOS.add(elapsed);
+            if (graph.calls() == 1)
+                LOG.info("CUDA decoder graph active, first inference took {} ms", elapsed / 1_000_000.0);
+            return result;
+        } finally {
+            if (METRICS) {
+                long elapsed = System.nanoTime() - started;
+                RUN_NANOS.add(elapsed);
+                var runs = MODEL_RUNS.computeIfAbsent("decoder/batch1", ignored -> new RunCounters());
+                runs.calls.increment();
+                runs.nanos.add(elapsed);
             }
         }
     }

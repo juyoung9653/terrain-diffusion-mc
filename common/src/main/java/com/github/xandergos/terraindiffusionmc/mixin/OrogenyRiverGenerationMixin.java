@@ -19,11 +19,14 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(value = NoiseBasedChunkGenerator.class, priority = 1100)
 public final class OrogenyRiverGenerationMixin {
-    @Inject(method = "buildSurface(Lnet/minecraft/server/level/WorldGenRegion;Lnet/minecraft/world/level/StructureManager;Lnet/minecraft/world/level/levelgen/RandomState;Lnet/minecraft/world/level/chunk/ChunkAccess;)V", at = @At("HEAD"))
-    private void terrainDiffusion$placeOrogenyRivers(WorldGenRegion region, StructureManager manager,
-                                                    RandomState random, ChunkAccess chunk, CallbackInfo ci) {
+    // Resolve the biome's dry topsoil before Orogeny decides how to dress the submerged floor.
+    @Inject(method = "buildSurface(Lnet/minecraft/server/level/WorldGenRegion;Lnet/minecraft/world/level/StructureManager;Lnet/minecraft/world/level/levelgen/RandomState;Lnet/minecraft/world/level/chunk/ChunkAccess;)V", at = @At("RETURN"))
+    private void terrainDiffusion$finishOrogenyRivers(WorldGenRegion region, StructureManager manager,
+                                                     RandomState random, ChunkAccess chunk, CallbackInfo ci) {
+        var settings = WorldOrogenyRiverState.settings();
+        if (settings == null) return;
         var tile = terrainDiffusion$orogenyTile(region, chunk);
-        if (tile != null) OrogenyRiverWaterPlacer.place(chunk, tile, WorldOrogenyRiverState.settings().scale());
+        if (tile != null) OrogenyRiverWaterPlacer.place(chunk, tile, settings.scale());
     }
 
     @Inject(method = "applyCarvers", at = @At("HEAD"))

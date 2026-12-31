@@ -117,7 +117,7 @@ def main() -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
         sources.append(path)
-    for name in ("LocalTerrainProvider", "InferenceExecutor", "ExactTerrainSampling", "EcologyData",
+    for name in ("LocalTerrainProvider", "InferenceExecutor", "GenerationTimeline", "ExactTerrainSampling", "EcologyData",
                  "EcologyDataCache", "FastNoiseLite", "LaplacianUtils", "BiomeClassifier",
                  "TerralithBiomeClassifier", "MacroBiomeContext", "BroadEcologyClimate", "WetlandEcology", "WetlandTerrain", "ElevationDetail",
                  "EcologyClassifier", "ShoreClassifier", "ShoreContext"):

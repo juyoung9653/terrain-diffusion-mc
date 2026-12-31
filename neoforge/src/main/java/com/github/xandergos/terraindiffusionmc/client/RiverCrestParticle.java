@@ -1,6 +1,7 @@
 package com.github.xandergos.terraindiffusionmc.client;
 
 import com.github.xandergos.terraindiffusionmc.TerrainDiffusionMc;
+import com.github.xandergos.terraindiffusionmc.world.river.SurfaceRiverCurrents;
 import com.github.xandergos.terraindiffusionmc.world.river.SurfaceRiverCurrents.Entry;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import net.minecraft.client.Camera;
@@ -13,7 +14,6 @@ import net.minecraft.client.renderer.texture.TextureAtlas;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.Mth;
-import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
@@ -93,7 +93,7 @@ public final class RiverCrestParticle extends Particle {
                 var current = ClientRiverCurrents.get(SAMPLE.set(bx, y, bz));
                 if (current == null || current.waterY() != y) return false;
                 var state = level.getBlockState(SAMPLE);
-                if (!state.is(Blocks.WATER) || !state.getFluidState().isSource()
+                if (!SurfaceRiverCurrents.carriesWater(state) || !state.getFluidState().isSource()
                         || !level.getBlockState(SAMPLE.setY(y + 1)).isAir()
                         || !level.getBlockState(SAMPLE.setY(current.bedY())).isSolid()) return false;
             }

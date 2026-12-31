@@ -48,6 +48,65 @@ public final class ExactLaplacianCrop {
         for (int r = 0; r < cropH; r++) for (int c = 0; c < cropW; c++) result[r * cropW + c] = at(residual, residualRect, cropR + r, cropC + c) + sample(blurred, finalRows[r], finalColumns[c]);
         return result;
     }
+    /**
+     * Full pipeline reads remain in WorldPipeline. The intermediate extrapolated
+     * image is used only by a bilinear downsample, so evaluate its four source
+     * pixels on demand. Keep all resize coordinates, operation order and blur.
+     */
+    static float[] decodeWeighted8(float[] weighted, float[][] low, int row, int col,
+                                   int height, int width, float std, float mean, float sigma) {
+        int lowH = low.length, lowW = low[0].length;
+        int highH = lowH * 8, highW = lowW * 8, plane = highH * highW;
+        float[][] borders = padded(low);
+        Down[] rows = downAxes(lowH);
+        Down[] cols = downAxes(lowW);
+        float[][] down = new float[lowH][lowW];
+        for (int r = 0; r < lowH; r++) {
+            Down y = rows[r];
+            int a = y.source.a * highW, b = y.source.b * highW;
+            float wy = y.source.weight;
+            for (int c = 0; c < lowW; c++) {
+                Down x = cols[c];
+                float wx = x.source.weight;
+                float aa = residual(weighted, plane, a + x.source.a, std, mean) + sample(borders, y.first, x.first);
+                float ab = residual(weighted, plane, a + x.source.b, std, mean) + sample(borders, y.first, x.second);
+                float ba = residual(weighted, plane, b + x.source.a, std, mean) + sample(borders, y.second, x.first);
+                float bb = residual(weighted, plane, b + x.source.b, std, mean) + sample(borders, y.second, x.second);
+                down[r][c] = (1 - wy) * (1 - wx) * aa + (1 - wy) * wx * ab
+                        + wy * (1 - wx) * ba + wy * wx * bb;
+            }
+        }
+        float[][] blurred = LaplacianUtils.separableGaussianBlur(down, LaplacianUtils.gaussianKernel1D(sigma));
+        Axis[] finalCols = axes(col, width, lowW, highW, 0);
+        float[] result = new float[height * width];
+        for (int r = 0; r < height; r++) {
+            Axis y = axis(row + r, lowH, highH);
+            int first = (row + r) * highW + col;
+            for (int c = 0; c < width; c++) {
+                float elevation = residual(weighted, plane, first + c, std, mean) + sample(blurred, y, finalCols[c]);
+                result[r * width + c] = Math.signum(elevation) * elevation * elevation;
+            }
+        }
+        return result;
+    }
+
+    private static float residual(float[] weighted, int plane, int index, float std, float mean) {
+        float weight = weighted[plane + index];
+        return (weight > 1e-6f ? weighted[index] / weight : 0f) * std + mean;
+    }
+
+    private record Down(Axis source, Axis first, Axis second) { }
+
+    private static Down[] downAxes(int low) {
+        Down[] result = new Down[low];
+        for (int i = 0; i < low; i++) {
+            Axis src = axis(i, low * 8, low);
+            result[i] = new Down(src, axis(src.a + 8, low + 2, low * 8 + 16),
+                    axis(src.b + 8, low + 2, low * 8 + 16));
+        }
+        return result;
+    }
+
     private static float[][] padded(float[][] low) {
         int height = low.length;
         int width = low[0].length;

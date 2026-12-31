@@ -287,6 +287,52 @@ public final class RiverService {
         return cache.containsKey(((long) ri << 32) ^ (rj & 0xFFFFFFFFL));
     }
 
+    private Region calculate(float[][] data, int ri, int rj) {
+        int span = size + 2 * margin;
+        float[] hot = data.length > 2 ? data[2] : null;
+        RiverMap.Result res = RiverMap.computeFull(data[0], data[1], hot, span, span,
+                ri * size - margin, rj * size - margin, params);
+        return crop(res, data[1], span, ri, rj);
+    }
+
+    private record Pending(long key, java.util.concurrent.CompletableFuture<Region> work) {}
+
+    /** Native reads and cache access stay on the single owner. Only pure CPU
+     * work runs independently. Flush before any hit to retain exact LRU order,
+     * including a hit which an earlier miss might have evicted. */
+    public synchronized void prepareLakes(int z, int x, int span, int scale, Source source,
+                                         java.util.concurrent.Executor executor) {
+        long[] keys = RiverCarver.lakeInputs(z, x, span, span, scale, size, Math.min(margin, KEEP_MARGIN));
+        var pending = new java.util.ArrayDeque<Pending>(3);
+        int side = size + margin * 2;
+        try {
+            for (long key : keys) {
+                if (cache.containsKey(key)) {
+                    while (!pending.isEmpty()) publish(pending.removeFirst());
+                    if (cache.get(key) != null) continue;
+                }
+                if (pending.size() == 3) publish(pending.removeFirst());
+                int ri = (int) (key >> 32), rj = (int) key;
+                int i = ri * size - margin, j = rj * size - margin;
+                float[][] data = source.get(i, j, i + side, j + side);
+                pending.addLast(new Pending(key, java.util.concurrent.CompletableFuture.supplyAsync(
+                        () -> calculate(data, ri, rj), executor)));
+            }
+            while (!pending.isEmpty()) publish(pending.removeFirst());
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException("Reading river inputs", e);
+        } finally {
+            // A cancelled world must not release its last buffers early.
+            for (Pending next : pending) next.work.handle((r, failure) -> null).join();
+        }
+    }
+
+    private void publish(Pending next) {
+        cache.put(next.key, next.work.join());
+    }
+
     public synchronized Region region(int ri, int rj, Source source) {
         long key = ((long) ri << 32) ^ (rj & 0xFFFFFFFFL);
         Region cached = cache.get(key);
@@ -297,9 +343,7 @@ public final class RiverService {
         int span = size + 2 * margin;
         try {
             float[][] data = source.get(i0, j0, i0 + span, j0 + span);
-            float[] hot = data.length > 2 ? data[2] : null;   // active volcanoes' hot ground (WorldPipeline#get)
-            RiverMap.Result res = RiverMap.computeFull(data[0], data[1], hot, span, span, i0, j0, params);
-            Region region = crop(res, data[1], span, ri, rj);
+            Region region = calculate(data, ri, rj);
             cache.put(key, region);
             return region;
         } catch (RuntimeException e) {

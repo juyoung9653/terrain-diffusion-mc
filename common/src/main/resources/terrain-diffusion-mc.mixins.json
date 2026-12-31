@@ -13,6 +13,7 @@
     "ChunkGeneratorLocateMixin",
     "StructureCheckMixin",
     "ChunkGeneratorStructurePlacementMixin",
+    "JigsawJointLookupMixin",
     "JigsawStructurePlacementMixin",
     "JigsawStructureAccess",
     "JigsawStructureOriginMixin",

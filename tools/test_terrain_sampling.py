@@ -9,6 +9,13 @@ PACKAGE = "com/github/xandergos/terraindiffusionmc"
 STUBS = {
 "org/slf4j/Logger.java": "package org.slf4j; public interface Logger { default void info(String s,Object... a){} default void debug(String s,Object... a){} default void warn(String s,Object... a){} default void error(String s,Object... a){} }",
 "org/slf4j/LoggerFactory.java": "package org.slf4j; public final class LoggerFactory { public static Logger getLogger(Class<?> c){return new Logger(){};} }",
+PACKAGE+"/world/river/WorldOrogenyRiverState.java": """package com.github.xandergos.terraindiffusionmc.world.river;
+public final class WorldOrogenyRiverState {
+    public record Settings(long seed, int scale, int terrainProfile, boolean forestEcology) {
+        public int version() { return 6; }
+    }
+    public static Settings settings() { return null; }
+}""",
 PACKAGE+"/world/WorldScaleManager.java": "package com.github.xandergos.terraindiffusionmc.world; import com.github.xandergos.terraindiffusionmc.pipeline.LocalTerrainProvider; public final class WorldScaleManager { public static int scale=1; public static boolean fastGroundSampling=false,naturalTerrain=true; public static boolean isFastGroundSampling(){return fastGroundSampling;} public static boolean isNaturalTerrain(){return naturalTerrain;} public static int naturalTerrainProfile(){return naturalTerrain?2:0;} public static int getCurrentScale(){Integer preview=LocalTerrainProvider.previewScale();return preview==null?scale:preview;} public static int clampScale(int s){return Math.max(1,Math.min(6,s));} }",
 PACKAGE+"/config/TerrainDiffusionConfig.java": "package com.github.xandergos.terraindiffusionmc.config; public final class TerrainDiffusionConfig { public static int tileSize(){return 256;} public static int explorerPort(){return 0;} }",
 PACKAGE+"/pipeline/WorldPipelineModelConfig.java": "package com.github.xandergos.terraindiffusionmc.pipeline; public final class WorldPipelineModelConfig { public static float nativeResolution(){return 16;} static int latentCompression(){return 8;} }",
@@ -19,6 +26,7 @@ PACKAGE+"/pipeline/PipelineModels.java": "package com.github.xandergos.terraindi
 PACKAGE+"/pipeline/CoarseBiomeHints.java": "package com.github.xandergos.terraindiffusionmc.pipeline; import com.github.xandergos.terraindiffusionmc.infinitetensor.FloatTensor; final class CoarseBiomeHints { CoarseBiomeHints(FloatTensor d,int x,int z,int w,int h,int b,float m){} }",
 PACKAGE+"/pipeline/WorldPipeline.java": r'''package com.github.xandergos.terraindiffusionmc.pipeline;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import com.github.xandergos.terraindiffusionmc.infinitetensor.FloatTensor;
 final class WorldPipeline {
@@ -68,11 +76,20 @@ final class WorldPipeline {
                 + (requestZ % 7) * .13 + (requestX % 11) * .17
                 + h * .019 + w * .021 + seed * 10);
     }
+    float[][] riverInput(int i,int j,int ei,int ej,boolean heightsOnly) { return get(i,j,ei,ej,true); }
     float[][] get(int i,int j,int ei,int ej,boolean climate) {
         calls.incrementAndGet();
         if (climate) climateCalls.incrementAndGet();
         CountDownLatch signal=entered, gate=release;
-        if(signal!=null){signal.countDown();try { gate.await(); } catch(InterruptedException e){throw new AssertionError(e);}}
+        if (signal != null && gate != null) {
+            signal.countDown();
+            try {
+                if (!gate.await(15, TimeUnit.SECONDS)) throw new AssertionError("fixture gate was not released");
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(e);
+            }
+        }
         if(climate && failClimate) throw new IllegalStateException("fixture climate failure");
         int h=ei-i,w=ej-j,n=h*w;
         float[] elevation=new float[n], cl=climate?new float[5*n]:null;
@@ -116,20 +133,32 @@ def main():
     receipt=target/"validation.txt"
     target.mkdir(parents=True,exist_ok=True)
     def run(command):
-        completed=subprocess.run(command,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
         with receipt.open("a",encoding="utf-8") as log:
             log.write("$ "+" ".join(map(str,command))+"\n")
+            log.flush()
+            try:
+                completed=subprocess.run(command,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
+                                         text=True,encoding="utf-8",errors="replace",timeout=180)
+            except subprocess.TimeoutExpired as failure:
+                output=(failure.stdout or b"").decode("utf-8", errors="replace")
+                log.write(output)
+                log.write("\nProcess timed out after 180 seconds.\n")
+                print(output,end="")
+                raise
             log.write(completed.stdout)
-        print(completed.stdout,end="")
+            print(completed.stdout,end="")
         completed.check_returncode()
     receipt.write_text("",encoding="utf-8")
     sources=[]
     for name,text in STUBS.items():
         path=generated/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_text(text,encoding="utf-8");sources.append(path)
-    for name in ("LocalTerrainProvider","InferenceExecutor","DirectionalTileFocus","ExactTerrainSampling","ElevationDetail","EcologyData","EcologyDataCache","FastNoiseLite","LaplacianUtils",
+    for name in ("LocalTerrainProvider","InferenceExecutor","GenerationTimeline","DirectionalTileFocus","ExactTerrainSampling","ElevationDetail","EcologyData","EcologyDataCache","FastNoiseLite","LaplacianUtils",
                  "BiomeClassifier","TerralithBiomeClassifier","MacroBiomeContext","BroadEcologyClimate","EcologyClassifier","WetlandEcology","WetlandTerrain",
                  "ShoreClassifier","ShoreContext","EcologyShowcaseProfile","FreshwaterPlanOutline"):
         sources.append(ROOT/"common/src/main/java"/PACKAGE/"pipeline"/(name+".java"))
+    sources.extend(sorted((ROOT/"common/src/main/java"/PACKAGE/"hydrology").glob("*.java")))
+    sources.append(ROOT/"common/src/main/java"/PACKAGE/"world/HeightConverter.java")
+    sources.append(ROOT/"common/src/main/java"/PACKAGE/"world/OceanDepthProfile.java")
     sources.append(ROOT/"common/src/main/java"/PACKAGE/"infinitetensor/FloatTensor.java")
     sources.append(ROOT/"tools/terrain_sampling/LocalTerrainProviderCacheTest.java")
     sources.append(ROOT/"tools/terrain_sampling/StreamsSamplingTest.java")

@@ -6,7 +6,6 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.neoforged.neoforge.common.NeoForgeMod;
 import net.neoforged.neoforge.common.extensions.ICommonPacketListener;
@@ -29,7 +28,11 @@ public final class ClientRiverCurrents {
         BlockPos.MutableBlockPos bed = new BlockPos.MutableBlockPos();
         SurfaceRiverCurrents.restore(chunk, entries, (x, z, column) -> {
             bed.set(pos.getBlockX(x), column.bedY(), pos.getBlockZ(z));
-            if (!chunk.getBlockState(bed).isSolid()) return false;
+            // BCC installs placeholder sections before the first cube data. Retain the marker
+            // until then. Live motion and crests still verify the actual bed before use.
+            var section = chunk.getSection(level.getSectionIndex(column.bedY()));
+            if (!chunk.getBlockState(bed).isSolid() && !section.getClass().getName().equals(
+                    "dev.fallingcloud.bettercubicchunks.chunk.EmptyCubeSection")) return false;
             dirty.set(level.getSectionIndex(column.waterY()));
             return true;
         });
@@ -51,7 +54,7 @@ public final class ClientRiverCurrents {
         if (current == null || pos.getY() <= current.bedY() || pos.getY() > current.waterY()) return null;
         var state = game.level.getBlockState(pos);
         var fluid = state.getFluidState();
-        if (!state.is(Blocks.WATER) || player.canStandOnFluid(fluid)
+        if (!SurfaceRiverCurrents.carriesWater(state) || player.canStandOnFluid(fluid)
                 || pos.getY() + fluid.getHeight(game.level, pos) <= player.getY()
                 || !game.level.getBlockState(pos.atY(current.bedY())).isSolid()) return null;
         return current;

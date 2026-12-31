@@ -41,7 +41,8 @@ def main():
         production = ROOT / "common/src/main/java" / PACKAGE / "pipeline/OnnxModel.java"
         test = Path(__file__).with_name("OnnxModelCacheTest.java")
         subprocess.run([args.java_home / "bin" / ("javac" + executable), "--release", "21", "-encoding", "UTF-8",
-                        "-cp", classpath, "-d", work, config, manager, production, test], check=True)
+                        "-cp", classpath, "-d", work, config, manager, production,
+                        production.with_name("GenerationTimeline.java"), test], check=True)
         subprocess.run([args.java_home / "bin" / ("java" + executable), "-Dtest.assets=" + tmp, "-cp",
                         os.pathsep.join((tmp, classpath)), "OnnxModelCacheTest", tmp], check=True)
 

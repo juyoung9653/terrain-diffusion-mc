@@ -8,6 +8,10 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.SlabBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.block.state.properties.SlabType;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ImposterProtoChunk;
 import net.minecraft.world.level.material.FluidState;
@@ -45,6 +49,7 @@ public final class SurfaceRiverCurrents {
     /** Allocated only for marked chunks. Heights and horizontal velocity fit in six bytes per column. */
     public static final class Storage {
         private final long[] columns;
+        private boolean changed;
 
         private Storage(long[] columns) {
             this.columns = columns;
@@ -55,7 +60,16 @@ public final class SurfaceRiverCurrents {
         }
 
         private synchronized void put(int index, long value) {
+            if (columns[index] == value) return;
             columns[index] = value;
+            changed = true;
+        }
+
+        /** A completed cubic section can add many columns in a single pass. */
+        public synchronized boolean takeChanges() {
+            boolean result = changed;
+            changed = false;
+            return result;
         }
 
         private synchronized Storage copy() {
@@ -72,18 +86,32 @@ public final class SurfaceRiverCurrents {
         }
     }
 
-    /** Only the carver calls this, after painting an active non-lake column.
-     * bedY is the solid bed, waterY the inclusive topmost water block.
-     */
+    /** Water still occupies the upper half of a submerged bottom slab. */
+    public static boolean carriesWater(BlockState state) {
+        return state.is(Blocks.WATER) || submergedStep(state);
+    }
+
+    private static boolean submergedStep(BlockState state) {
+        return state.getBlock() instanceof SlabBlock
+                && state.getValue(BlockStateProperties.SLAB_TYPE) == SlabType.BOTTOM
+                && state.getFluidState().is(FluidTags.WATER) && state.getFluidState().isSource();
+    }
+
+    /** Also called by BCC with planned heights when rebinding a completed column.
+     * Water is inclusive. Read the first solid bed under the actual water before encoding. */
     public static void record(ChunkAccess chunk, int localX, int localZ, int bedY, int waterY,
                               OrogenyWaterTile tile, int scale) {
         if (!validLocal(localX, localZ)) return;
         chunk = unwrap(chunk);
-        if (!validHeights(chunk.getMinBuildHeight(), chunk.getHeight(), bedY, waterY)) return;
+        if (waterY < chunk.getMinBuildHeight() || waterY >= chunk.getMaxBuildHeight()) return;
         BlockPos top = new BlockPos(chunk.getPos().getBlockX(localX), waterY, chunk.getPos().getBlockZ(localZ));
-        if (!tile.contains(top.getX(), top.getZ()) || !chunk.getBlockState(top).is(Blocks.WATER)
-                || !chunk.getBlockState(top.atY(bedY)).isSolid()) return;
+        if (!tile.contains(top.getX(), top.getZ())) return;
+        BlockState surface = chunk.getBlockState(top);
+        // Keep the block check here for Better Cubic LOD's record hook.
+        if (!surface.is(Blocks.WATER) && !submergedStep(surface)) return;
         int x = top.getX() - tile.minX, z = top.getZ() - tile.minZ;
+        bedY = OrogenyRiverWaterPlacer.actualBed(chunk, top, bedY);
+        if (bedY == OrogenyWaterTile.NONE) return;
         double speed = SurfaceRiverHydraulics.speed(tile, x, z, waterY - bedY, scale);
         long packed = encode(bedY, waterY, tile.downstreamX[z][x], tile.downstreamZ[z][x], speed);
         if (packed == 0) return;
@@ -193,7 +221,7 @@ public final class SurfaceRiverCurrents {
         Entry entry = get(chunk, pos.getX() & 15, pos.getZ() & 15);
         int y = pos.getY();
         if (entry == null || !entry.contains(y)) return vanilla;
-        return entry.apply(y, chunk.getBlockState(pos).is(Blocks.WATER),
+        return entry.apply(y, carriesWater(chunk.getBlockState(pos)),
                 chunk.getBlockState(pos.atY(entry.bedY())).isSolid(), vanilla);
     }
 

@@ -4,7 +4,7 @@ package com.github.xandergos.terraindiffusionmc.hydrology;
  * Drainage network on a regular grid: depression filling (priority-flood), flow directions (Rho8 on sloping ground,
  * see {@link #route}) and runoff-weighted flow accumulation.
  *
- * <p>Pure Java with no Minecraft dependencies so it can be unit-tested on synthetic terrain.
+ * <p>Java fallback with no Minecraft dependencies so it can be unit-tested on synthetic terrain.
  *
  * <p>Outlets: every cell at or below {@code seaLevel} (the ocean), plus, if requested, every cell
  * on the grid border. Callers compute on a window with a margin and only use the central part, so
@@ -77,6 +77,17 @@ public final class DrainageNetwork {
     public static DrainageNetwork compute(float[] elev, float[] runoff, int height, int width,
                                           float seaLevel, boolean edgesAreOutlets, boolean[] sinks, int i0, int j0,
                                           float[] guide) {
+        return flood(elev, runoff, height, width, seaLevel, edgesAreOutlets, sinks, i0, j0, guide);
+    }
+
+    /** Only the bounded accumulation is used for river maps. Keep the public full-network path intact. */
+    static DrainageNetwork forRivers(float[] elev, int height, int width, boolean[] sinks,
+                                    int i0, int j0, float[] guide) {
+        return flood(elev, null, height, width, 0f, true, sinks, i0, j0, guide);
+    }
+
+    private static DrainageNetwork flood(float[] elev, float[] runoff, int height, int width, float seaLevel,
+                                         boolean edgesAreOutlets, boolean[] sinks, int i0, int j0, float[] guide) {
         final int n = height * width;
         float[] filled = new float[n];
         int[] downstream = new int[n];
@@ -86,41 +97,65 @@ public final class DrainageNetwork {
 
         long[] heap = new long[n];
         int size = 0;
-        int[] order = new int[n];
+        boolean contracted = runoff == null && seaLevel == 0f && edgesAreOutlets && i0 != Integer.MIN_VALUE && width >= 3 && height >= 3;
+        int[] order = contracted ? null : new int[n];
         int popped = 0;
 
-        for (int i = 0; i < n; i++) {
-            int r = i / width, c = i % width;
-            boolean ocean = elev[i] <= seaLevel;
-            boolean edge = edgesAreOutlets && (r == 0 || c == 0 || r == height - 1 || c == width - 1);
-            boolean sink = sinks != null && sinks[i];
-            if (ocean || edge || sink) {
-                closed[i] = true;
-                filled[i] = elev[i];
-                size = push(heap, size, key(elev[i], i));
+        if (contracted) {
+            size = contractSlopes(elev, filled, downstream, closed, sinks, heap, height, width);
+            if (size < 0) {
+                // Exceptional elevations retain the original queue ordering.
+                contracted = false;
+                order = new int[n];
+                size = 0;
             }
         }
-        // If nothing is an outlet, seed from the lowest cell so the algorithm still terminates.
-        if (size == 0) {
-            int best = 0;
-            for (int i = 1; i < n; i++) if (elev[i] < elev[best]) best = i;
-            closed[best] = true;
-            filled[best] = elev[best];
-            size = push(heap, size, key(elev[best], best));
+        if (!contracted) {
+            for (int i = 0; i < n; i++) {
+                int r = i / width, c = i % width;
+                boolean ocean = elev[i] <= seaLevel;
+                boolean edge = edgesAreOutlets && (r == 0 || c == 0 || r == height - 1 || c == width - 1);
+                boolean sink = sinks != null && sinks[i];
+                if (ocean || edge || sink) {
+                    closed[i] = true;
+                    filled[i] = elev[i];
+                    // An ocean cell surrounded by eight other outlets cannot open
+                    // a neighbour or be a routing candidate. Its order is immaterial.
+                    if (ocean && r > 0 && c > 0 && r + 1 < height && c + 1 < width
+                            && elev[i - 1] <= seaLevel && elev[i + 1] <= seaLevel
+                            && elev[i - width] <= seaLevel && elev[i + width] <= seaLevel
+                            && elev[i - width - 1] <= seaLevel && elev[i - width + 1] <= seaLevel
+                            && elev[i + width - 1] <= seaLevel && elev[i + width + 1] <= seaLevel) continue;
+                    size = push(heap, size, key(elev[i], i));
+                }
+            }
+            // If nothing is an outlet, seed from the lowest cell so the algorithm still terminates.
+            if (size == 0) {
+                int best = 0;
+                for (int i = 1; i < n; i++) if (elev[i] < elev[best]) best = i;
+                closed[best] = true;
+                filled[best] = elev[best];
+                size = push(heap, size, key(elev[best], best));
+            }
+
         }
 
         final float eps = 1e-3f;
+        int[] offsets = {-width-1, -width, -width+1, -1, 1, width-1, width, width+1};
         while (size > 0) {
             long top = heap[0];
             size = pop(heap, size);
             int i = (int) top;
-            order[popped++] = i;
+            if (order != null) order[popped++] = i;
             int r = i / width, c = i % width;
             float fi = filled[i];
+            boolean interior = r > 0 && r + 1 < height && c > 0 && c + 1 < width;
             for (int k = 0; k < 8; k++) {
-                int rr = r + DR[k], cc = c + DC[k];
-                if (rr < 0 || cc < 0 || rr >= height || cc >= width) continue;
-                int j = rr * width + cc;
+                if (!interior) {
+                    int rr = r + DR[k], cc = c + DC[k];
+                    if (rr < 0 || cc < 0 || rr >= height || cc >= width) continue;
+                }
+                int j = i + offsets[k];
                 if (closed[j]) continue;
                 closed[j] = true;
                 float fj = elev[j];
@@ -139,6 +174,16 @@ public final class DrainageNetwork {
 
         if (i0 != Integer.MIN_VALUE) route(filled, dep, downstream, order, popped, height, width, i0, j0, guide);
 
+        if (contracted) {
+            // The rare underflow case can leave a certified slope with no winning facet.
+            for (int i = 0; i < n; i++) if (downstream[i] == i) {
+                long best = Long.MAX_VALUE;
+                for (int off : offsets) best = Math.min(best, key(filled[i + off], i + off));
+                downstream[i] = (int) best;
+            }
+        }
+        if (runoff == null) return new DrainageNetwork(height, width, downstream, null, filled, dep);
+
         // Cells were popped in non-decreasing filled order and every cell is popped after its
         // downstream cell, so walking the pop order backwards visits all upstream cells first.
         float[] discharge = new float[n];
@@ -149,6 +194,143 @@ public final class DrainageNetwork {
             if (d >= 0) discharge[d] += discharge[i];
         }
         return new DrainageNetwork(height, width, downstream, discharge, filled, dep);
+    }
+
+    /**
+     * Cells with a strictly descending path to an outlet will be reached below their own
+     * altitude. Flooding cannot raise or mark them as depressions. Two cheap sweeps prove
+     * a subset of these paths. Only their frontier must enter the heap: every omitted
+     * cell has all neighbours already closed. The unresolved interior uses the unchanged
+     * ordered flood, including random increments and index tie breaking.
+     *
+     * The river path uses bounded accumulation only. Rho8 accepts strictly lower neighbours,
+     * which necessarily precede a cell in a finite monotone flood. This avoids materialising
+     * a pop-order permutation and then inverting it. Recover a certified cell's original
+     * lowest parent in case the Rho8 step leaves it untouched.
+     */
+    private static int contractSlopes(float[] elev, float[] filled, int[] downstream, boolean[] closed,
+                                      boolean[] sinks, long[] heap, int h, int w) {
+        final int n = h * w;
+        for (float e : elev) if (!Float.isFinite(e)) return -1;
+        System.arraycopy(elev, 0, filled, 0, n);
+        java.util.Arrays.fill(closed, 0, w, true);
+        java.util.Arrays.fill(closed, n - w, n, true);
+        for (int row = w; row < n - w; row += w) {
+            closed[row] = closed[row + w - 1] = true;
+            for (int i = row + 1; i < row + w - 1; i++) {
+                float x = elev[i];
+                if (x <= 0f || (sinks != null && sinks[i])) closed[i] = true;
+                else if ((closed[i-w] && elev[i-w] < x) || (closed[i-1] && elev[i-1] < x)
+                        || (closed[i-w-1] && elev[i-w-1] < x) || (closed[i-w+1] && elev[i-w+1] < x)) {
+                    closed[i] = true;
+                    downstream[i] = i;
+                }
+            }
+        }
+        for (int row = n - 2*w; row > 0; row -= w) {
+            for (int i = row + w - 2; i > row; i--) {
+                if (closed[i]) continue;
+                float x = elev[i];
+                if ((closed[i+w] && elev[i+w] < x) || (closed[i+1] && elev[i+1] < x)
+                        || (closed[i+w-1] && elev[i+w-1] < x) || (closed[i+w+1] && elev[i+w+1] < x)) {
+                    closed[i] = true;
+                    downstream[i] = i;
+                }
+            }
+        }
+        int size = 0;
+        for (int i = 0; i < n; i++) {
+            if (!closed[i]) continue;
+            if (i >= w && i < n - w && i % w != 0 && i % w != w - 1
+                    && closed[i-1] && closed[i+1] && closed[i-w] && closed[i+w]
+                    && closed[i-w-1] && closed[i-w+1] && closed[i+w-1] && closed[i+w+1]) continue;
+            size = push(heap, size, key(elev[i], i));
+        }
+        return size;
+    }
+
+    /** Use only the same verified AVX2 library as routing. Returning false requests the Java loop. */
+    public static boolean smoothWetland(float[] field, int height, int width, float[] result) {
+        if (!NativeFacets.enabled || height < 1 || width < 1 || height > 2048 || width > 2048
+                || field.length != (height + 4) * (width + 4) || result.length != height * width
+                || !Boolean.parseBoolean(System.getProperty("td.wetland.nativeStencil", "true"))) return false;
+        try {
+            return NativeFacets.td_post_stencil(field, height, width, result) != 0;
+        } catch (LinkageError | RuntimeException failure) {
+            NativeFacets.enabled = false;
+            System.getLogger(DrainageNetwork.class.getName()).log(System.Logger.Level.WARNING,
+                    "Native smoothing failed, reverting to Java", failure);
+            return false;
+        }
+    }
+
+    /** Optional SIMD scoring for the bounded river path. Loading is opt-in and failure keeps Java routing. */
+    private static final class NativeFacets {
+        private static volatile boolean enabled = load();
+        private static final boolean STEER = Boolean.parseBoolean(System.getProperty("td.river.vectorSteer", "true"));
+        private static native int td_post_stencil(float[] field, int height, int width, float[] output);
+        private static native int td_facets_v2(float[] filled, int height, int width, byte[] choices,
+                                               float[] guide, int i0, int j0, int steer);
+
+        private static boolean load() {
+            String path = System.getProperty("td.river.facetsDll", "");
+            if (path.isBlank()) return false;
+            try {
+                var dll = java.nio.file.Path.of(path);
+                if (!dll.isAbsolute() || !java.nio.file.Files.isRegularFile(dll)
+                        || !path.toLowerCase(java.util.Locale.ROOT).endsWith(".dll")
+                        || !System.getProperty("os.name", "").startsWith("Windows")
+                        || !"amd64".equalsIgnoreCase(System.getProperty("os.arch", "")))
+                    throw new IllegalArgumentException("Expected an absolute Windows x64 DLL path");
+                String digest = java.util.HexFormat.of().formatHex(java.security.MessageDigest
+                        .getInstance("SHA-256").digest(java.nio.file.Files.readAllBytes(dll)));
+                String expected = System.getProperty("td.river.facetsSha256", "");
+                if (!expected.isEmpty() && !expected.equalsIgnoreCase(digest))
+                    throw new IllegalArgumentException("Unexpected river DLL SHA-256");
+                // Keep standalone hydrology builds free of a compile-time JNA dependency.
+                Class.forName("com.sun.jna.Native").getMethod("register", Class.class, String.class)
+                        .invoke(null, NativeFacets.class, path);
+                // Verify the ABI and AVX2/FP mode once on a 3x10 east-facing plane.
+                float[] plane = new float[30];
+                for (int i = 0; i < 30; i++) plane[i] = 11 - i % 10;
+                byte[] sample = new byte[30];
+                if (td_facets_v2(plane, 3, 10, sample, null, 0, 0, 1) != 1)
+                    throw new IllegalStateException("Unsupported river DLL or processor");
+                for (int i = 11; i <= 18; i++) if (sample[i] != 8)
+                    throw new IllegalStateException("Invalid river DLL result");
+                System.getLogger(DrainageNetwork.class.getName()).log(System.Logger.Level.INFO,
+                        "Native river facets ready, SHA-256 " + digest);
+                return true;
+            } catch (ReflectiveOperationException | java.io.IOException | java.security.NoSuchAlgorithmException
+                     | RuntimeException | LinkageError failure) {
+                if (failure instanceof java.lang.reflect.InvocationTargetException wrapped
+                        && wrapped.getCause() instanceof Error error && !(error instanceof LinkageError)) throw error;
+                System.getLogger(DrainageNetwork.class.getName()).log(System.Logger.Level.WARNING,
+                        "Native river facets unavailable, using Java", failure);
+                return false;
+            }
+        }
+
+        static byte[] select(float[] filled, int height, int width, int i0, int j0, float[] guide,
+                             int[] downstream, boolean[] dep) {
+            if (guide != null && guide.length != filled.length) return null;
+            if (!enabled || width < 10 || height < 3 || filled.length < 1024) return null;
+            // Sample the active slope fraction before paying for any native buffer copies.
+            // This is a scheduling decision only. Sparse and ocean grids use the original Java pass.
+            int stride = filled.length / 127, active = 0;
+            for (int i = stride / 2; i < filled.length; i += stride)
+                if (downstream[i] >= 0 && !dep[i] && ++active == 12) break;
+            if (active < 12) return null;
+            byte[] indices = new byte[filled.length];
+            try {
+                if (td_facets_v2(filled, height, width, indices, STEER ? guide : null, i0, j0, STEER ? 1 : 0) == 1) return indices;
+            } catch (LinkageError | RuntimeException failure) {
+                System.getLogger(DrainageNetwork.class.getName()).log(System.Logger.Level.WARNING,
+                        "Native river facets failed, using Java", failure);
+            }
+            enabled = false;
+            return null;
+        }
     }
 
     private static final float DIAG = (float) Math.sqrt(2);
@@ -177,21 +359,36 @@ public final class DrainageNetwork {
     private static void route(float[] filled, boolean[] dep, int[] downstream, int[] order, int popped, int H, int W,
                               int i0, int j0, float[] guide) {
         int n = H * W;
-        int[] pos = new int[n];
-        java.util.Arrays.fill(pos, Integer.MAX_VALUE);
-        for (int t = 0; t < popped; t++) pos[order[t]] = t;
+        int[] pos = null;
+        if (order != null) {
+            pos = new int[n];
+            java.util.Arrays.fill(pos, Integer.MAX_VALUE);
+            for (int t = 0; t < popped; t++) pos[order[t]] = t;
+        }
+        byte[] facets = order == null ? NativeFacets.select(filled, H, W, i0, j0, guide, downstream, dep) : null;
         for (int i = 0; i < n; i++) {
             if (downstream[i] < 0 || dep[i]) continue;
             int r = i / W, c = i % W;
             float e0 = filled[i];
             float best = 0f, angle = 0f;
             int bestF = -1;
-            for (int f = 0; f < 8; f++) {
+            // 8..15 encode a proven downhill heading. Close angular decisions and unusual
+            // inputs use the original Java arithmetic on one winning facet or all eight (-1).
+            int winner = facets == null ? -1 : facets[i];
+            if (winner >= 8) {
+                downstream[i] = i + HR[winner - 8] * W + HC[winner - 8];
+                continue;
+            }
+            int first = winner < 0 ? 0 : winner, limit = winner < 0 ? 8 : winner + 1;
+            for (int f = first; f < limit; f++) {
                 int r1 = r + FACETS[f][0], c1 = c + FACETS[f][1], r2 = r + FACETS[f][2], c2 = c + FACETS[f][3];
                 if (r1 < 0 || r1 >= H || c1 < 0 || c1 >= W || r2 < 0 || r2 >= H || c2 < 0 || c2 >= W) continue;
                 float e1 = filled[r1 * W + c1], e2 = filled[r2 * W + c2];
                 float s1 = e0 - e1, s2 = e1 - e2;
-                float a = (float) Math.atan2(s2, s1), sl;
+                // Outside the 45-degree facet the angle is clamped. Preserve atan2 on the
+                // interior, signed-zero boundary and exceptional cases, with the original float rounding.
+                float a = s2 < 0f ? 0f : s2 > 0f && s2 >= s1 ? (float) (Math.PI / 4)
+                        : (float) Math.atan2(s2, s1), sl;
                 if (a <= 0f) { a = 0f; sl = s1; }
                 else if (a >= (float) (Math.PI / 4)) { a = (float) (Math.PI / 4); sl = (e0 - e2) / DIAG; }
                 else sl = (float) Math.sqrt(s1 * s1 + s2 * s2);
@@ -209,8 +406,8 @@ public final class DrainageNetwork {
             int[] fc = FACETS[bestF];
             int a1 = (r + fc[0]) * W + c + fc[1], a2 = (r + fc[2]) * W + c + fc[3];
             int pick = diag ? a2 : a1, other = diag ? a1 : a2;
-            if (pos[pick] < pos[i] && filled[pick] < e0) downstream[i] = pick;
-            else if (pos[other] < pos[i] && filled[other] < e0) downstream[i] = other;
+            if ((pos == null || pos[pick] < pos[i]) && filled[pick] < e0) downstream[i] = pick;
+            else if ((pos == null || pos[other] < pos[i]) && filled[other] < e0) downstream[i] = other;
             // else: keep the flood's parent
         }
     }
@@ -235,8 +432,8 @@ public final class DrainageNetwork {
         int lo = (int) Math.floor(h8);
         int pick = u < h8 - lo ? lo + 1 : lo, other = pick == lo ? lo + 1 : lo;
         int a = i + HR[pick & 7] * W + HC[pick & 7], b = i + HR[other & 7] * W + HC[other & 7];
-        if (pos[a] < pos[i] && filled[a] < filled[i]) return a;
-        if (pos[b] < pos[i] && filled[b] < filled[i]) return b;
+        if ((pos == null || pos[a] < pos[i]) && filled[a] < filled[i]) return a;
+        if ((pos == null || pos[b] < pos[i]) && filled[b] < filled[i]) return b;
         return -1;
     }
 
@@ -255,7 +452,9 @@ public final class DrainageNetwork {
         // down, for k = 1, 2, 4 ...; the cells k to 2k - 1 steps up are those less than k up from a cell k steps up.
         int m = steps + 1;   // cells 0 .. steps steps upstream
         float[] sum = base, out = null;
-        int[] jump = downstream.clone();
+        int[] jump = downstream;
+        int[] spare = null;
+        float[] buffer = null;
         while (true) {
             if ((m & 1) != 0) {
                 if (out == null) out = sum.clone();
@@ -268,13 +467,16 @@ public final class DrainageNetwork {
             }
             m >>= 1;
             if (m == 0) return out;
-            float[] twice = sum.clone();
-            int[] far = new int[n];
+            float[] twice = buffer == null ? new float[n] : buffer;
+            System.arraycopy(sum, 0, twice, 0, n);
+            int[] far = spare == null ? new int[n] : spare;
             for (int i = 0; i < n; i++) {
                 int d = jump[i];
                 if (d >= 0) twice[d] += sum[i];
                 far[i] = d >= 0 ? jump[d] : -1;
             }
+            buffer = sum;
+            spare = jump == downstream ? null : jump;
             sum = twice;
             jump = far;
         }

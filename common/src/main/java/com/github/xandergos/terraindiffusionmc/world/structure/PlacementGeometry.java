@@ -37,9 +37,45 @@ public final class PlacementGeometry {
             double dz = Math.max(0L, Math.max((long)minZ - z, (long)z - maxZ));
             double distance = Math.hypot(dx, dz);
             if (distance == 0) return 0;
-            double contour = Math.sin(x * 0.11 + Math.sin(z * 0.071))
-                    * Math.cos(z * 0.097 + Math.sin(x * 0.053));
+            double contour = terrainContour(x, z);
             return Math.max(1, (int)Math.floor(distance + 1.25 * contour * Math.min(1, distance / 6)));
+        }
+    }
+
+    private static double terrainContour(int x, int z) {
+        return Math.sin(x * 0.11 + Math.sin(z * 0.071))
+                * Math.cos(z * 0.097 + Math.sin(x * 0.053));
+    }
+
+    /** One planner thread, one column at a time. Keep the original floating-point order. */
+    static final class BlendLookup {
+        // The largest configured blend radius is 32, plus two contour cells.
+        private static final int LIMIT = 34;
+        private static final double[][] DISTANCE = new double[LIMIT + 1][LIMIT + 1];
+        static {
+            for (int x = 0; x <= LIMIT; x++) for (int z = 0; z <= LIMIT; z++)
+                DISTANCE[x][z] = Math.hypot(x, z);
+        }
+        private final int radius;
+        private int x, z;
+        private double contour;
+
+        BlendLookup(int radius) { this.radius = radius; }
+        void move(int x, int z) {
+            this.x = x;
+            this.z = z;
+            contour = Double.NaN;
+        }
+
+        int distance(Rect rect) {
+            long dx = Math.max(0L, Math.max((long)rect.minX - x, (long)x - rect.maxX));
+            long dz = Math.max(0L, Math.max((long)rect.minZ - z, (long)z - rect.maxZ));
+            if (Math.max(dx, dz) > radius + 2) return Integer.MAX_VALUE;
+            if ((dx | dz) == 0) return 0;
+            if (Double.isNaN(contour)) contour = terrainContour(x, z);
+            double d = DISTANCE[(int)dx][(int)dz];
+            int distance = Math.max(1, (int)Math.floor(d + 1.25 * contour * Math.min(1, d / 6)));
+            return distance <= radius ? distance : Integer.MAX_VALUE;
         }
     }
 

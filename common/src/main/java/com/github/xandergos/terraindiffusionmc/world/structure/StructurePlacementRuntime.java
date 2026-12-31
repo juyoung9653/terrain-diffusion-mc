@@ -159,7 +159,7 @@ public final class StructurePlacementRuntime {
                 owner.getMiddleBlockX()+radius,owner.getMiddleBlockZ()+radius);
         var terrainDependency=new PlacementGeometry.Rect(owner.getMinBlockX()-128,owner.getMinBlockZ()-128,
                 owner.getMaxBlockX()+128,owner.getMaxBlockZ()+128);
-        Map<Long,int[]> sampledHeights=new HashMap<>();
+        Map<Long,int[]> sampledHeights=new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<>();
         for (int attemptIndex=0; attemptIndex<Math.min(OFFSETS.length,policy.maxCandidateAttempts()); attemptIndex++) {
             count(id,preflight ? "preflight candidate attempts" : "candidate attempts");
             if (attemptIndex>0) count(id,"alternate attempts");

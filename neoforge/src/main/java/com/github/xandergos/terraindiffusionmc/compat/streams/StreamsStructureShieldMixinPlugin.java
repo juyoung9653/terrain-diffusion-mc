@@ -42,6 +42,10 @@ public final class StreamsStructureShieldMixinPlugin implements IMixinConfigPlug
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
         String simpleName = mixinClassName.substring(mixinClassName.lastIndexOf('.') + 1);
+        if (simpleName.equals("TerrainSlabRiverGrassMixin")) {
+            return FMLLoader.getLoadingModList().getMods().stream().anyMatch(mod ->
+                    "terrain_slabs".equals(mod.getModId()) && "3.5.2-ts.2".equals(mod.getVersion().toString()));
+        }
         if (simpleName.equals("FastNoiseBiomePaletteMixin")) {
             return FMLLoader.getLoadingModList().getMods().stream()
                     .anyMatch(mod -> "zfastnoise".equals(mod.getModId())

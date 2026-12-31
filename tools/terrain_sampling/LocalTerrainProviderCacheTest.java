@@ -6,13 +6,35 @@ import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.Arrays;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.function.Supplier;
 
 /** Fixture harness: production provider/classifiers with deterministic non-native pipeline inputs. */
 public final class LocalTerrainProviderCacheTest {
+    // Fixture callers park in FutureTask.get() while the inference lane is held.
+    // A small common pool cannot start the other callers until that lane is released.
+    private static final ExecutorService CALLERS = Executors.newVirtualThreadPerTaskExecutor();
+
+    private static <T> CompletableFuture<T> fixtureCall(Supplier<T> action) {
+        return CompletableFuture.supplyAsync(action, CALLERS);
+    }
+
+    private static void blockFixture() {
+        WorldPipeline.release = new CountDownLatch(1);
+        WorldPipeline.entered = new CountDownLatch(1);
+    }
+
+    private static void unblockFixture() {
+        CountDownLatch gate = WorldPipeline.release;
+        if (gate != null) gate.countDown();
+        WorldPipeline.entered = null;
+        WorldPipeline.release = null;
+    }
+
     public static void main(String[] args) throws Exception {
         if (args.length > 0 && args[0].equals("benchmark")) {
             try { benchmarkCachedLookup(); } finally { LocalTerrainProvider.shutdownAll(); }
@@ -48,7 +70,11 @@ public final class LocalTerrainProviderCacheTest {
             providerLifecycle(provider);
             System.out.println("PASS recent tile: bounds/scale, clear, eviction, amortized recency, exact hit metrics, full-tile coalescing/invalidation, preview isolation, seed changes, closed provider, same-seed reopen");
             System.out.println("PASS LocalTerrainProviderCacheTest: completed race, pending coalescing, generation invalidation, 512-entry bound, native-reference reuse/upgrade/byte bounds/invalidation, request-shape-dependent scales1..6 exact height/biome/ecology parity, fast ground profile/cursor lifecycle, queued ground promotion");
-        } finally { LocalTerrainProvider.shutdownAll(); }
+        } finally {
+            unblockFixture();
+            CALLERS.shutdownNow();
+            LocalTerrainProvider.shutdownAll();
+        }
     }
 
     private static void completeTileDefaultReusesInterleavedRegions(LocalTerrainProvider provider) {
@@ -108,37 +134,37 @@ public final class LocalTerrainProviderCacheTest {
     private static void concurrentMissesJoin(LocalTerrainProvider provider) throws Exception {
         LocalTerrainProvider.clearCache();provider.resetPerformanceMetrics();
         int tile = LocalTerrainProvider.legacySampling() ? 256 : 16;
-        WorldPipeline.entered=new CountDownLatch(1);WorldPipeline.release=new CountDownLatch(1);
+        blockFixture();
         int before=WorldPipeline.calls.get();
-        var first=CompletableFuture.supplyAsync(()->provider.fetchGroundHeightmap(0,0,tile,tile));
+        var first=fixtureCall(()->provider.fetchGroundHeightmap(0,0,tile,tile));
         check(WorldPipeline.entered.await(5,TimeUnit.SECONDS),"native fixture entered");
         var waiters=new ArrayList<CompletableFuture<LocalTerrainProvider.HeightmapData>>();
-        for(int i=0;i<5;i++)waiters.add(CompletableFuture.supplyAsync(()->provider.fetchGroundHeightmap(0,0,tile,tile)));
+        for(int i=0;i<5;i++)waiters.add(fixtureCall(()->provider.fetchGroundHeightmap(0,0,tile,tile)));
         long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
         while(provider.performanceSnapshot().pendingJoins()<5 && System.nanoTime()<deadline)Thread.onSpinWait();
         check(provider.performanceSnapshot().pendingJoins()==5,"all pending callers coalesced");
         WorldPipeline.release.countDown();
         var expected=first.get(5,TimeUnit.SECONDS);
         for(var waiter:waiters)check(waiter.get(5,TimeUnit.SECONDS)==expected,"shared result identity");
-        WorldPipeline.entered=null;WorldPipeline.release=null;
+        unblockFixture();
         check(WorldPipeline.calls.get()==before+1,"one actual generation for six callers");
     }
 
     private static void invalidationDoesNotPublishOrRemoveReplacement(LocalTerrainProvider provider) throws Exception {
         LocalTerrainProvider.clearCache();provider.resetPerformanceMetrics();
-        WorldPipeline.entered=new CountDownLatch(1);WorldPipeline.release=new CountDownLatch(1);
-        var first=CompletableFuture.supplyAsync(()->provider.fetchGroundHeightmap(0,0,16,16));
+        blockFixture();
+        var first=fixtureCall(()->provider.fetchGroundHeightmap(0,0,16,16));
         check(WorldPipeline.entered.await(5,TimeUnit.SECONDS),"invalidation fixture entered");
         LocalTerrainProvider.clearCache();
-        var replacement=CompletableFuture.supplyAsync(()->provider.fetchGroundHeightmap(0,0,16,16));
+        var replacement=fixtureCall(()->provider.fetchGroundHeightmap(0,0,16,16));
         long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
         while(provider.performanceSnapshot().misses()<2 && System.nanoTime()<deadline)Thread.onSpinWait();
         check(provider.performanceSnapshot().misses()==2,"new generation admitted");
         WorldPipeline.release.countDown();
         replacement.get(5,TimeUnit.SECONDS);
-        try {first.join();throw new AssertionError("old caller should be cancelled");}
-        catch(java.util.concurrent.CompletionException expected){check(expected.getCause() instanceof java.util.concurrent.CancellationException,"cancellation cause");}
-        WorldPipeline.entered=null;WorldPipeline.release=null;
+        try {first.get(5, TimeUnit.SECONDS);throw new AssertionError("old caller should be cancelled");}
+        catch(java.util.concurrent.ExecutionException expected){check(expected.getCause() instanceof java.util.concurrent.CancellationException,"cancellation cause");}
+        unblockFixture();
         check((LocalTerrainProvider.legacySampling() ? provider.performanceSnapshot().fullTiles()
                 : provider.performanceSnapshot().partialTiles())==1,"only replacement published");
         long misses=provider.performanceSnapshot().misses();provider.fetchGroundHeightmap(0,0,16,16);
@@ -351,8 +377,8 @@ public final class LocalTerrainProviderCacheTest {
         check(WorldPipeline.cropCalls.get() == afterFullPromotion, "ground crop reuses promoted complete tile");
         LocalTerrainProvider.clearCache();
         int crops = WorldPipeline.cropCalls.get();
-        var first = CompletableFuture.supplyAsync(() -> provider.fetchGroundHeightmap(0, 0, 16, 16));
-        var second = CompletableFuture.supplyAsync(() -> provider.fetchGroundHeightmap(0, 0, 16, 16));
+        var first = fixtureCall(() -> provider.fetchGroundHeightmap(0, 0, 16, 16));
+        var second = fixtureCall(() -> provider.fetchGroundHeightmap(0, 0, 16, 16));
         check(first.get(5, TimeUnit.SECONDS).heightmap[0][0] == second.get(5, TimeUnit.SECONDS).heightmap[0][0],
                 "same fast-ground bounds share one complete result");
         check(WorldPipeline.cropCalls.get() == crops + 1, "one crop request for same fast-ground bounds");
@@ -363,16 +389,16 @@ public final class LocalTerrainProviderCacheTest {
                         && WorldPipeline.cropCalls.get() == crops + 1,
                 "fast-ground invalidation recomputes same-bounds result");
         queuedBackgroundGroundYieldsToForegroundFull(provider);
-        WorldPipeline.entered = new CountDownLatch(1); WorldPipeline.release = new CountDownLatch(1);
-        var stale = CompletableFuture.supplyAsync(() -> provider.fetchGroundHeightmap(288, 288, 304, 304));
+        blockFixture();
+        var stale = fixtureCall(() -> provider.fetchGroundHeightmap(288, 288, 304, 304));
         check(WorldPipeline.entered.await(5, TimeUnit.SECONDS), "fast-ground pending fixture entered");
         LocalTerrainProvider.clearCache();
         WorldPipeline.release.countDown();
-        try { stale.join(); throw new AssertionError("cleared fast-ground pending result escaped"); }
-        catch (java.util.concurrent.CompletionException expected) {
+        try { stale.get(5, TimeUnit.SECONDS); throw new AssertionError("cleared fast-ground pending result escaped"); }
+        catch (java.util.concurrent.ExecutionException expected) {
             check(expected.getCause() instanceof java.util.concurrent.CancellationException, "fast-ground clear cancels stale pending result");
         }
-        WorldPipeline.entered = null; WorldPipeline.release = null;
+        unblockFixture();
         int[] sampled = provider.withSamplingBinding(() -> new int[] {
                 LocalTerrainProvider.scopedGroundHeight(-1, -1), LocalTerrainProvider.scopedGroundHeight(-1, -1)});
         check(sampled[0] != Integer.MIN_VALUE && sampled[0] == sampled[1], "sampling cursor falls back to a stable complete tile");
@@ -501,13 +527,13 @@ public final class LocalTerrainProviderCacheTest {
         check(restored.origins().stream().filter(row -> row.origin() == LocalTerrainProvider.RequestOrigin.UNSCOPED)
                 .findFirst().orElseThrow().ground().count() == 1, "origin scope restores after failure");
         LocalTerrainProvider.clearCache(); provider.resetPerformanceMetrics();
-        WorldPipeline.entered = new CountDownLatch(1); WorldPipeline.release = new CountDownLatch(1);
+        blockFixture();
         try {
             for (int pair = 0; pair < 2; pair++) {
                 int x = 768;
-                var ground = CompletableFuture.supplyAsync(() -> provider.fetchGroundHeightmap(0, x, 16, x + 16));
+                var ground = fixtureCall(() -> provider.fetchGroundHeightmap(0, x, 16, x + 16));
                 check(WorldPipeline.entered.await(5, TimeUnit.SECONDS), "overlap ground entered fixture");
-                var full = CompletableFuture.supplyAsync(() -> provider.fetchHeightmap(0, x, 256, x + 256));
+                var full = fixtureCall(() -> provider.fetchHeightmap(0, x, 256, x + 256));
                 long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
                 while (provider.performanceSnapshot().misses() < 2 + pair * 2 && System.nanoTime() < deadline) Thread.onSpinWait();
                 check(provider.performanceSnapshot().misses() == 2 + pair * 2, "same-key full admitted while ground active");
@@ -515,7 +541,7 @@ public final class LocalTerrainProviderCacheTest {
                 ground.get(5, TimeUnit.SECONDS); full.get(5, TimeUnit.SECONDS);
                 if (pair == 0) {
                     removeFullTile(provider, 0, x, 256, x + 256, 1);
-                    WorldPipeline.entered = new CountDownLatch(1); WorldPipeline.release = new CountDownLatch(1);
+                    blockFixture();
                 }
             }
             var overlap = provider.performanceSnapshot().requestTelemetry();
@@ -527,28 +553,27 @@ public final class LocalTerrainProviderCacheTest {
                             == overlap.groundCompleted().executionNanos() + overlap.fullCompleted().executionNanos(),
                     "overlap work totals include both completed tasks");
         } finally {
-            WorldPipeline.release.countDown(); WorldPipeline.entered = null; WorldPipeline.release = null;
+            unblockFixture();
         }
         LocalTerrainProvider.clearCache(); provider.resetPerformanceMetrics();
-        WorldPipeline.entered = new CountDownLatch(1); WorldPipeline.release = new CountDownLatch(1);
+        blockFixture();
         try {
-            var ground = CompletableFuture.supplyAsync(() -> provider.fetchGroundHeightmap(0, 1280, 16, 1296));
+            var ground = fixtureCall(() -> provider.fetchGroundHeightmap(0, 1280, 16, 1296));
             check(WorldPipeline.entered.await(5, TimeUnit.SECONDS), "failed-pair ground entered fixture");
-            var failedFull = CompletableFuture.supplyAsync(() -> provider.fetchHeightmap(0, 1280, 256, 1536));
+            var failedFull = fixtureCall(() -> provider.fetchHeightmap(0, 1280, 256, 1536));
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
             while (provider.performanceSnapshot().misses() < 2 && System.nanoTime() < deadline) Thread.onSpinWait();
             check(provider.performanceSnapshot().misses() == 2, "failed full admitted against active ground");
             WorldPipeline.failClimate = true; WorldPipeline.release.countDown();
             ground.get(5, TimeUnit.SECONDS);
-            try { failedFull.join(); throw new AssertionError("fixture full failure escaped"); }
-            catch (java.util.concurrent.CompletionException expected) { }
+            try { failedFull.get(5, TimeUnit.SECONDS); throw new AssertionError("fixture full failure escaped"); }
+            catch (java.util.concurrent.ExecutionException expected) { }
             WorldPipeline.failClimate = false;
             provider.fetchHeightmap(0, 1280, 256, 1536);
             check(provider.performanceSnapshot().requestTelemetry().bothCompletedOverlap().count() == 0,
                     "failed paired full cannot arm a later retry as an overlap");
         } finally {
-            WorldPipeline.failClimate = false; WorldPipeline.release.countDown();
-            WorldPipeline.entered = null; WorldPipeline.release = null;
+            WorldPipeline.failClimate = false; unblockFixture();
         }
         LocalTerrainProvider.clearCache(); provider.resetPerformanceMetrics();
         provider.fetchGroundHeightmap(0, 1536, 16, 1552);
@@ -558,18 +583,18 @@ public final class LocalTerrainProviderCacheTest {
         check(publicationRace.bothCompletedOverlap().count() == 1,
                 "full admitted during ground publication window inherits completed ground work");
         LocalTerrainProvider.clearCache(); provider.resetPerformanceMetrics();
-        WorldPipeline.entered = new CountDownLatch(1); WorldPipeline.release = new CountDownLatch(1);
+        blockFixture();
         try {
-            var blocker = CompletableFuture.supplyAsync(() -> provider.fetchHeightmap(-256, -256, 0, 0));
+            var blocker = fixtureCall(() -> provider.fetchHeightmap(-256, -256, 0, 0));
             check(WorldPipeline.entered.await(5, TimeUnit.SECONDS), "reset fixture blocker entered");
-            var queuedGround = CompletableFuture.supplyAsync(() -> {
+            var queuedGround = fixtureCall(() -> {
                 try { return provider.withPriority(InferenceExecutor.Priority.BACKGROUND,
                         () -> provider.fetchGroundHeightmap(0, 1536, 16, 1552)); }
                 catch (Exception failure) { throw new java.util.concurrent.CompletionException(failure); }
             });
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
             while (provider.performanceSnapshot().misses() < 2 && System.nanoTime() < deadline) Thread.onSpinWait();
-            var full = CompletableFuture.supplyAsync(() -> provider.fetchHeightmap(0, 1536, 256, 1792));
+            var full = fixtureCall(() -> provider.fetchHeightmap(0, 1536, 256, 1792));
             while (provider.performanceSnapshot().misses() < 3 && System.nanoTime() < deadline) Thread.onSpinWait();
             provider.resetPerformanceMetrics();
             WorldPipeline.release.countDown();
@@ -577,7 +602,7 @@ public final class LocalTerrainProviderCacheTest {
             check(provider.performanceSnapshot().requestTelemetry().queuedGroundReusedFull() == 0,
                     "pre-reset queued ground cannot increment the new telemetry epoch");
         } finally {
-            WorldPipeline.release.countDown(); WorldPipeline.entered = null; WorldPipeline.release = null;
+            unblockFixture();
         }
         LocalTerrainProvider.clearCache();
         var ledgerField = LocalTerrainProvider.class.getDeclaredField("requestTelemetry");
@@ -602,12 +627,12 @@ public final class LocalTerrainProviderCacheTest {
     /** A queued low-priority ground request must recheck after a full tile wins the lane. */
     private static void queuedBackgroundGroundYieldsToForegroundFull(LocalTerrainProvider provider) throws Exception {
         LocalTerrainProvider.clearCache(); provider.resetPerformanceMetrics();
-        WorldPipeline.entered = new CountDownLatch(1); WorldPipeline.release = new CountDownLatch(1);
+        blockFixture();
         try {
             int calls = WorldPipeline.calls.get(), crops = WorldPipeline.cropCalls.get();
-            var blocker = CompletableFuture.supplyAsync(() -> provider.fetchHeightmap(-256, -256, 0, 0));
+            var blocker = fixtureCall(() -> provider.fetchHeightmap(-256, -256, 0, 0));
             check(WorldPipeline.entered.await(5, TimeUnit.SECONDS), "priority blocker entered");
-            var ground = CompletableFuture.supplyAsync(() -> {
+            var ground = fixtureCall(() -> {
                 try { return provider.withPriority(InferenceExecutor.Priority.BACKGROUND,
                         () -> provider.fetchGroundHeightmap(0, 0, 256, 256)); }
                 catch (Exception failure) { throw new java.util.concurrent.CompletionException(failure); }
@@ -615,7 +640,7 @@ public final class LocalTerrainProviderCacheTest {
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
             while (provider.performanceSnapshot().misses() < 2 && System.nanoTime() < deadline) Thread.onSpinWait();
             check(provider.performanceSnapshot().misses() >= 2, "background ground queued behind blocker");
-            var full = CompletableFuture.supplyAsync(() -> provider.fetchHeightmap(0, 0, 256, 256));
+            var full = fixtureCall(() -> provider.fetchHeightmap(0, 0, 256, 256));
             while (provider.performanceSnapshot().misses() < 3 && System.nanoTime() < deadline) Thread.onSpinWait();
             check(provider.performanceSnapshot().misses() >= 3, "foreground full queued after background ground");
             WorldPipeline.release.countDown();
@@ -636,8 +661,7 @@ public final class LocalTerrainProviderCacheTest {
                         "unrelated ground after suppressed pair cannot complete the old pair");
             }
         } finally {
-            WorldPipeline.release.countDown();
-            WorldPipeline.entered = null; WorldPipeline.release = null;
+            unblockFixture();
         }
     }
 

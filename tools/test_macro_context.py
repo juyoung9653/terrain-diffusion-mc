@@ -28,6 +28,7 @@ def main() -> None:
     sources = [package / (name + ".java") for name in (
         "FastNoiseLite", "BiomeClassifier", "TerralithBiomeClassifier", "ShoreClassifier", "ShoreContext",
         "EcologyClassifier", "WetlandEcology", "WetlandTerrain", "ElevationDetail", "MacroBiomeContext")]
+    sources.append(package.parent / "hydrology/DrainageNetwork.java")
     sources.extend((root / "tools/terrain_sampling" / name for name in (
         "MacroBiomeContextParityTest.java", "WetlandHabitatScaleTest.java")))
     output.mkdir(parents=True, exist_ok=True)

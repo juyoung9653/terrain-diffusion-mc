@@ -491,9 +491,8 @@ public final class WorldPipeline implements AutoCloseable {
                 latFlat[ch * Slc * Slc + px] = (w > 1e-6f) ? latentSlice.data[ch * Slc * Slc + px] / w : 0f;
             }
 
-        // Nearest-neighbor upsample (4, Slc, Slc) → (4, S, S)
-        float[] modelIn = new float[5 * S * S];
-        nearestUpsampleInto(latFlat, 4, Slc, Slc, modelIn, S * S, S, S);
+        boolean compact = S == 256 && Slc == 32 && Boolean.getBoolean("td.inference.decoderPlanes");
+        float[] modelIn = new float[(compact ? 1 : 5) * S * S];
 
         // One flow-matching step (sample starts at zero)
         float[] xT = GaussianNoisePatch.generateFlat(seed + 5819, i1, j1, S, S, 1, S, S);
@@ -503,7 +502,12 @@ public final class WorldPipeline implements AutoCloseable {
         }
 
         LOG.debug("Decoder model called for chunk ({}, {}) tile pixels [{}, {}]-[{}, {}]", wi[1], wi[2], i1, j1, i1 + S, j1 + S);
-        float[] rawPred = decoderModel.runModel(modelIn, new long[]{1, 5, S, S}, new float[]{t}, null, null);
+        float[] rawPred = compact ? decoderModel.tryDecoderPlanes(modelIn, latFlat, t) : null;
+        if (rawPred == null) {
+            if (compact) modelIn = java.util.Arrays.copyOf(modelIn, 5 * S * S);
+            nearestUpsampleInto(latFlat, 4, Slc, Slc, modelIn, S * S, S, S);
+            rawPred = decoderModel.runModel(modelIn, new long[]{1, 5, S, S}, new float[]{t}, null, null);
+        }
 
         // sample = cos(t)*xT - sin(t)*sigma_data*(-rawPred); then / sigma_data
         FloatTensor result = new FloatTensor(new int[]{2, S, S});
@@ -604,7 +608,7 @@ public final class WorldPipeline implements AutoCloseable {
     public float[][] get(int i1, int j1, int i2, int j2, boolean withClimate) {
         float[] elevFlat = computeElev(i1, j1, i2, j2);
         int H = i2 - i1, W = j2 - j1;
-        float[] climate = withClimate ? computeClimate(i1, j1, i2, j2, elevFlat, H, W) : null;
+        float[] climate = withClimate ? computeClimate(i1, j1, i2, j2, elevFlat, H, W, ClimateOutput.ALL) : null;
         return new float[][]{elevFlat, climate};
     }
 
@@ -675,6 +679,13 @@ public final class WorldPipeline implements AutoCloseable {
 
         // Residual slice (2, pH, pW)
         FloatTensor resSlice = residual.getSlice(new int[]{0, pi1, pj1}, new int[]{2, pi2, pj2});
+        if (lc == 8 && Boolean.getBoolean("td.inference.sparseDenoise")) {
+            // Do not shrink either read: tile evaluation and cache access order affect model batches.
+            FloatTensor lat = latents.getSlice(new int[]{0, pi1 / lc, pj1 / lc}, new int[]{6, pi2 / lc, pj2 / lc});
+            float[][] low = unweightElevation(lat, pH / lc, pW / lc, 4, 5, LOWFREQ_STD, LOWFREQ_MEAN);
+            return ExactLaplacianCrop.decodeWeighted8(resSlice.data, low, i1 - pi1, j1 - pj1, i2 - i1, j2 - j1,
+                    RESIDUAL_STD, RESIDUAL_MEAN, sigma);
+        }
         float[][] residualP = new float[pH][pW];
         for (int r = 0; r < pH; r++)
             for (int c = 0; c < pW; c++) {
@@ -712,8 +723,21 @@ public final class WorldPipeline implements AutoCloseable {
     // Climate
     // =========================================================================
 
+    private enum ClimateOutput { ALL, DRAINAGE, HEIGHTS }
+
+    /** Keep the same coarse, latent and decoder accesses as a full climate query.
+     * RiverMap uses only temperature (0) and rainfall (2). The carving margin
+     * uses native elevation plus a separate broad ecology query. */
+    float[][] riverInput(int i1, int j1, int i2, int j2, boolean heightsOnly) {
+        if (!Boolean.getBoolean("td.inference.riverChannels")) return get(i1, j1, i2, j2, true);
+        float[] elevation = computeElev(i1, j1, i2, j2);
+        float[] climate = computeClimate(i1, j1, i2, j2, elevation, i2 - i1, j2 - j1,
+                heightsOnly ? ClimateOutput.HEIGHTS : ClimateOutput.DRAINAGE);
+        return new float[][]{elevation, climate};
+    }
+
     private float[] computeClimate(int i1, int j1, int i2, int j2,
-                                    float[] elevFlat, int H, int W) {
+                                    float[] elevFlat, int H, int W, ClimateOutput output) {
         int lc = LATENT_COMPRESSION;
         int S = 32 * lc;  // native pixels per coarse pixel in stride sense
 
@@ -726,6 +750,8 @@ public final class WorldPipeline implements AutoCloseable {
 
         FloatTensor coarseSlice = coarse.getSlice(
                 new int[]{0, ci1 - pad, cj1 - pad}, new int[]{7, ci2 + pad, cj2 + pad});
+        if (output == ClimateOutput.HEIGHTS) return null;
+        boolean drainage = output == ClimateOutput.DRAINAGE;
         int cH = ci2 + pad - (ci1 - pad);
         int cW = cj2 + pad - (cj1 - pad);
 
@@ -759,7 +785,7 @@ public final class WorldPipeline implements AutoCloseable {
         }
 
         // Bilinear upsample to native resolution
-        float[] climate = new float[5 * H * W];
+        float[] climate = new float[(drainage ? 3 : 5) * H * W];
         for (int r = 0; r < H; r++) {
             // fractional index into lbt/centralCoarse arrays (matches Python's u = (ii+0.5)/S - ci1 + 0.5)
             float gridY    = (i1 + r + 0.5f) / S - ci1 + 0.5f;
@@ -773,8 +799,9 @@ public final class WorldPipeline implements AutoCloseable {
                 float tempReal = tBase + beta * Math.max(0f, elevFlat[r * W + c]);
 
                 climate[r * W + c]             = tempReal;
-                climate[H * W + r * W + c]     = bilinearSample2D(centralCoarse[3], cenH, cenW, cenGridY, cenGridX);
                 climate[2 * H * W + r * W + c] = bilinearSample2D(centralCoarse[4], cenH, cenW, cenGridY, cenGridX);
+                if (drainage) continue;
+                climate[H * W + r * W + c]     = bilinearSample2D(centralCoarse[3], cenH, cenW, cenGridY, cenGridX);
                 climate[3 * H * W + r * W + c] = bilinearSample2D(centralCoarse[5], cenH, cenW, cenGridY, cenGridX);
                 climate[4 * H * W + r * W + c] = beta;
             }
