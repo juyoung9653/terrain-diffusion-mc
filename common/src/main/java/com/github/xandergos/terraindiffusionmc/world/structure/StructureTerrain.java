@@ -91,6 +91,7 @@ public final class StructureTerrain {
         // Policy 5's contour can reach radius+2; retain two untouched validation cells beyond it.
         for (Pad pad:pads) samplingAreas.add(pad.rect.inflate(policy.blendRadiusBlocks()+(terrainVersion>=5 ? 4 : 2)));
         for (var path:paths) samplingAreas.add(path.inflate(2));
+        var sampler = terrainVersion == 5 ? StructureColumnSampler.open(generator, random, height) : null;
         for (var area:samplingAreas) {
             long areaSize = ((long)area.maxX() - area.minX() + 1) * ((long)area.maxZ() - area.minZ() + 1);
             if (areaSize > policy.maxTerrainSamples()) return reject(rejected,"sample budget","single area="+areaSize);
@@ -102,11 +103,14 @@ public final class StructureTerrain {
                 if (sample==null) {
                     StructureHeightCache.Heights raw=sharedHeights==null ? null : sharedHeights.get(key);
                     if (raw==null) {
-                        if (sharedHeights!=null) sharedHeights.recordHeightCall();
-                        int oceanFloor=generator.getFirstOccupiedHeight(x,z,Heightmap.Types.OCEAN_FLOOR_WG,height,random);
-                        if (sharedHeights!=null) sharedHeights.recordHeightCall();
-                        int worldSurface=generator.getFirstOccupiedHeight(x,z,Heightmap.Types.WORLD_SURFACE_WG,height,random);
-                        raw=new StructureHeightCache.Heights(oceanFloor,worldSurface);
+                        if (sampler!=null) raw=sampler.heights(x,z);
+                        if (raw==null) {
+                            if (sharedHeights!=null) sharedHeights.recordHeightCall();
+                            int oceanFloor=generator.getFirstOccupiedHeight(x,z,Heightmap.Types.OCEAN_FLOOR_WG,height,random);
+                            if (sharedHeights!=null) sharedHeights.recordHeightCall();
+                            int worldSurface=generator.getFirstOccupiedHeight(x,z,Heightmap.Types.WORLD_SURFACE_WG,height,random);
+                            raw=new StructureHeightCache.Heights(oceanFloor,worldSurface);
+                        }
                         if (sharedHeights!=null) sharedHeights.put(key,raw);
                     }
                     sample=new int[] {raw.oceanFloor(),raw.worldSurface(),0};
@@ -142,6 +146,8 @@ public final class StructureTerrain {
                     if (surface!=original || original<height.getMinBuildHeight()+policy.maxCutBlocks()+2) {
                         return reject(rejected,"water or empty support",x+","+z+" ground="+original+" surface="+surface);
                     }
+                    if (sample[2]==0 && sampler!=null && sampler.rules().drySupport(original, surface,
+                            policy.maxCutBlocks(), policy.maxFillBlocks())) sample[2]=1;
                     if (sample[2]==0) {
                         var nativeColumn=generator.getBaseColumn(x,z,height,random);
                         boolean safe=true;
