@@ -491,9 +491,8 @@ public final class WorldPipeline implements AutoCloseable {
                 latFlat[ch * Slc * Slc + px] = (w > 1e-6f) ? latentSlice.data[ch * Slc * Slc + px] / w : 0f;
             }
 
-        // Nearest-neighbor upsample (4, Slc, Slc) → (4, S, S)
-        float[] modelIn = new float[5 * S * S];
-        nearestUpsampleInto(latFlat, 4, Slc, Slc, modelIn, S * S, S, S);
+        boolean compact = S == 256 && Slc == 32 && Boolean.getBoolean("td.inference.decoderPlanes");
+        float[] modelIn = new float[(compact ? 1 : 5) * S * S];
 
         // One flow-matching step (sample starts at zero)
         float[] xT = GaussianNoisePatch.generateFlat(seed + 5819, i1, j1, S, S, 1, S, S);
@@ -503,7 +502,12 @@ public final class WorldPipeline implements AutoCloseable {
         }
 
         LOG.debug("Decoder model called for chunk ({}, {}) tile pixels [{}, {}]-[{}, {}]", wi[1], wi[2], i1, j1, i1 + S, j1 + S);
-        float[] rawPred = decoderModel.runModel(modelIn, new long[]{1, 5, S, S}, new float[]{t}, null, null);
+        float[] rawPred = compact ? decoderModel.tryDecoderPlanes(modelIn, latFlat, t) : null;
+        if (rawPred == null) {
+            if (compact) modelIn = java.util.Arrays.copyOf(modelIn, 5 * S * S);
+            nearestUpsampleInto(latFlat, 4, Slc, Slc, modelIn, S * S, S, S);
+            rawPred = decoderModel.runModel(modelIn, new long[]{1, 5, S, S}, new float[]{t}, null, null);
+        }
 
         // sample = cos(t)*xT - sin(t)*sigma_data*(-rawPred); then / sigma_data
         FloatTensor result = new FloatTensor(new int[]{2, S, S});
@@ -675,6 +679,13 @@ public final class WorldPipeline implements AutoCloseable {
 
         // Residual slice (2, pH, pW)
         FloatTensor resSlice = residual.getSlice(new int[]{0, pi1, pj1}, new int[]{2, pi2, pj2});
+        if (lc == 8 && Boolean.getBoolean("td.inference.sparseDenoise")) {
+            // Do not shrink either read: tile evaluation and cache access order affect model batches.
+            FloatTensor lat = latents.getSlice(new int[]{0, pi1 / lc, pj1 / lc}, new int[]{6, pi2 / lc, pj2 / lc});
+            float[][] low = unweightElevation(lat, pH / lc, pW / lc, 4, 5, LOWFREQ_STD, LOWFREQ_MEAN);
+            return ExactLaplacianCrop.decodeWeighted8(resSlice.data, low, i1 - pi1, j1 - pj1, i2 - i1, j2 - j1,
+                    RESIDUAL_STD, RESIDUAL_MEAN, sigma);
+        }
         float[][] residualP = new float[pH][pW];
         for (int r = 0; r < pH; r++)
             for (int c = 0; c < pW; c++) {

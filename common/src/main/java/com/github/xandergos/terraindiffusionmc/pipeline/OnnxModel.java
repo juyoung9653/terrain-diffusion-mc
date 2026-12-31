@@ -609,16 +609,7 @@ public final class OnnxModel implements AutoCloseable {
                     try {
                         return runGraph(gpuSession.graph, inputs);
                     } catch (RuntimeException | LinkageError failure) {
-                        disableGraph(failure);
-                        ModelSession failed = gpuSession;
-                        gpuSession = null;
-                        failed.close();
-                        try {
-                            gpuSession = openPreparedSession(SessionMode.RESIDENT_GPU);
-                        } catch (OrtException | IOException reload) {
-                            reload.addSuppressed(failure);
-                            throw new IllegalStateException("Original decoder reload failed", reload);
-                        }
+                        reloadAfterGraphFailure(failure);
                     }
                 }
                 return runWithSession(gpuSession, inputs);
@@ -742,14 +733,50 @@ public final class OnnxModel implements AutoCloseable {
         }
     }
 
+    private void reloadAfterGraphFailure(Throwable failure) {
+        disableGraph(failure);
+        ModelSession failed = gpuSession;
+        gpuSession = null;
+        failed.close();
+        try {
+            gpuSession = openPreparedSession(SessionMode.RESIDENT_GPU);
+        } catch (OrtException | IOException reload) {
+            reload.addSuppressed(failure);
+            throw new IllegalStateException("Original decoder reload failed", reload);
+        }
+    }
+
+    /** Returns null if the caller should expand its planes and use the regular model. */
+    float[] tryDecoderPlanes(float[] noise, float[] latents, float label) {
+        long requested = METRICS ? System.nanoTime() : 0;
+        synchronized (GPU_SLOT_LOCK) {
+            if (closed || gpuSession == null || gpuSession.graph == null) return null;
+            long start = METRICS ? GenerationTimeline.modelAcquired(requested) : 0;
+            try {
+                return runGraph(gpuSession.graph, noise, latents, label);
+            } catch (RuntimeException | LinkageError failure) {
+                reloadAfterGraphFailure(failure);
+                return null;
+            } finally {
+                lastGpuActivityNanos = System.nanoTime();
+                if (METRICS) GenerationTimeline.modelFinished(start);
+            }
+        }
+    }
+
     private float[] runGraph(CompactDecoder graph, Object[][] inputs) {
         if (!DecoderBuffers.accepts(inputs)) throw new IllegalArgumentException("Unexpected graph input shape");
         float[] image = (float[]) inputs[0][1];
         float label = ((float[]) inputs[1][1])[0];
+        return runGraph(graph, image, null, label);
+    }
+
+    private float[] runGraph(CompactDecoder graph, float[] image, float[] latents, float label) {
         long started = System.nanoTime();
         if (METRICS) RUN_ATTEMPTS.increment();
         try {
-            float[] result = graph.call(() -> graph.run(image, label));
+            float[] result = graph.call(() -> latents == null ? graph.run(image, label)
+                    : graph.runPlanes(image, latents, label));
             long elapsed = System.nanoTime() - started;
             GRAPH_CALLS.increment();
             GRAPH_NANOS.add(elapsed);

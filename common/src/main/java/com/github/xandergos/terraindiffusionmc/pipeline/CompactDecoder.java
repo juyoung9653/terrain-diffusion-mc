@@ -100,6 +100,24 @@ final class CompactDecoder {
     float[] run(float[] image, float label) {
         if (Thread.currentThread() != owner || handle <= 0) throw new IllegalStateException("Invalid CUDA graph owner");
         if (!pack(packed, image, label)) throw new IllegalArgumentException("Unsupported decoder input layout");
+        return inferPacked();
+    }
+
+    // The pipeline already holds the exact 32x32 latent samples. Keep them compact all the way to CUDA.
+    static void packPlanes(FloatBuffer dst, float[] noise, float[] latents, float label) {
+        if (noise.length != N || latents.length != LATENTS) throw new IllegalArgumentException("Decoder plane size");
+        dst.put(0, latents);
+        dst.put(LATENTS, label);
+        dst.put(LATENTS + 1, noise);
+    }
+
+    float[] runPlanes(float[] noise, float[] latents, float label) {
+        if (Thread.currentThread() != owner || handle <= 0) throw new IllegalStateException("Invalid CUDA graph owner");
+        packPlanes(packed, noise, latents, label);
+        return inferPacked();
+    }
+
+    private float[] inferPacked() {
         long status = infer(handle, address(packed), address(output), 0);
         if (status != 0) throw new IllegalStateException("CUDA graph inference failed " + status);
         float[] result = new float[N];
