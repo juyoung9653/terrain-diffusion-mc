@@ -51,9 +51,17 @@ public final class TerrainDiffusionChunkGenerator extends NoiseBasedChunkGenerat
     }
 
     public static Map<String, Long> stats() {
-        return Map.of("installed",installed.sum(), "nativeFills",fills.sum(), "heights",heights.sum(),
+        var result = new java.util.LinkedHashMap<>(Map.of("installed",installed.sum(), "nativeFills",fills.sum(), "heights",heights.sum(),
                 "columns",columns.sum(), "fallback",fallback.sum(), "verified",compared.sum(),
-                "mismatches",mismatches.sum());
+                "mismatches",mismatches.sum()));
+        CubicNoiseFill.report(result);
+        return result;
+    }
+
+    /** BCC's private doFill invocation bypasses the public asynchronous entry point. */
+    public CubicNoiseFill planCubicNoise(Blender blender, StructureManager structures,
+                                        RandomState random, ChunkAccess chunk, int minCell, int count) {
+        return CubicNoiseFill.plan(this, blender, structures, random, chunk, minCell, count);
     }
 
     @Override
