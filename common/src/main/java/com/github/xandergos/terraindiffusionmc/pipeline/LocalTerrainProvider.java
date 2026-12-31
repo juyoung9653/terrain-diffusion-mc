@@ -1,7 +1,6 @@
 package com.github.xandergos.terraindiffusionmc.pipeline;
 
-import com.github.xandergos.terraindiffusionmc.hydrology.CoastalOutlet;
-import com.github.xandergos.terraindiffusionmc.hydrology.OrogenySpillPolicy;
+import com.github.xandergos.terraindiffusionmc.hydrology.OrogenyContourBanks;
 import com.github.xandergos.terraindiffusionmc.hydrology.OrogenyWaterTile;
 import com.github.xandergos.terraindiffusionmc.hydrology.RiverCarver;
 import com.github.xandergos.terraindiffusionmc.hydrology.RiverMap;
@@ -38,7 +37,7 @@ public final class LocalTerrainProvider {
     private static final Logger LOG = LoggerFactory.getLogger(LocalTerrainProvider.class);
 
     private static final float NATIVE_RESOLUTION = WorldPipelineModelConfig.nativeResolution();
-    private static final int OROGENY_HALO = 32;
+    private static final int OROGENY_HALO = 64 + 96 + 32; // Carving, route search and dry shoulders.
     private RiverService orogenyRivers;
 
     public static final class HeightmapData {
@@ -916,12 +915,13 @@ public final class LocalTerrainProvider {
                 || i2 - i1 != tileSize || j2 - j1 != tileSize
                 || Math.floorMod(i1, tileSize) != 0 || Math.floorMod(j1, tileSize) != 0) return data;
         if (orogenyRivers == null) {
-            var params = new RiverMap.Params().forScale(scale, 1f);
+            // Discharge thresholds affect channel size too. Only the map coordinates and
+            // terrain sampling follow the world scale, not the channel classification.
+            var params = new RiverMap.Params().forScale(RiverCarver.REFERENCE_SCALE, 1f);
             params.blockScale = scale;
             orogenyRivers = new RiverService(256, params.flowSteps + 16, params);
         }
-        int halo = settings.fitsContours() ? OrogenySpillPolicy.CONTOUR_HALO
-                : settings.fitsBanks() ? OrogenySpillPolicy.FITTED_BANK_HALO : OROGENY_HALO;
+        int halo = OROGENY_HALO;
         int i0 = i1 - halo, j0 = j1 - halo;
         HeightmapData padded = scale <= 1
                 ? handle1x(i0, j0, i2 + halo, j2 + halo)
@@ -933,15 +933,10 @@ public final class LocalTerrainProvider {
                 HeightConverter.convertToMinecraftHeight((short) meters, scale, settings.terrainProfile()) - 1;
         var tile = RiverCarver.apply(padded.heightmap, i0, j0, scale, groundY,
                 orogenyRivers.regionSize(), orogenyRivers.trust(),
-                (ri, rj) -> orogenyRivers.region(ri, rj, (a, b, c, d) -> pipeline.get(a, b, c, d, true)),
-                settings.regional());
+                (ri, rj) -> orogenyRivers.region(ri, rj, (a, b, c, d) -> pipeline.get(a, b, c, d, true)));
         if (tile == null) return data;
         protectOrogenyHostWater(tile, padded, groundY);
-        CoastalOutlet.connect(tile, padded.heightmap, groundY, scale);
-        if (settings.fitsContours()) OrogenySpillPolicy.fitContours(tile, padded.heightmap, groundY);
-        else if (settings.fitsPlains()) OrogenySpillPolicy.fitPlains(tile, padded.heightmap, groundY);
-        else if (settings.fitsBanks()) OrogenySpillPolicy.fitBanks(tile, padded.heightmap, groundY);
-        else if (settings.lowerSources()) OrogenySpillPolicy.lowerSources(tile, padded.heightmap, groundY);
+        OrogenyContourBanks.fitRiver(tile, padded.heightmap, groundY);
         return new HeightmapData(data.heightmap, data.biomeIds, data.terralithBiomeIds, data.ecology,
                 data.wetlandWaterLevels, data.width, data.height, tile);
     }
@@ -952,6 +947,7 @@ public final class LocalTerrainProvider {
         for (int z = 0; z < tile.height; z++) for (int x = 0; x < tile.width; x++) {
             int level = base.wetlandWaterLevels[z][x];
             if (level == 0 || groundY.applyAsInt(base.heightmap[z][x]) >= level - 1) continue;
+            if (tile.waterY[z][x] != OrogenyWaterTile.NONE) continue;
             tile.isLake[z][x] = true;
             tile.surfaceY[z][x] = OrogenyWaterTile.NONE;
             tile.waterY[z][x] = OrogenyWaterTile.NONE;
@@ -1589,7 +1585,7 @@ public final class LocalTerrainProvider {
         BroadEcologyClimate climate = pipeline.getBroadEcologyClimate(i0, j0, i0 + h, j0 + w, scale);
         float[] snowRetention = EcologyClassifier.snowRetention(paddedElevation, h, w, metersPerBlock);
         var settings = previewOwner == null ? WorldOrogenyRiverState.settings() : null;
-        boolean regional = settings != null && settings.seed() == seed && settings.scale() == scale && settings.regional();
+        boolean regional = settings != null && settings.seed() == seed && settings.scale() == scale;
         short[] biomes = new short[n], terrain = new short[n];
         float[] cover = new float[n], temperature = new float[n], moisture = new float[n];
         float[] openWater = new float[n], wetness = new float[n], marine = new float[n];

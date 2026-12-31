@@ -6,8 +6,7 @@ import java.util.function.IntUnaryOperator;
 import static com.github.xandergos.terraindiffusionmc.hydrology.OrogenyWaterTile.NONE;
 
 /**
- * Grade only the dry shoulders of the final, routed water. The wet mask,
- * source heights, bed and downstream vectors are read-only in this pass.
+ * Route the original channel, fit water levels, then grade only its dry shoulders.
  */
 public final class OrogenyContourBanks {
     private static final int SEA = 62;
@@ -19,10 +18,12 @@ public final class OrogenyContourBanks {
 
     private OrogenyContourBanks() {}
 
-    public static void blend(OrogenyWaterTile tile, short[][] heightmap, IntUnaryOperator groundY) {
-        if (tile.fitsContours()) return;
-        tile.beginContours();
+    public static void fitRiver(OrogenyWaterTile tile, short[][] heightmap, IntUnaryOperator groundY) {
+        if (tile.banksFitted) return;
+        OrogenyValleyRoute.refine(tile, heightmap, groundY);
+        OrogenyPlainPolicy.fit(tile, heightmap, groundY);
         new Reach(tile, heightmap, groundY).apply();
+        tile.banksFitted = true;
     }
 
     private static final class Reach {
@@ -61,7 +62,7 @@ public final class OrogenyContourBanks {
         }
 
         boolean protectedAt(int x, int z) {
-            return t.isLake[z][x] || t.nearMouth[z][x] || t.coastalLink[z][x];
+            return t.isLake[z][x] || t.nearMouth[z][x];
         }
 
         int adjacent(int i, int d) {
@@ -220,7 +221,7 @@ public final class OrogenyContourBanks {
             roundShoulders();
             grade();
             for (int i = shore.nextSetBit(0); i >= 0; i = shore.nextSetBit(i + 1))
-                t.setContourBank(i / w, i % w, top[i]);
+                t.surfaceY[i / w][i % w] = top[i];
             // Undo previous dry grading only in the fitted strip. Keep untouched
             // dry cells unmarked when they never had a terrain override.
             for (int i = strip.nextSetBit(0); i >= 0; i = strip.nextSetBit(i + 1)) {

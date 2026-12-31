@@ -7,14 +7,13 @@ import java.util.function.IntUnaryOperator;
 import static com.github.xandergos.terraindiffusionmc.hydrology.OrogenySpillPolicy.protectedWater;
 import static com.github.xandergos.terraindiffusionmc.hydrology.OrogenyWaterTile.NONE;
 
-/** Fits whole plain cross-sections against the host terrain, before either river policy cut it. */
+/** Recover water levels on flat plains only where the surrounding banks can hold them. */
 final class OrogenyPlainPolicy {
     private static final int SEA = 62;
     private static final int MAX_WIDTH = 33;
     private static final int MAX_RECOVERY = 4;
     private static final int FILL_LIMIT = 2;
     private static final int HOLLOW_FILL_LIMIT = 3;
-    private static final int SHOULDER_REACH = 4;
     private static final int TRANSITION = 3;
     private static final int LEVEL_OBSERVATION = 6;
     static final int WATER_REACH = 12;
@@ -46,19 +45,44 @@ final class OrogenyPlainPolicy {
 
         easeIntoAdjacentWater(tile, candidates, targets);
         checkShoreline(tile, nativeGround, candidates, targets);
-        OrogenySpillPolicy.fitBanks(tile, heightmap, groundY);
-        tile.plains = candidates;
-        tile.plainWaterTargets = targets;
-        for (int i = candidates.nextSetBit(0); i >= 0; i = candidates.nextSetBit(i + 1)) {
-            int z = i / width, x = i % width;
-            int original = tile.waterY[z][x] + tile.bankDrop[z][x];
-            int target = Math.max(targets[i], tile.waterY[z][x]);
-            int move = target - tile.waterY[z][x];
-            tile.surfaceY[z][x] = (short) (tile.surfaceY[z][x] + move);
-            tile.waterY[z][x] = (short) target;
-            tile.bankDrop[z][x] = (byte) (original - target);
+        OrogenySpillPolicy.fitLevel(tile, nativeGround, targets);
+        alignLevels(tile, targets);
+    }
+
+    // Use the shallowest bed as a shared lower bound. Clamping each column
+    // separately would leave a trough down the middle of an otherwise flat reach.
+    private static void alignLevels(OrogenyWaterTile tile, short[] targets) {
+        int w = tile.width;
+        for (int z = 0; z < tile.height; z++) for (int x = 0; x < w; x++) {
+            int water = tile.waterY[z][x];
+            if (water <= SEA || tile.surfaceY[z][x] == NONE || protectedWater(tile,z,x)) continue;
+            int dz = -tile.downstreamX[z][x], dx = tile.downstreamZ[z][x];
+            if ((dz | dx) != 0 && sameSection(tile,z-dz,x-dx,water,dz,dx)
+                    && connected(tile, z, x, dz, dx)) continue;
+            int floor = SEA, preferred = Integer.MAX_VALUE, length = 0;
+            int r = z, c = x;
+            do {
+                int goal = targets[r*w+c];
+                preferred = Math.min(preferred, goal == NONE ? water : goal);
+                floor = Math.max(floor, tile.surfaceY[r][c] + 1);
+                length++;
+                r += dz;
+                c += dx;
+            } while ((dz | dx) != 0 && sameSection(tile,r,c,water,dz,dx) && connected(tile,r,c,dz,dx));
+            short level = (short) Math.max(floor, preferred);
+            for (int j = 0; j < length; j++) targets[(z+j*dz)*w+x+j*dx] = level;
         }
-        if (!tile.plains.isEmpty()) finishBanks(tile, nativeGround);
+        for (int i = 0; i < targets.length; i++)
+            if (targets[i] != NONE) tile.waterY[i/w][i%w] = targets[i];
+    }
+
+    private static boolean connected(OrogenyWaterTile t, int z, int x, int dz, int dx) {
+        return dz == 0 || dx == 0 || t.waterY[z-dz][x] != NONE || t.waterY[z][x-dx] != NONE;
+    }
+
+    private static boolean sameSection(OrogenyWaterTile t, int z, int x, int water, int dz, int dx) {
+        return inside(t,z,x) && t.waterY[z][x] == water && t.surfaceY[z][x] != NONE
+                && -t.downstreamX[z][x] == dz && t.downstreamZ[z][x] == dx && !protectedWater(t,z,x);
     }
 
     private static int target(OrogenyWaterTile tile, short[][] ground, int z, int x, int[] samples) {
@@ -256,62 +280,6 @@ final class OrogenyPlainPolicy {
             if (ground[nr][nc] < top - 1 || ground[nr][nc] - ground[z][x] > HOLLOW_FILL_LIMIT) return false;
         }
         return true;
-    }
-
-    private static void finishBanks(OrogenyWaterTile tile, short[][] ground) {
-        int width = tile.width;
-        short[] front = new short[width * tile.height];
-        Arrays.fill(front, NONE);
-        for (int z = 0; z < tile.height; z++) for (int x = 0; x < width; x++) {
-            if (tile.waterY[z][x] <= SEA || protectedWater(tile, z, x)) continue;
-            for (int side = 0; side < DX.length; side++) {
-                int nz = z + DZ[side], nx = x + DX[side];
-                if (!usableBank(tile, ground, nz, nx)) continue;
-                int crest = OrogenySpillPolicy.nearbyWaterTop(tile, z, x, Integer.MAX_VALUE, true);
-                if (crest == NONE) break;
-                front[z * width + x] = (short) (crest + 1);
-                break;
-            }
-        }
-        short[] next = new short[front.length];
-        for (int step = 1; step <= SHOULDER_REACH; step++) {
-            Arrays.fill(next, NONE);
-            for (int i = 0; i < front.length; i++) {
-                if (front[i] == NONE) continue;
-                int z = i / width, x = i % width;
-                for (int side = 0; side < DX.length; side++) {
-                    int nz = z + DZ[side], nx = x + DX[side];
-                    if (!usableBank(tile, ground, nz, nx)) continue;
-                    int crest = front[i] - 1;
-                    if (!supportsBank(tile, ground, nz, nx, crest)) continue;
-                    int key = nz * width + nx;
-                    next[key] = (short) Math.max(next[key], crest);
-                    int restored = Math.max(crest, Math.min(ground[nz][nx], dryRestoreCeiling(tile, nz, nx)));
-                    int planned = tile.surfaceY[nz][nx] == NONE ? ground[nz][nx] : tile.surfaceY[nz][nx];
-                    if (planned < restored) {
-                        tile.surfaceY[nz][nx] = (short) restored;
-                    }
-                }
-            }
-            short[] swap = front;
-            front = next;
-            next = swap;
-        }
-    }
-
-    /** Retain the old slope where restoring the raw ground would leave a ledge beside lower water. */
-    private static int dryRestoreCeiling(OrogenyWaterTile tile, int z, int x) {
-        int ceiling = Integer.MAX_VALUE;
-        for (int dz = -SHOULDER_REACH; dz <= SHOULDER_REACH; dz++) {
-            int reach = SHOULDER_REACH - Math.abs(dz);
-            for (int dx = -reach; dx <= reach; dx++) {
-                int row = z + dz, col = x + dx;
-                if (!inside(tile, row, col) || protectedWater(tile, row, col)) continue;
-                int water = tile.waterY[row][col];
-                if (water != NONE) ceiling = Math.min(ceiling, water + Math.abs(dz) + Math.abs(dx));
-            }
-        }
-        return ceiling;
     }
 
     private static boolean usableBank(OrogenyWaterTile tile, short[][] ground, int z, int x) {

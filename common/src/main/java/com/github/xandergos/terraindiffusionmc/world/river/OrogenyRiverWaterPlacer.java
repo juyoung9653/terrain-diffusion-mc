@@ -1,17 +1,16 @@
 package com.github.xandergos.terraindiffusionmc.world.river;
 
-import com.github.xandergos.terraindiffusionmc.hydrology.OrogenySpillPolicy;
 import com.github.xandergos.terraindiffusionmc.hydrology.OrogenyWaterTile;
 import com.github.xandergos.terraindiffusionmc.mixin.CarvingMaskAccess;
+import com.github.xandergos.terraindiffusionmc.pipeline.LocalTerrainProvider;
 import net.minecraft.core.BlockPos;
-import net.minecraft.tags.BlockTags;
+import net.minecraft.tags.FluidTags;
+import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.block.FallingBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ProtoChunk;
 import net.minecraft.world.level.levelgen.GenerationStep;
-import net.minecraft.world.level.levelgen.Heightmap;
 
 import java.util.Arrays;
 
@@ -23,81 +22,140 @@ public final class OrogenyRiverWaterPlacer {
 
     private OrogenyRiverWaterPlacer() {}
 
+    /** The channel is measured against the finished terrain, including its biome surface. */
     public static void place(ChunkAccess chunk, OrogenyWaterTile tile, int scale) {
         int x0 = chunk.getPos().getMinBlockX(), z0 = chunk.getPos().getMinBlockZ();
-        int col0 = x0 - tile.minX, row0 = z0 - tile.minZ;
         var pos = new BlockPos.MutableBlockPos();
-        for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
-            int r = row0 + z, c = col0 + x;
+        int min = chunk.getMinBuildHeight(), max = chunk.getMaxBuildHeight() - 1;
+        for (int dz = 0; dz < 16; dz++) for (int dx = 0; dx < 16; dx++) {
+            int x = x0 + dx, z = z0 + dz, r = z - tile.minZ, c = x - tile.minX;
             int top = tile.waterY[r][c], bed = tile.surfaceY[r][c];
-            if (top == OrogenyWaterTile.NONE || bed == OrogenyWaterTile.NONE || bed >= top
-                    || bed < chunk.getMinBuildHeight() || top >= chunk.getMaxBuildHeight()) continue;
-
-            int fittedDrop = tile.fitsBanks() ? Math.max(0, tile.bankDrop(r, c)) : 0;
-            openShallowSurface(chunk, pos, x, z, x0 + x, z0 + z, top, 3 + fittedDrop);
-            // A roofed cavity is kept below a solid bed. Noise interpolation can leave a gap exactly at the bed.
-            pos.set(x0 + x, bed, z0 + z);
-            if (chunk.getBlockState(pos).isAir() || !chunk.getFluidState(pos).isEmpty()) {
-                chunk.setBlockState(pos, bankMaterial(chunk, pos, x, z), false);
+            if (top == OrogenyWaterTile.NONE || top <= min || top > max) continue;
+            boolean lake = tile.isLake[r][c];
+            int cap = Math.max(min + 1, searchBottom(bed, top));
+            int ground = top;
+            while (ground >= cap) {
+                var state = chunk.getBlockState(pos.set(x, ground, z));
+                if (!state.isAir() && !state.is(Blocks.SNOW)) break;
+                ground--;
             }
-            for (int y = bed + 1; y <= top; y++) {
-                chunk.setBlockState(pos.set(x0 + x, y, z0 + z), WATER, false);
+            if (ground < cap) {
+                if (!lake) {
+                    // Open cave below a stream. The donor leaves a solid ford here.
+                    for (int y = top; y >= cap; y--) {
+                        var fill = matchingFill(chunk, pos.set(x, y, z), dx, dz);
+                        if (y == top && fill.is(Blocks.DIRT)) fill = Blocks.GRASS_BLOCK.defaultBlockState();
+                        chunk.setBlockState(pos, fill, false);
+                    }
+                    continue;
+                }
+                ground = cap;
+                chunk.setBlockState(pos.set(x, ground, z), Blocks.GRAVEL.defaultBlockState(), false);
             }
-
-            if (tile.bankDrop(r, c) != 0 || nextWaterIsLower(tile, r, c, top)) {
-                chunk.markPosForPostprocessing(pos.set(x0 + x, top, z0 + z));
+            if (ground >= top) {
+                // Only isolated high cells inside a lake are submerged. Leave its shore alone.
+                if (lake) {
+                    int wet = 0;
+                    for (int i = 0; i < 4; i++)
+                        if (tile.waterY[r + DZ[i]][c + DX[i]] != OrogenyWaterTile.NONE) wet++;
+                    if (wet < 3) continue;
+                }
+                for (int y = top + 1; y <= Math.min(max, top + (lake ? 2 : 3)); y++) {
+                    if (!chunk.getBlockState(pos.set(x, y, z)).isAir())
+                        chunk.setBlockState(pos, Blocks.AIR.defaultBlockState(), false);
+                }
+                ground = lake ? top - 1 : bed == OrogenyWaterTile.NONE ? top - 3 : bed;
+                ground = Math.max(min, ground);
             }
-            SurfaceRiverCurrents.record(chunk, x, z, bed, top, tile, scale);
+            // The cut may expose turf even when the original surface reached the waterline.
+            if (ground < top) {
+                var floor = chunk.getBlockState(pos.set(x, ground, z));
+                var wet = wetFloor(floor);
+                if (wet != floor) chunk.setBlockState(pos, wet, false);
+            }
+            for (int y = top; y > ground; y--)
+                chunk.setBlockState(pos.set(x, y, z), WATER, false);
+            if (!lake) SurfaceRiverCurrents.record(chunk, dx, dz, bed, top, tile, scale);
         }
 
-        // Close the remaining wet faces. An existing solid bank needs no change; a fitted bank
-        // touches just the blocks that still border water after the bed has moved.
-        for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
-            int r = row0 + z, c = col0 + x;
-            if (tile.waterY[r][c] != OrogenyWaterTile.NONE || tile.isLake[r][c]) continue;
-            for (int i = 0; i < DX.length; i++) {
+        // Finish the wet columns first so a bank never borrows a dry cap from a future channel.
+        for (int dz = 0; dz < 16; dz++) for (int dx = 0; dx < 16; dx++) {
+            int x = x0 + dx, z = z0 + dz, r = z - tile.minZ, c = x - tile.minX;
+            int top = tile.waterY[r][c];
+            if (top != OrogenyWaterTile.NONE) {
+                if (top > min && top <= max && nextWaterIsLower(tile, r, c, top)
+                        && chunk.getBlockState(pos.set(x, top, z)).is(Blocks.WATER))
+                    chunk.markPosForPostprocessing(pos.immutable());
+                continue;
+            }
+            for (int i = 0; i < 4; i++) {
                 int nr = r + DZ[i], nc = c + DX[i];
-                int top = OrogenySpillPolicy.bankSealTop(tile, r, c, nr, nc);
-                if (top == OrogenyWaterTile.NONE) continue;
-                int bed = tile.surfaceY[nr][nc];
-                int bottom = bed == OrogenyWaterTile.NONE ? top - 3 : bed;
-                if (tile.fitsBanks()) bottom++;
-                bottom = Math.max(chunk.getMinBuildHeight(), bottom);
-                for (int y = Math.min(top, chunk.getMaxBuildHeight() - 1); y >= bottom; y--) {
-                    pos.set(x0 + x, y, z0 + z);
-                    if (!chunk.getBlockState(pos).isAir()) continue;
-                    BlockState fill = bankMaterial(chunk, pos, x, z);
-                    if (tile.fitsBanks() && fill.getBlock() instanceof FallingBlock
-                            && (y > OrogenySpillPolicy.nativeBankTop(tile, r, c)
-                            || !chunk.getBlockState(pos.below()).isSolidRender(chunk, pos.below()))) {
-                        fill = stoneAt(y);
-                    }
-                    chunk.setBlockState(pos, fill, false);
+                int high = tile.waterY[nr][nc], low = tile.surfaceY[nr][nc];
+                if (high == OrogenyWaterTile.NONE) continue;
+                if (low == OrogenyWaterTile.NONE) low = high - 3;
+                for (int y = Math.min(max, high); y >= low && y > min; y--) {
+                    if (chunk.getBlockState(pos.set(x, y, z)).isAir())
+                        chunk.setBlockState(pos, matchingFill(chunk, pos, dx, dz), false);
                 }
             }
         }
     }
 
-    /** Reopen a shallow natural cap left by density interpolation, before structure templates are placed. */
-    private static void openShallowSurface(ChunkAccess chunk, BlockPos.MutableBlockPos pos,
-                                           int x, int z, int worldX, int worldZ, int waterY, int capDepth) {
-        if (!naturalCap(chunk.getBlockState(pos.set(worldX, waterY, worldZ)))) return;
-        // A taller surface is a wall or a cave roof. Keep it even if the closest layers look natural.
-        int top = chunk.getHeight(Heightmap.Types.WORLD_SURFACE_WG, x, z);
-        if (top <= waterY || top > waterY + capDepth) return;
-        for (int y = waterY + 1; y <= top; y++) {
-            BlockState state = chunk.getBlockState(pos.set(worldX, y, worldZ));
-            if (!state.isAir() && !naturalCap(state)) return;
-        }
-        for (int y = waterY + 1; y <= top; y++) {
-            chunk.setBlockState(pos.set(worldX, y, worldZ), Blocks.AIR.defaultBlockState(), false);
-        }
+    private static int searchBottom(int bed, int top) {
+        return bed == OrogenyWaterTile.NONE ? top - 12 : bed - 8;
     }
 
-    private static boolean naturalCap(BlockState state) {
-        return state.getFluidState().isEmpty() && !state.hasBlockEntity()
-                && (state.is(BlockTags.BASE_STONE_OVERWORLD) || state.is(BlockTags.DIRT)
-                || state.is(Blocks.GRAVEL) || state.is(Blocks.SAND) || state.is(Blocks.RED_SAND) || state.is(Blocks.SNOW));
+    private static boolean snow(BlockState state) {
+        return state.is(Blocks.SNOW_BLOCK) || state.is(Blocks.POWDER_SNOW) || state.is(Blocks.SNOW);
+    }
+
+    private static boolean turf(BlockState state) {
+        return state.is(Blocks.GRASS_BLOCK) || state.is(Blocks.PODZOL) || state.is(Blocks.MYCELIUM);
+    }
+
+    private static BlockState wetFloor(BlockState floor) {
+        if (snow(floor)) return Blocks.GRAVEL.defaultBlockState();
+        return turf(floor) ? Blocks.DIRT.defaultBlockState() : floor;
+    }
+
+    private static BlockState matchingFill(ChunkAccess chunk, BlockPos pos, int dx, int dz) {
+        // West, east, north, south, then up to sixteen blocks below, all within the owner.
+        for (int i = 0; i < 20; i++) {
+            int ox = i < 4 ? DZ[i] : 0, oz = i < 4 ? DX[i] : 0;
+            if (dx + ox < 0 || dx + ox >= 16 || dz + oz < 0 || dz + oz >= 16) continue;
+            BlockPos donor = i < 4 ? pos.offset(ox, 0, oz) : pos.below(i - 3);
+            if (donor.getY() <= chunk.getMinBuildHeight()) break;
+            BlockState state = chunk.getBlockState(donor);
+            if (state.isAir() || !state.getFluidState().isEmpty() || state.is(Blocks.ICE) || !state.canOcclude()) continue;
+            if (snow(state)) break;
+            return turf(state) && !chunk.getBlockState(pos.above()).isAir() ? Blocks.DIRT.defaultBlockState() : state;
+        }
+        return Blocks.STONE.defaultBlockState();
+    }
+
+    /** BCC's later scratch and full passes receive planned heights. Resolve the actual water depth again. */
+    static int actualBed(ChunkAccess chunk, BlockPos top, int plannedBed) {
+        int cap = Math.max(chunk.getMinBuildHeight(), searchBottom(plannedBed, top.getY()));
+        var pos = top.mutable();
+        for (int y = top.getY() - 1; y >= cap; y--) {
+            var state = chunk.getBlockState(pos.setY(y));
+            if (!state.getFluidState().is(FluidTags.WATER)) return state.isSolid() ? y : OrogenyWaterTile.NONE;
+        }
+        return OrogenyWaterTile.NONE;
+    }
+
+    public static OrogenyWaterTile activeTile(WorldGenLevel level, int x, int z) {
+        return WorldOrogenyRiverState.enabled(level.getLevel())
+                ? LocalTerrainProvider.getOrogenyWaterTile(x, z) : null;
+    }
+
+    /** Only the planned water column and its possible floor are reserved, never dry banks or deep caves. */
+    public static boolean inChannel(OrogenyWaterTile tile, BlockPos pos) {
+        if (tile == null || !tile.contains(pos.getX(), pos.getZ())) return false;
+        int r = pos.getZ() - tile.minZ, c = pos.getX() - tile.minX;
+        int top = tile.waterY[r][c];
+        return top != OrogenyWaterTile.NONE && pos.getY() <= top
+                && pos.getY() >= searchBottom(tile.surfaceY[r][c], top);
     }
 
     private static boolean nextWaterIsLower(OrogenyWaterTile tile, int r, int c, int top) {
@@ -106,21 +164,6 @@ public final class OrogenyRiverWaterPlacer {
             if (next != OrogenyWaterTile.NONE && next < top) return true;
         }
         return false;
-    }
-
-    private static BlockState bankMaterial(ChunkAccess chunk, BlockPos pos, int x, int z) {
-        for (int i = 0; i < DX.length; i++) {
-            int nx = x + DX[i], nz = z + DZ[i];
-            if (nx < 0 || nx >= 16 || nz < 0 || nz >= 16) continue;
-            BlockState nearby = chunk.getBlockState(pos.offset(DX[i], 0, DZ[i]));
-            if (nearby.is(BlockTags.BASE_STONE_OVERWORLD) || nearby.is(BlockTags.DIRT)
-                    || nearby.is(Blocks.GRAVEL) || nearby.is(Blocks.SAND)) return nearby;
-        }
-        return stoneAt(pos.getY());
-    }
-
-    private static BlockState stoneAt(int y) {
-        return (y < 0 ? Blocks.DEEPSLATE : Blocks.STONE).defaultBlockState();
     }
 
     public static void protectCarving(ChunkAccess chunk, GenerationStep.Carving step, OrogenyWaterTile tile) {

@@ -1,7 +1,6 @@
 package com.github.xandergos.terraindiffusionmc.hydrology;
 
 import java.util.Arrays;
-import java.util.BitSet;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import java.util.function.IntUnaryOperator;
@@ -25,6 +24,8 @@ import java.util.function.IntUnaryOperator;
  * <p>Pure Java (no Minecraft types).
  */
 public final class RiverCarver {
+    /** World scale used for v6 catchment thresholds and channel cross-sections. */
+    public static final int REFERENCE_SCALE = 2;
     private static final Logger LOG = LoggerFactory.getLogger(RiverCarver.class);
     private static boolean LOGGED_BUILD;
     public static final short NONE = Short.MIN_VALUE;
@@ -241,7 +242,7 @@ public final class RiverCarver {
      * a stream pixel's segment to its downstream pixel (carried LAKE_LINK pixels into a lake it enters), or a lake
      * outlet's channel.
      */
-    private static void drawPixel(RiverService.Region reg, int pi, int pj, int scale, int i1, int j1, int H, int W,
+    private static void drawPixel(RiverService.Region reg, int pi, int pj, int scale, int channelScale, int i1, int j1, int H, int W,
                                   float[] score, float[] sA, byte[] cA, float[] wA, float[] zA, float[] cpx, float[] cpz,
                                   float[] pt, OrogenyWaterTile tile) {
         int k = reg.index(pi, pj);
@@ -265,14 +266,14 @@ public final class RiverCarver {
             if (cq < RiverMap.STREAM || cq > RiverMap.MAIN) return;
             int kr = k / reg.width, kc = k % reg.width, qr = q0 / reg.width, qc = q0 % reg.width;
             int dr = qr - kr, dc = qc - kc;
-            drawSegment(reg, k, q0, cq, 1f, scale, i1, j1, H, W, score, sA, cA, wA, zA, cpx, cpz, pt, tile);
+            drawSegment(reg, k, q0, cq, 1f, scale, channelScale, i1, j1, H, W, score, sA, cA, wA, zA, cpx, cpz, pt, tile);
             int curR = kr, curC = kc;
             for (int st = 0; st < LAKE_LINK; st++) {
                 int prR = curR - dr, prC = curC - dc;
                 if (prR < 0 || prC < 0 || prR >= reg.height || prC >= reg.width) break;
                 int prev = prR * reg.width + prC;
                 if (reg.cls[prev] != RiverMap.LAKE) break;
-                drawSegment(reg, prev, curR * reg.width + curC, cq, 1f, scale, i1, j1, H, W, score, sA, cA, wA, zA, cpx, cpz, pt, tile);
+                drawSegment(reg, prev, curR * reg.width + curC, cq, 1f, scale, channelScale, i1, j1, H, W, score, sA, cA, wA, zA, cpx, cpz, pt, tile);
                 curR = prR; curC = prC;
             }
             return;
@@ -282,7 +283,7 @@ public final class RiverCarver {
         int segK = k, q = q0;
         float widen = estuaryWiden(reg, k, cls);
         for (int seg = 0; seg <= LAKE_LINK; seg++) {
-            drawSegment(reg, segK, q, cls, widen, scale, i1, j1, H, W, score, sA, cA, wA, zA, cpx, cpz, pt, tile);
+            drawSegment(reg, segK, q, cls, widen, scale, channelScale, i1, j1, H, W, score, sA, cA, wA, zA, cpx, cpz, pt, tile);
             if (!inlet || reg.cls[q] != RiverMap.LAKE) break;
             segK = q;
             q = reg.downstream[segK];
@@ -307,7 +308,7 @@ public final class RiverCarver {
     }
 
     /** Rasterises one flow segment (pixel k to its downstream pixel q) into the per-column channel score. */
-    private static void drawSegment(RiverService.Region reg, int k, int q, byte cls, float widen, int scale, int i1, int j1,
+    private static void drawSegment(RiverService.Region reg, int k, int q, byte cls, float widen, int scale, int channelScale, int i1, int j1,
                                     int H, int W, float[] score, float[] sA, byte[] cA, float[] wA, float[] zA, float[] cpx,
                                     float[] cpz, float[] pt, OrogenyWaterTile tile) {
         // Centre line smoothed with a 1-2-1 filter along the flow direction so the D8
@@ -317,7 +318,7 @@ public final class RiverCarver {
         smoothPoint(reg, q, scale, pt);
         float bx = pt[0], bz = pt[1];
         drawCapsule(ax, az, bx, bz, reg.surface[k], reg.surface[q], cls, pixelSize(reg, k, cls), pixelSize(reg, q, cls),
-                widen, scale, i1, j1, H, W, score, sA, cA, wA, zA, cpx, cpz, tile,
+                widen, channelScale, i1, j1, H, W, score, sA, cA, wA, zA, cpx, cpz, tile,
                 reg.downstream[k] == q ? (byte) Integer.signum(q % reg.width - k % reg.width) : (byte) 0,
                 reg.downstream[k] == q ? (byte) Integer.signum(q / reg.width - k / reg.width) : (byte) 0,
                 reg.downstream[k] == q && isNearMouth(reg, k));
@@ -378,20 +379,21 @@ public final class RiverCarver {
     private static final class Transfers {
         final Regions regions;
         final int size, seam, reach;
-        final int scale, i1, j1, h, w;
+        final int scale, channelScale, i1, j1, h, w;
         final float[] score, sA, wA, zA, cpx, cpz, point;
         final byte[] cA;
         final OrogenyWaterTile tile;
         final int[] path;
         int firstRow, lastRow, firstCol, lastCol;
 
-        Transfers(Regions regions, int size, int seam, int scale, int i1, int j1, int h, int w,
+        Transfers(Regions regions, int size, int seam, int scale, int channelScale, int i1, int j1, int h, int w,
                   float[] score, float[] sA, byte[] cA, float[] wA, float[] zA, float[] cpx,
                   float[] cpz, float[] point, OrogenyWaterTile tile) {
             this.regions = regions;
             this.size = size;
             this.seam = seam;
             this.scale = scale;
+            this.channelScale = channelScale;
             this.i1 = i1;
             this.j1 = j1;
             this.h = h;
@@ -480,7 +482,7 @@ public final class RiverCarver {
                 int k = path[n], d = r.downstream[k];
                 smoothPoint(r,d,scale,point);
                 drawCapsule(x,z,point[0],point[1],r.surface[k],r.surface[d],cls,channelSize,channelSize,
-                        estuaryWiden(r,k,cls),scale,i1,j1,h,w,score,sA,cA,wA,zA,cpx,cpz,tile,
+                        estuaryWiden(r,k,cls),channelScale,i1,j1,h,w,score,sA,cA,wA,zA,cpx,cpz,tile,
                         (byte) Integer.signum(d%r.width-k%r.width),
                         (byte) Integer.signum(d/r.width-k/r.width),stepsToSea(r,k,ESTUARY)>=0);
             }
@@ -631,11 +633,9 @@ public final class RiverCarver {
      */
     public static OrogenyWaterTile apply(short[][] heightmap, int i1, int j1, int scale,
                                IntUnaryOperator metersToY, int regionSize, int trust, Regions regions) {
-        return apply(heightmap, i1, j1, scale, metersToY, regionSize, trust, regions, false);
-    }
-
-    public static OrogenyWaterTile apply(short[][] heightmap, int i1, int j1, int scale,
-                               IntUnaryOperator metersToY, int regionSize, int trust, Regions regions, boolean regional) {
+        // Locate native pixels at the world's actual scale. Use the same physical
+        // width for rasterisation, bed depth, bank searches and the seam halo.
+        final int channelScale = REFERENCE_SCALE;
         if (!LOGGED_BUILD) { LOGGED_BUILD = true; LOG.info("[Orogeny] lake code build: v30 (river water level from the cross-section, no gorges on steep slopes)"); }
         final int H = heightmap.length;
         final int W = H == 0 ? 0 : heightmap[0].length;
@@ -657,7 +657,7 @@ public final class RiverCarver {
         float[] zA = new float[n];   // channel size per column (see RiverMap.Result#size)
 
         // ---- rivers: rasterise flow segments (pixel centre -> downstream pixel centre)
-        float maxReach = halfWidth(RiverMap.MAIN, scale) * ESTUARY_WIDEN[RiverMap.MAIN] + BANK;
+        float maxReach = halfWidth(RiverMap.MAIN, channelScale) * ESTUARY_WIDEN[RiverMap.MAIN] + BANK;
         int pad = (int) Math.ceil(maxReach / scale) + 1;
         int pi0 = Math.floorDiv(i1, scale) - pad, pi1 = Math.floorDiv(i1 + H - 1, scale) + pad;
         int pj0 = Math.floorDiv(j1, scale) - pad, pj1 = Math.floorDiv(j1 + W - 1, scale) + pad;
@@ -725,28 +725,20 @@ public final class RiverCarver {
                     reg = regions.get(ri, rj);
                     curRi = ri; curRj = rj;
                 }
-                drawPixel(reg, pi, pj, scale, i1, j1, H, W, score, sA, cA, wA, zA, cpx, cpz, pt, tile);
+                drawPixel(reg, pi, pj, scale, channelScale, i1, j1, H, W, score, sA, cA, wA, zA, cpx, cpz, pt, tile);
                 // Near a region boundary, also the other side's data (Oct 27, Calvin's X 3054-3071 Z 3241): two regions
                 // can see a stream's path there differently, and each tile drawing only its own region's view left a
                 // 20-block gap where neither drew the channel. Within SEAM pixels of the boundary every tile draws both
                 // regions' segments, so the tiles on either side draw the same channels there.
                 int seamI = seamNeighbour(pi, ri, regionSize, seam), seamJ = seamNeighbour(pj, rj, regionSize, seam);
-                if (seamI != ri) drawPixel(regions.get(seamI, rj), pi, pj, scale, i1, j1, H, W, score, sA, cA, wA, zA, cpx, cpz, pt, tile);
-                if (seamJ != rj) drawPixel(regions.get(ri, seamJ), pi, pj, scale, i1, j1, H, W, score, sA, cA, wA, zA, cpx, cpz, pt, tile);
-                if (seamI != ri && seamJ != rj) drawPixel(regions.get(seamI, seamJ), pi, pj, scale, i1, j1, H, W, score, sA, cA, wA, zA, cpx, cpz, pt, tile);
+                if (seamI != ri) drawPixel(regions.get(seamI, rj), pi, pj, scale, channelScale, i1, j1, H, W, score, sA, cA, wA, zA, cpx, cpz, pt, tile);
+                if (seamJ != rj) drawPixel(regions.get(ri, seamJ), pi, pj, scale, channelScale, i1, j1, H, W, score, sA, cA, wA, zA, cpx, cpz, pt, tile);
+                if (seamI != ri && seamJ != rj) drawPixel(regions.get(seamI, seamJ), pi, pj, scale, channelScale, i1, j1, H, W, score, sA, cA, wA, zA, cpx, cpz, pt, tile);
             }
         }
 
-        if (regional) {
-            BitSet prior = new BitSet(n);
-            for (int i = 0; i < n; i++) if (score[i] <= 0f) prior.set(i);
-            new Transfers(regions,regionSize,seam,scale,i1,j1,H,W,score,sA,cA,wA,zA,cpx,cpz,pt,tile)
-                    .draw(pi0,pj0,pi1,pj1);
-            for (int i = 0; i < n; i++) if (score[i] <= 0f && !prior.get(i)) {
-                if (tile.transferred == null) tile.transferred = new BitSet();
-                tile.transferred.set(i);
-            }
-        }
+        new Transfers(regions,regionSize,seam,scale,channelScale,i1,j1,H,W,score,sA,cA,wA,zA,cpx,cpz,pt,tile)
+                .draw(pi0,pj0,pi1,pj1);
         short[][] surfaceY = tile.surfaceY;
         short[][] waterY = tile.waterY;
         for (short[] row : surfaceY) Arrays.fill(row, NONE);
@@ -775,7 +767,7 @@ public final class RiverCarver {
                 int ys = metersToY.applyAsInt((int) Math.floor(Math.max(0f, sA[idx])));
                 // Water never sits higher than the lowest ground beside the channel, otherwise it
                 // would need an embankment (a ridge along the stream) to stay in place.
-                int rad = Math.min(8, (int) Math.ceil(halfWidthAt(zA[idx], scale)) + 1);
+                int rad = Math.min(8, (int) Math.ceil(halfWidthAt(zA[idx], channelScale)) + 1);
                 // "Beside" means across the channel: ground in the same cross-section (nearest centre-line points within a
                 // block and a half, as in the one-level pass below). Counting the ground up and down the channel too put
                 // the water of a river running down a steep slope at the level of the ground a few blocks downstream:
@@ -816,7 +808,7 @@ public final class RiverCarver {
                 // Near the coast the lowest ground can be the sea floor; river water never sits below the sea's surface
                 // (Y 62), or a river mouth became a deep trench cut down to the sea floor.
                 int waterTop = Math.max(low, Math.min(top, SEA_SURFACE_Y));
-                int bed = Math.max(bedFloor[idx], waterTop - columnDepth(cA[idx], zA[idx], sc, wA[idx], scale));
+                int bed = Math.max(bedFloor[idx], waterTop - columnDepth(cA[idx], zA[idx], sc, wA[idx], channelScale));
                 surfaceY[r][c] = (short) Math.min(top, bed);
                 waterY[r][c] = (short) waterTop;
                 chanWater[idx] = waterTop;
@@ -850,7 +842,7 @@ public final class RiverCarver {
                         }
                     }
                     if (count < 2 || top - minLvl > 3) continue;
-                    int bed = Math.max(bedFloor[idx], minLvl - columnDepth(cA[idx], zA[idx], sc, wA[idx], scale));
+                    int bed = Math.max(bedFloor[idx], minLvl - columnDepth(cA[idx], zA[idx], sc, wA[idx], channelScale));
                     surfaceY[r][c] = (short) Math.min(top, bed);
                     waterY[r][c] = (short) minLvl;
                     chanWater[idx] = minLvl;
@@ -873,7 +865,7 @@ public final class RiverCarver {
                 if (sc == Float.POSITIVE_INFINITY || sc > 0f) continue;
                 int top = ytop[idx];
                 if (top < SEA_SURFACE_Y) continue;
-                int rad = Math.min(8, (int) Math.ceil(halfWidthAt(zA[idx], scale)) + 1);
+                int rad = Math.min(8, (int) Math.ceil(halfWidthAt(zA[idx], channelScale)) + 1);
                 int lvl = Integer.MAX_VALUE, minTop = top;
                 for (int rr = Math.max(0, r - rad); rr <= Math.min(H - 1, r + rad); rr++) {
                     for (int cc = Math.max(0, c - rad); cc <= Math.min(W - 1, c + rad); cc++) {
@@ -896,7 +888,7 @@ public final class RiverCarver {
                     lvl = minTop;
                 }
                 if (lvl > top) continue;
-                int bed = Math.max(bedFloor[idx], lvl - columnDepth(cA[idx], zA[idx], sc, wA[idx], scale));
+                int bed = Math.max(bedFloor[idx], lvl - columnDepth(cA[idx], zA[idx], sc, wA[idx], channelScale));
                 surfaceY[r][c] = (short) Math.min(top, bed);
                 waterY[r][c] = (short) lvl;
                 chanWater[idx] = lvl;
@@ -925,7 +917,7 @@ public final class RiverCarver {
                     if (lim < chanWater[idx]) {
                         chanWater[idx] = lim;
                         waterY[r][c] = (short) lim;
-                        surfaceY[r][c] = (short) Math.min(ytop[idx], Math.max(bedFloor[idx], lim - columnDepth(cA[idx], zA[idx], score[idx], wA[idx], scale)));
+                        surfaceY[r][c] = (short) Math.min(ytop[idx], Math.max(bedFloor[idx], lim - columnDepth(cA[idx], zA[idx], score[idx], wA[idx], channelScale)));
                         changed = true;
                     }
                 }
@@ -952,7 +944,7 @@ public final class RiverCarver {
                 for (int c = 0; c < W; c++) {
                     int idx = r * W + c;
                     if (chanWater[idx] == NOWATER) continue;
-                    int rr0 = (int) Math.ceil(halfWidthAt(zA[idx], scale)) + 1;
+                    int rr0 = (int) Math.ceil(halfWidthAt(zA[idx], channelScale)) + 1;
                     int ref = chanWater[idx], min = chanWater[idx], minTop = ytop[idx];
                     float best = score[idx];
                     for (int rr = Math.max(0, r - 2 * rr0); rr <= Math.min(H - 1, r + 2 * rr0); rr++) {
@@ -987,7 +979,7 @@ public final class RiverCarver {
                 int r = idx / W, c = idx % W;
                 chanWater[idx] = lowerTo[idx];
                 waterY[r][c] = (short) lowerTo[idx];
-                surfaceY[r][c] = (short) Math.min(ytop[idx], Math.max(bedFloor[idx], lowerTo[idx] - columnDepth(cA[idx], zA[idx], score[idx], wA[idx], scale)));
+                surfaceY[r][c] = (short) Math.min(ytop[idx], Math.max(bedFloor[idx], lowerTo[idx] - columnDepth(cA[idx], zA[idx], score[idx], wA[idx], channelScale)));
             }
             if (dropCount > 0) {
                 // Distance (in blocks) from the remaining water, used as the dropped columns' bank score.

@@ -18,8 +18,6 @@ public abstract class RegionalBedMaterialMixin {
     @Inject(method = "applyBiomeDecoration", at = @At("TAIL"))
     private void terrainDiffusion$bedMaterials(WorldGenLevel level, ChunkAccess chunk, StructureManager structures,
                                               CallbackInfo ci) {
-        var settings = WorldOrogenyRiverState.settings();
-        if (settings != null && settings.regional() && WorldOrogenyRiverState.enabled(level.getLevel()))
-            RegionalBedMaterial.finish(level, chunk, settings.seed(), settings.scale());
+        if (WorldOrogenyRiverState.enabled(level.getLevel())) RegionalBedMaterial.finish(level, chunk);
     }
 }

@@ -1,7 +1,6 @@
 package com.github.xandergos.terraindiffusionmc.hydrology;
 
 import java.util.Arrays;
-import java.util.BitSet;
 
 /** Planned terrain and water in block coordinates. All arrays are [z][x]. */
 public final class OrogenyWaterTile {
@@ -12,36 +11,15 @@ public final class OrogenyWaterTile {
     public final short[][] surfaceY;
     /** Top water block, inclusive. */
     public final short[][] waterY;
-    public final boolean[][] isLake, nearMouth, coastalLink, loweredSources;
+    public final boolean[][] isLake, nearMouth;
     /** Actual downstream D8 direction. (0, 0) has no routed flow. */
     public final byte[][] downstreamX, downstreamZ;
     /** Full width in blocks and distance from the center as a fraction of half-width. */
     public final float[][] channelWidth, channelOffset;
-    /** Surface present before fitting. The writer uses it to avoid unsupported sand and gravel lips. */
-    short[][] bankGroundY;
-    byte[][] bankDrop;
-    BitSet plains;
-    /** New cells of a completed cross-region channel, until its final bed pass. */
-    BitSet transferred;
-    short[] plainWaterTargets;
-    private short[][] contourBankY;
+    boolean banksFitted;
 
-    public boolean fitsContours() {
-        return contourBankY != null;
-    }
-
-    void beginContours() {
-        if (fitsContours()) return;
-        contourBankY = new short[height][width];
-        for (short[] row : contourBankY) Arrays.fill(row, NONE);
-    }
-
-    void setContourBank(int z, int x, int y) {
-        contourBankY[z][x] = surfaceY[z][x] = (short) y;
-    }
-
-    public int contourBank(int z, int x) {
-        return fitsContours() ? contourBankY[z][x] : NONE;
+    public boolean hasWater(int x, int z) {
+        return contains(x, z) && waterY[z - minZ][x - minX] != NONE;
     }
 
     public OrogenyWaterTile(int minX, int minZ, int width, int height) {
@@ -65,39 +43,11 @@ public final class OrogenyWaterTile {
         this.downstreamX = downstreamX;
         this.downstreamZ = downstreamZ;
         this.nearMouth = nearMouth;
-        this.coastalLink = new boolean[height][width];
-        this.loweredSources = new boolean[height][width];
         this.channelWidth = new float[height][width];
         this.channelOffset = new float[height][width];
     }
 
     public boolean contains(int x, int z) {
         return x >= minX && x - minX < width && z >= minZ && z - minZ < height;
-    }
-
-    public short originalWaterY(int x, int z) {
-        if (!contains(x, z)) return NONE;
-        int row = z - minZ, column = x - minX;
-        short water = waterY[row][column];
-        if (water == NONE) return NONE;
-        int drop = fitsBanks() ? bankDrop[row][column] : loweredSources[row][column] ? 1 : 0;
-        return (short) (water + drop);
-    }
-
-    public boolean fitsBanks() {
-        return bankGroundY != null;
-    }
-
-    public boolean fitsPlains() {
-        return plains != null;
-    }
-
-    public boolean plainsAdjusted(int z, int x) {
-        return plains != null && plains.get(z * width + x);
-    }
-
-    /** Raw channel surface minus the final surface, negative when recovering an overcut bed. */
-    public int bankDrop(int z, int x) {
-        return fitsBanks() ? bankDrop[z][x] : loweredSources[z][x] ? 1 : 0;
     }
 }

@@ -7,6 +7,7 @@ import com.github.xandergos.terraindiffusionmc.pipeline.LocalTerrainProvider;
 import com.github.xandergos.terraindiffusionmc.pipeline.ShoreClassifier;
 import com.github.xandergos.terraindiffusionmc.pipeline.WetlandEcology;
 import com.github.xandergos.terraindiffusionmc.world.WorldScaleManager;
+import com.github.xandergos.terraindiffusionmc.world.river.OrogenyRiverWaterPlacer;
 import com.github.xandergos.terraindiffusionmc.world.structure.StructurePieceOccupancy;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -63,8 +64,7 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
         BoundedSurfaceSampler boundarySamples = new BoundedSurfaceSampler();
         NaturalEcology.PlannedWaterLevels plannedWater = NaturalEcology.plannedWaterLevels(generator);
         boolean stands = NaturalEcology.stands(level);
-        var river = stands ? com.github.xandergos.terraindiffusionmc.pipeline.LocalTerrainProvider
-                .getOrogenyWaterTile(startX, startZ) : null;
+        var protectedWater = OrogenyRiverWaterPlacer.activeTile(level, startX, startZ);
         // Wetland water is now shaped with the terrain density before carvers and
         // surface generation. Do not add post-surface single-chunk pools here:
         // they cannot cross a chunk edge and make a biome-sized water table look
@@ -85,6 +85,7 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
                 int topY = level.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, x, z) - 1;
                 int surfaceY = level.getHeight(Heightmap.Types.WORLD_SURFACE_WG, x, z) - 1;
                 BlockPos top = new BlockPos(x, topY, z);
+                if (OrogenyRiverWaterPlacer.inChannel(protectedWater, top)) continue;
                 boolean waterCover = surfaceWaterCover(level, top, surfaceY);
                 if (!level.getFluidState(top).isEmpty()) continue;
                 NaturalEcology.SurfaceSample surfaceSample = NaturalEcology.surfaceSample(generator, x, z);
@@ -219,10 +220,7 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
                             && (surface.is(Blocks.GRASS_BLOCK) || surface.is(Blocks.DIRT))) {
                         float drift = .68f * FeatureEcologyMath.broadPatch(level.getSeed() ^ 0x534F494CL, x, z, 13)
                                 + .32f * FeatureEcologyMath.broadPatch(level.getSeed() ^ 0x53544EL, x, z, 5);
-                        if (drift > .56f && level.getBlockState(top.below()).isFaceSturdy(level, top.below(), Direction.UP)
-                                && StandEcology.nearWater(river, x, z, topY, 16, 2)) {
-                            material = FeatureEcologyMath.SurfaceMaterial.GRAVEL;
-                        } else if (sample.treeCover() > .48f && sample.moisture() > .78f
+                        if (sample.treeCover() > .48f && sample.moisture() > .78f
                                 && sample.temperature() > -5 && drift < .46f
                                 && StandEcology.age(sample, level.getSeed(), x, z, WorldScaleManager.getCurrentScale()) > .68f) {
                             material = FeatureEcologyMath.SurfaceMaterial.PODZOL;

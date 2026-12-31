@@ -55,7 +55,7 @@ public final class NaturalEcology {
                 if (data == null) throw new IllegalStateException("Natural wetland water tile unavailable");
                 tiles.put(key, data);
             }
-            if (data.wetlandWaterLevels == null) return 0;
+            if (data.wetlandWaterLevels == null || data.orogenyWater != null && data.orogenyWater.hasWater(x, z)) return 0;
             return data.wetlandWaterLevels[z - z0][x - x0];
         }
 

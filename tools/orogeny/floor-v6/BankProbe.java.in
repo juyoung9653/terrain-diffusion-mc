@@ -1,0 +1,56 @@
+/** Exercise the production dry surface choice on identical ground with and without a river nearby. */
+public final class BankProbe {
+    record Climate(float treeCover, float moisture, float temperature, float marineInfluence,
+                   float slope, int terrainBiomeId) {}
+    static class FeatureEcologyMath {
+        enum SurfaceMaterial { GRASS, GRAVEL, PODZOL, SAND }
+        static float patch;
+        static float broadPatch(long seed, int x, int z, int radius) { return patch; }
+    }
+    static class StandEcology {
+        static float age(Climate c, long seed, int x, int z, int scale) { return .9f; }
+        // WATER_SEARCH
+    }
+    static class WorldScaleManager { static int getCurrentScale() { return 5; } }
+    enum Direction { UP }
+    static class Ground {
+        long getSeed() { return 18; }
+        Ground above() { return this; }
+        Ground below() { return this; }
+        Ground getBlockState(Ground at) { return this; }
+        boolean isFaceSturdy(Ground level, Ground at, Direction direction) { return true; }
+        boolean isAir() { return true; }
+    }
+    static FeatureEcologyMath.SurfaceMaterial choose(OrogenyWaterTile river, int topY,
+            FeatureEcologyMath.SurfaceMaterial material, float patch, Blocks soil) {
+        boolean stands = true, wetlandBiome = false, waterCover = false;
+        int localWaterLevel = 0, x = 0, z = 0;
+        var surface = soil.defaultBlockState();
+        var level = new Ground();
+        var top = new Ground();
+        var sample = new Climate(.9f,.9f,10,.01f,.05f,0);
+        var surfaceSample = sample;
+        FeatureEcologyMath.patch = patch;
+        // SURFACE_RULE
+        return material;
+    }
+    public static void main(String[] args) {
+        int cases = 0;
+        for (int distance : new int[]{1, 8, 16, 17}) for (int rise : new int[]{0, 1, 2, 3}) {
+            var tile = new OrogenyWaterTile(-24,-24,49,49);
+            tile.waterY[24][24+distance] = 64;
+            int y = 64 + rise;
+            assert StandEcology.nearWater(tile,0,0,y,16,2) == (distance <= 16 && rise <= 2);
+            for (var soil : new Blocks[]{Blocks.GRASS_BLOCK, Blocks.DIRT})
+                for (var original : FeatureEcologyMath.SurfaceMaterial.values())
+                    for (float patch : new float[]{.32f,.51f,.89f}) {
+                        var expected = original == FeatureEcologyMath.SurfaceMaterial.GRASS && patch == .32f
+                                ? FeatureEcologyMath.SurfaceMaterial.PODZOL : original;
+                        assert choose(null,y,original,patch,soil) == expected;
+                        assert choose(tile,y,original,patch,soil) == expected : distance + "/" + rise + "/" + patch;
+                        cases++;
+                    }
+        }
+        System.out.println(cases + " paired river and dry-land soil controls passed");
+    }
+}

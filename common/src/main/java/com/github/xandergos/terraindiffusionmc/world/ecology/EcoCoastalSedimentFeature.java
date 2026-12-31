@@ -3,6 +3,7 @@ package com.github.xandergos.terraindiffusionmc.world.ecology;
 import com.github.xandergos.terraindiffusionmc.TerrainDiffusionLifecycle;
 import com.github.xandergos.terraindiffusionmc.pipeline.ShoreClassifier;
 import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSources;
+import com.github.xandergos.terraindiffusionmc.world.river.OrogenyRiverWaterPlacer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
@@ -52,12 +53,14 @@ public final class EcoCoastalSedimentFeature extends Feature<NoneFeatureConfigur
         BlockState silt = BuiltInRegistries.BLOCK.getOptional(IMMERSIVE_WEATHERING_SILT)
                 .orElse(Blocks.CLAY).defaultBlockState();
         int seaLevel = generator.getSeaLevel();
+        var protectedWater = OrogenyRiverWaterPlacer.activeTile(level, startX, startZ);
         boolean changed = false;
         for (int localZ = 0; localZ < 16; localZ++) for (int localX = 0; localX < 16; localX++) {
             int x = startX + localX, z = startZ + localZ;
             Bed bed = shallowBed(level, x, z, seaLevel, silt);
             if (bed == null) bed = bareShore(level, x, z, seaLevel);
-            if (bed == null || EcoSurfaceFeature.intersectsSedimentProtection(protectedPieces, bed.pos())) continue;
+            if (bed == null || OrogenyRiverWaterPlacer.inChannel(protectedWater, bed.pos())
+                    || EcoSurfaceFeature.intersectsSedimentProtection(protectedPieces, bed.pos())) continue;
             if (bed.depth() == 0 || bed.state().is(Blocks.GRAVEL)) {
                 changed |= dressMineral(level, samples, bed, protectedPieces);
                 continue;

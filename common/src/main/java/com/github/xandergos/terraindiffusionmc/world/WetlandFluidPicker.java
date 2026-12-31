@@ -62,6 +62,10 @@ public final class WetlandFluidPicker implements Aquifer.FluidPicker {
         int level = data.wetlandWaterLevels == null ? 0 : data.wetlandWaterLevels[z - z0][x - x0];
         if (level <= seaLevel || y < level - 3 || y >= level)
             return underlying.computeFluid(x, y, z);
+        // A ground-only sample may precede the complete biome tile. Resolve the
+        // final routed column before allowing perched wetland water into it.
+        var river = LocalTerrainProvider.getOrogenyWaterTile(x, z);
+        if (river != null && river.hasWater(x, z)) return underlying.computeFluid(x, y, z);
         Water cached = water;
         if (cached == null || cached.level != level) {
             cached = new Water(level, new Aquifer.FluidStatus(level, fluid));
