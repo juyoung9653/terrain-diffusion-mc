@@ -90,12 +90,15 @@ public final class WorldRiverPreviewState extends SavedData {
         WorldRiverPreviewState state = level.getDataStorage().computeIfAbsent(TYPE, DATA_NAME);
         boolean freshState = state.settings.version() == 0;
         var worldPath = level.getServer().getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT);
+        if (freshState && !java.nio.file.Files.notExists(worldPath.resolve("data").resolve(DATA_NAME + ".dat"))) {
+            throw new IllegalStateException("Unreadable or unsupported river preview settings");
+        }
         boolean cacheExists = java.nio.file.Files.exists(worldPath.resolve("td-river-preview-cache-v1.bin.gz"))
                 || java.nio.file.Files.exists(worldPath.resolve("td-river-preview-cache-v2.bin.gz"));
         if (cacheExists && (freshState || !state.settings.enabled())) {
             throw new IllegalStateException("River cache exists without matching enabled settings; restore the world backup");
         }
-        if (state.settings.version() == 0) {
+        if (freshState) {
             RiverPreviewSettings resolved = newWorld
                     ? RiverPreviewSettings.fromSystemProperties(level.getSeed())
                     : RiverPreviewSettings.disabled(level.getSeed());

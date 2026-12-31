@@ -101,7 +101,7 @@ public final class StructurePlacementProbe {
                     row.put("surfaceAdapted",StructurePlacementRuntime.shapes(start,level.registryAccess()));
                     var context=StructurePieceSerializationContext.fromLevel(level);
                     var reloaded=StructureStart.loadStaticStart(context,start.createTag(context,start.getChunkPos()),level.getSeed());
-                    if(reloaded==null || ((PolicyStructureStart)(Object)reloaded).terrainDiffusion$policyVersion()!=1)
+                    if(reloaded==null || ((PolicyStructureStart)(Object)reloaded).terrainDiffusion$policyVersion()!=StructurePlacementRuntime.CURRENT_TERRAIN_POLICY)
                         throw new AssertionError("Placement marker did not survive NBT roundtrip");
                     if(StructurePlacementRuntime.shapes(start,level.registryAccess()) && (adapted==0 || start.getPieces().size()>1)) {
                         var policy=config.resolve(String.valueOf(registry.getKey(start.getStructure())));
