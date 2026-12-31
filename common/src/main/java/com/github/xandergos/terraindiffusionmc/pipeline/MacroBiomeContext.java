@@ -82,9 +82,8 @@ final class MacroBiomeContext {
         int fieldI0 = i0 - CONTEXT_PAD, fieldJ0 = j0 - CONTEXT_PAD;
         int fieldH = height + 2 * CONTEXT_PAD, fieldW = width + 2 * CONTEXT_PAD;
         float[] smooth = new float[fieldH * fieldW];
-        for (int r = 0; r < fieldH; r++) for (int c = 0; c < fieldW; c++)
-            smooth[r * fieldW + c] = sampleWorld(elevation, 0, nativeI0, nativeJ0, nativeH, nativeW,
-                    scale, fieldI0 + r, fieldJ0 + c);
+        sampleRows(elevation, nativeI0, nativeJ0, nativeH, nativeW, scale,
+                fieldI0, fieldJ0, fieldH, fieldW, smooth);
 
         // Every coast and marine path starts at a negative cell inside this very
         // field. A dry field cannot admit either kind of path, even at its edges.
@@ -376,13 +375,19 @@ final class MacroBiomeContext {
                         - source[r * width + Math.max(0, c - radius)];
             }
         }
-        for (int c = 0; c < width; c++) {
-            double sum = 0;
-            for (int r = -radius; r <= radius; r++) sum += rows[Math.max(0, Math.min(height - 1, r)) * width + c];
-            for (int r = 0; r < height; r++) {
-                result[r * width + c] = (float) (sum / diameter);
-                sum += (double) rows[Math.min(height - 1, r + radius + 1) * width + c]
-                        - rows[Math.max(0, r - radius) * width + c];
+        // Each column keeps its original double addition order, with adjacent
+        // columns updated together to avoid repeatedly striding the entire field.
+        double[] sums = new double[width];
+        for (int r = -radius; r <= radius; r++) {
+            int first = Math.max(0, Math.min(height - 1, r)) * width;
+            for (int c = 0; c < width; c++) sums[c] += rows[first + c];
+        }
+        for (int r = 0; r < height; r++) {
+            int next = Math.min(height - 1, r + radius + 1) * width;
+            int previous = Math.max(0, r - radius) * width;
+            for (int c = 0; c < width; c++) {
+                result[r * width + c] = (float) (sums[c] / diameter);
+                sums[c] += (double) rows[next + c] - rows[previous + c];
             }
         }
         return result;
@@ -458,6 +463,47 @@ final class MacroBiomeContext {
         int offset = channel * h * w;
         return sampleWorld(data, offset, i0, j0, h, w, scale, i, j);
     }
+    /** Use the same world coordinates and float operations as sampleWorld. Adjacent
+     * block rows at scale >1 frequently interpolate between the same two native rows. */
+    private static void sampleRows(float[] data, int i0, int j0, int h, int w, int scale,
+                                   int worldI, int worldJ, int rows, int cols, float[] result) {
+        int[] index = new int[cols];
+        float[] weight = new float[cols], top = new float[cols], bottom = new float[cols];
+        for (int c = 0; c < cols; c++) {
+            double x = ((double) (worldJ + c) + .5d) / scale - .5d - j0;
+            int left = (int) Math.floor(x);
+            if (left < 0 || left + 1 >= w)
+                throw new IllegalArgumentException("macro context read lacks its required halo");
+            index[c] = left;
+            weight[c] = (float) (x - left);
+        }
+        int previous = -2;
+        for (int r = 0; r < rows; r++) {
+            double y = ((double) (worldI + r) + .5d) / scale - .5d - i0;
+            int first = (int) Math.floor(y);
+            if (first < 0 || first + 1 >= h)
+                throw new IllegalArgumentException("macro context read lacks its required halo");
+            if (first != previous) {
+                if (first == previous + 1) {
+                    float[] old = top; top = bottom; bottom = old;
+                } else interpolateRow(data, first * w, index, weight, top);
+                interpolateRow(data, (first + 1) * w, index, weight, bottom);
+                previous = first;
+            }
+            float fy = (float) (y - first);
+            for (int c = 0; c < cols; c++)
+                result[r * cols + c] = top[c] + (bottom[c] - top[c]) * fy;
+        }
+    }
+
+    private static void interpolateRow(float[] data, int base, int[] index, float[] weight, float[] row) {
+        for (int c = 0; c < row.length; c++) {
+            int at = base + index[c];
+            float a = data[at];
+            row[c] = a + (data[at + 1] - a) * weight[c];
+        }
+    }
+
     private static float sampleWorld(float[] data, int offset, int i0, int j0, int h, int w, int scale, int worldI, int worldJ) {
         double i = ((double) worldI + .5d) / scale - .5d, j = ((double) worldJ + .5d) / scale - .5d;
         double y = i - i0, x = j - j0; int y0 = (int)Math.floor(y), x0 = (int)Math.floor(x); float fy = (float)(y - y0), fx = (float)(x - x0);

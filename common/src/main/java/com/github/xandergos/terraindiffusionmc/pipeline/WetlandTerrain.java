@@ -129,19 +129,52 @@ public final class WetlandTerrain {
             throw new IllegalArgumentException("Invalid wetland terrain field");
         int[] blocks = new int[paddedElevation.length];
         for (int i = 0; i < blocks.length; i++) blocks[i] = boundary(paddedElevation[i], metresPerBlock);
-        int[] inner = squareMin(blocks, fieldHeight, fieldWidth, INNER_RADIUS);
-        int[] middle = squareMin(blocks, fieldHeight, fieldWidth, PLANE_RADIUS);
-        int[] outer = squareMin(blocks, fieldHeight, fieldWidth, OUTER_RADIUS);
-        boolean[] stable = new boolean[blocks.length];
-        int margin = OUTER_RADIUS + (warped ? BOUNDARY_WARP : 0);
-        for (int z = margin; z < fieldHeight - margin; z++) for (int x = margin; x < fieldWidth - margin; x++) {
-            int shiftX = warped ? boundaryWarp(worldSeed, outputX + x - pad, outputZ + z - pad, 0) : 0;
-            int shiftZ = warped ? boundaryWarp(worldSeed, outputX + x - pad, outputZ + z - pad, 1) : 0;
-            stable[z * fieldWidth + x] = inner[(z + shiftZ) * fieldWidth + x + shiftX]
-                    == outer[(z + shiftZ) * fieldWidth + x + shiftX];
-        }
+        // Square neighborhoods compose exactly for integer minima: radius 96 followed
+        // by 32 gives 128, then 160. Retain only centers with a complete window.
+        int innerWidth = fieldWidth - 2 * INNER_RADIUS, middleWidth = fieldWidth - 2 * PLANE_RADIUS;
+        int outerWidth = fieldWidth - 2 * OUTER_RADIUS;
+        int[] scratch = new int[fieldHeight * innerWidth];
+        int[] inner = squareMin(blocks, fieldHeight, fieldWidth, INNER_RADIUS, scratch);
+        int[] middle = squareMin(inner, fieldHeight - 2 * INNER_RADIUS, innerWidth,
+                PLANE_RADIUS - INNER_RADIUS, scratch);
+        int[] outer = squareMin(middle, fieldHeight - 2 * PLANE_RADIUS, middleWidth,
+                OUTER_RADIUS - PLANE_RADIUS, scratch);
         int[] planes = new int[width * height];
         float[] confidence = new float[planes.length];
+
+        // Only this rectangle can contain seeds. A shortest four-neighbor path between
+        // a seed and an output stays in the rectangle, including equal-distance ties.
+        int margin = OUTER_RADIUS + (warped ? BOUNDARY_WARP : 0);
+        int rows = fieldHeight - 2 * margin, cols = fieldWidth - 2 * margin;
+        int trim = pad - margin;
+        int[] queue = new int[rows * cols];
+        byte[] distance = new byte[queue.length];
+        short[] owner = new short[queue.length];
+        java.util.Arrays.fill(distance, (byte) (MARGIN_RADIUS_MAX + 1));
+        int tail = 0;
+        for (int z = 0; z < rows; z++) for (int x = 0; x < cols; x++) {
+            int px = x + margin, pz = z + margin;
+            int sx = px, sz = pz;
+            if (warped) {
+                sx += boundaryWarp(worldSeed, outputX + px - pad, outputZ + pz - pad, 0);
+                sz += boundaryWarp(worldSeed, outputX + px - pad, outputZ + pz - pad, 1);
+            }
+            int near = inner[(sz - INNER_RADIUS) * innerWidth + sx - INNER_RADIUS];
+            int far = outer[(sz - OUTER_RADIUS) * outerWidth + sx - OUTER_RADIUS];
+            int plane = middle[(pz - PLANE_RADIUS) * middleWidth + px - PLANE_RADIUS];
+            if (near == far && blocks[pz * fieldWidth + px] <= plane + 3) {
+                int at = z * cols + x;
+                distance[at] = 0;
+                owner[at] = (short) plane;
+                queue[tail++] = at;
+            }
+            if (x >= trim && x < trim + width && z >= trim && z < trim + height) {
+                int at = (z - trim) * width + x - trim;
+                planes[at] = plane;
+                confidence[at] = clamp(1f - Math.abs(near - far) / 2f);
+            }
+        }
+        spreadBasinDistance(distance, owner, queue, tail, rows, cols);
         float[] drainage = new float[planes.length];
         float[] terrainSlope = new float[planes.length];
         // Drainage and slope are derivatives of the model field.  Only retain
@@ -163,27 +196,16 @@ public final class WetlandTerrain {
         }
         float[] terrainSuitability = new float[planes.length];
         for (int z = 0; z < height; z++) for (int x = 0; x < width; x++) {
-            int source = (z + pad) * fieldWidth + x + pad;
             int target = z * width + x;
-            planes[target] = middle[source];
-            // A changing minimum means the candidate lies on a basin edge.  Do
-            // not turn that edge into a ruler-straight water boundary.
-            int shiftX = warped ? boundaryWarp(worldSeed, outputX + x, outputZ + z, 0) : 0;
-            int shiftZ = warped ? boundaryWarp(worldSeed, outputX + x, outputZ + z, 1) : 0;
-            confidence[target] = clamp(1f - Math.abs(inner[(z + pad + shiftZ) * fieldWidth + x + pad + shiftX]
-                    - outer[(z + pad + shiftZ) * fieldWidth + x + pad + shiftX]) / 2f);
             terrainSuitability[target] = smoothedTerrainLandform(terrainLandform, landformWidth,
                     x + 2, z + 2);
         }
-        // Only a stable local plane is a shore-core seed.  Its owner plane is
-        // propagated a bounded distance so the irregular edge can use the same
-        // water table, without inventing a separate adjacent basin.
-        DistanceField distances = cappedBasinDistance(blocks, middle, stable, fieldHeight, fieldWidth);
         byte[] cropped = new byte[width * height];
         short[] croppedPlanes = new short[width * height];
-        for (int z = 0; z < height; z++)
-            { System.arraycopy(distances.distance, (z + pad) * fieldWidth + pad, cropped, z * width, width);
-              System.arraycopy(distances.ownerPlane, (z + pad) * fieldWidth + pad, croppedPlanes, z * width, width); }
+        for (int z = 0; z < height; z++) {
+            System.arraycopy(distance, (z + trim) * cols + trim, cropped, z * width, width);
+            System.arraycopy(owner, (z + trim) * cols + trim, croppedPlanes, z * width, width);
+        }
         return new Context(width, height, planes, confidence, drainage, terrainSlope,
                 terrainSuitability, cropped, croppedPlanes);
     }
@@ -544,76 +566,68 @@ public final class WetlandTerrain {
         float total = 0;
         for (int dz = -2; dz <= 2; dz++) {
             int wz = TENT_WEIGHTS[dz + 2];
-            for (int dx = -2; dx <= 2; dx++) {
-                int wx = TENT_WEIGHTS[dx + 2];
-                total += values[(z + dz) * width + x + dx] * wx * wz;
-            }
+            int start = (z + dz) * width + x - 2;
+            // Preserve row-major float accumulation. Regrouping alters threshold cases.
+            total += values[start] * wz;
+            total += values[start + 1] * 4 * wz;
+            total += values[start + 2] * 6 * wz;
+            total += values[start + 3] * 4 * wz;
+            total += values[start + 4] * wz;
         }
         return total / 256f;
     }
 
-    private static int[] squareMin(int[] values, int h, int w, int radius) {
-        int[] rows = new int[values.length];
-        int[] queue = new int[w];
-        for (int z = 0; z < h; z++) {
-            int head = 0, tail = 0;
-            for (int x = 0; x < w; x++) {
-                while (head < tail && queue[head] < x - 2 * radius) head++;
-                while (head < tail && values[z * w + queue[tail - 1]] >= values[z * w + x]) tail--;
-                queue[tail++] = x;
-                int at = x - radius;
-                if (at >= 0) rows[z * w + at] = values[z * w + queue[head]];
+    /** Each full window combines a suffix of one block and a prefix of the next.
+     * Scan the vertical pass in contiguous rows too, using the same temporary rows
+     * for all three radii. Returned index (0,0) corresponds to source (radius,radius). */
+    private static int[] squareMin(int[] values, int h, int w, int radius, int[] rows) {
+        int span = 2 * radius + 1, width = w - span + 1, height = h - span + 1;
+        for (int z = 0; z < h; z++) for (int x = 0; x < width; x += span) {
+            int count = Math.min(span, width - x);
+            int src = z * w + x, dst = z * width + x;
+            int suffix = Integer.MAX_VALUE;
+            for (int k = span - 1; k >= count; k--) suffix = Math.min(suffix, values[src + k]);
+            for (int k = count - 1; k >= 0; k--) {
+                suffix = Math.min(suffix, values[src + k]);
+                rows[dst + k] = suffix;
             }
-            for (int x = w; x < w + radius; x++) {
-                while (head < tail && queue[head] < x - 2 * radius) head++;
-                int at = x - radius;
-                if (at < w) rows[z * w + at] = values[z * w + queue[head]];
+            int prefix = Integer.MAX_VALUE;
+            for (int k = 1; k < count; k++) {
+                prefix = Math.min(prefix, values[src + span + k - 1]);
+                rows[dst + k] = Math.min(rows[dst + k], prefix);
             }
         }
-        int[] result = new int[values.length];
-        queue = new int[h];
-        for (int x = 0; x < w; x++) {
-            int head = 0, tail = 0;
-            for (int z = 0; z < h; z++) {
-                while (head < tail && queue[head] < z - 2 * radius) head++;
-                while (head < tail && rows[queue[tail - 1] * w + x] >= rows[z * w + x]) tail--;
-                queue[tail++] = z;
-                int at = z - radius;
-                if (at >= 0) result[at * w + x] = rows[queue[head] * w + x];
+        int[] result = new int[height * width], prefix = new int[width];
+        for (int z = 0; z < height; z += span) {
+            int count = Math.min(span, height - z);
+            int last = (z + count - 1) * width;
+            System.arraycopy(rows, (z + span - 1) * width, result, last, width);
+            for (int k = span - 2; k >= count - 1; k--) {
+                int src = (z + k) * width;
+                for (int x = 0; x < width; x++)
+                    result[last + x] = Math.min(result[last + x], rows[src + x]);
             }
-            for (int z = h; z < h + radius; z++) {
-                while (head < tail && queue[head] < z - 2 * radius) head++;
-                int at = z - radius;
-                if (at < h) result[at * w + x] = rows[queue[head] * w + x];
+            for (int k = count - 2; k >= 0; k--) {
+                int at = (z + k) * width;
+                for (int x = 0; x < width; x++)
+                    result[at + x] = Math.min(result[at + width + x], rows[at + x]);
+            }
+            java.util.Arrays.fill(prefix, Integer.MAX_VALUE);
+            for (int k = 1; k < count; k++) {
+                int at = (z + k) * width, src = at + (span - 1) * width;
+                for (int x = 0; x < width; x++) {
+                    prefix[x] = Math.min(prefix[x], rows[src + x]);
+                    result[at + x] = Math.min(result[at + x], prefix[x]);
+                }
             }
         }
         return result;
     }
 
-    /** A bounded multi-source distance field with a defensive owner-plane tie. */
-    private static final class DistanceField {
-        final byte[] distance;
-        final short[] ownerPlane;
-        DistanceField(byte[] distance, short[] ownerPlane) {
-            this.distance = distance;
-            this.ownerPlane = ownerPlane;
-        }
-    }
-    private static DistanceField cappedBasinDistance(int[] blocks, int[] plane, boolean[] stable,
-                                              int h, int w) {
-        byte[] result = new byte[blocks.length];
-        short[] owner = new short[blocks.length];
-        int far = MARGIN_RADIUS_MAX + 1;
-        java.util.Arrays.fill(result, (byte) far);
-        int[] queue = new int[blocks.length];
-        int head = 0, tail = 0;
-        for (int i = 0; i < result.length; i++) {
-            if (blocks[i] <= plane[i] + 3 && stable[i]) {
-                result[i] = 0;
-                owner[i] = (short) plane[i];
-                queue[tail++] = i;
-            }
-        }
+    /** Preserve the row-major seed order and the original distance/owner tie rule. */
+    private static void spreadBasinDistance(byte[] result, short[] owner, int[] queue,
+                                            int tail, int h, int w) {
+        int head = 0;
         int[] dx = {-1, 1, 0, 0}, dz = {0, 0, -1, 1};
         while (head < tail) {
             int at = queue[head++], distance = result[at] & 255;
@@ -633,7 +647,6 @@ public final class WetlandTerrain {
                 }
             }
         }
-        return new DistanceField(result, owner);
     }
 
     /**

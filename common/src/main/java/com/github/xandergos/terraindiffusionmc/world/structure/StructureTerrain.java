@@ -16,6 +16,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import java.util.*;
 import java.util.function.BiConsumer;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 
 /** A fully sampled, bounded plan. Failure rejects the start before any block writes. */
 public final class StructureTerrain {
@@ -44,7 +45,7 @@ public final class StructureTerrain {
 
     public static Plan plan(StructureStart start, Policy policy, ChunkGenerator generator,
                             RandomState random, LevelHeightAccessor height) {
-        return plan(start,policy,generator,random,height,new HashMap<>());
+        return plan(start,policy,generator,random,height,new Long2ObjectOpenHashMap<>());
     }
     public static Plan plan(StructureStart start, Policy policy, ChunkGenerator generator,
                             RandomState random, LevelHeightAccessor height, Map<Long,int[]> sampledHeights) {
@@ -87,6 +88,13 @@ public final class StructureTerrain {
             } else pads.add(new Pad(rect(box), box.minY() - 1,piece));
         }
         Map<Long, Column> columns = new HashMap<>();
+        // Keep the original HashMap for iteration, diagnostic order and the published plan.
+        // Neighbour and duplicate lookups otherwise collide on Long.hashCode(x,z) = x ^ z.
+        var index = new Long2ObjectOpenHashMap<Column>();
+        int radius = policy.blendRadiusBlocks();
+        var blend = terrainVersion == 5 && radius >= 0 && radius <= 32
+                ? new PlacementGeometry.BlendLookup(radius) : null;
+        Map<Integer, List<Pad>> rows = new HashMap<>();
         List<PlacementGeometry.Rect> samplingAreas=new ArrayList<>();
         // Policy 5's contour can reach radius+2; retain two untouched validation cells beyond it.
         for (Pad pad:pads) samplingAreas.add(pad.rect.inflate(policy.blendRadiusBlocks()+(terrainVersion>=5 ? 4 : 2)));
@@ -97,7 +105,7 @@ public final class StructureTerrain {
             if (areaSize > policy.maxTerrainSamples()) return reject(rejected,"sample budget","single area="+areaSize);
             for (int x = area.minX(); x <= area.maxX(); x++) for (int z = area.minZ(); z <= area.maxZ(); z++) {
                 long key = key(x, z);
-                if (columns.containsKey(key)) continue;
+                if (index.containsKey(key)) continue;
                 if (columns.size() >= policy.maxTerrainSamples()) return reject(rejected,"sample budget","combined columns="+columns.size());
                 int[] sample=sampledHeights.get(key);
                 if (sample==null) {
@@ -121,9 +129,20 @@ public final class StructureTerrain {
                 int nearest = Integer.MAX_VALUE;
                 int lower=Integer.MIN_VALUE,upper=Integer.MAX_VALUE;
                 Pad lowerPad=null,upperPad=null;
-                for (Pad candidate : pads) {
-                    int distance = PlacementGeometry.terrainBlendDistance(candidate.rect,x,z,
-                            policy.blendRadiusBlocks(),terrainVersion);
+                List<Pad> candidates = pads;
+                if (blend != null) {
+                    blend.move(x,z);
+                    // Exclude only pads the existing axis-aligned cutoff rejects for every Z.
+                    if (pads.size() > 8) candidates = rows.computeIfAbsent(x, row -> {
+                        List<Pad> matches = new ArrayList<>();
+                        for (Pad pad : pads) if (pad.rect.minX() - row <= radius + 2
+                                && row - pad.rect.maxX() <= radius + 2) matches.add(pad);
+                        return matches;
+                    });
+                }
+                for (Pad candidate : candidates) {
+                    int distance = blend != null ? blend.distance(candidate.rect)
+                            : PlacementGeometry.terrainBlendDistance(candidate.rect,x,z,radius,terrainVersion);
                     if (distance == Integer.MAX_VALUE) continue;
                     int limit = PlacementGeometry.gradeAllowance(distance, terrainVersion);
                     if (candidate.y-limit>lower) lowerPad=candidate;
@@ -162,7 +181,9 @@ public final class StructureTerrain {
                     }
                     if (sample[2]<0) return reject(rejected,"non-natural support",x+","+z+" original="+original);
                 }
-                columns.put(key, new Column(original, target, nearest==0, nearest==0 || pathColumn));
+                Column column = new Column(original, target, nearest==0, nearest==0 || pathColumn);
+                columns.put(key, column);
+                index.put(key, column);
             }
         }
         if (terrainVersion >= 5) {
@@ -173,7 +194,7 @@ public final class StructureTerrain {
                 if (!auditedFoundations.contains(pad.source)) continue;
                 long[] counts=earthwork.computeIfAbsent(pad.source,ignored -> new long[2]);
                 for (int x=pad.rect.minX();x<=pad.rect.maxX();x++) for (int z=pad.rect.minZ();z<=pad.rect.maxZ();z++) {
-                    Column column=columns.get(key(x,z));
+                    Column column=index.get(key(x,z));
                     counts[0]++;
                     if (Math.abs((long)column.target-column.original)>=2) counts[1]++;
                 }
@@ -191,7 +212,7 @@ public final class StructureTerrain {
             for (int dx = -2; dx <= 2; dx++) for (int dz = -2; dz <= 2; dz++) {
                 int distance = Math.abs(dx) + Math.abs(dz);
                 if (distance == 0 || distance > 2) continue;
-                Column other = columns.get(key(x + dx, z + dz));
+                Column other = index.get(key(x + dx, z + dz));
                 Column current=entry.getValue();
                 if (other != null && (current.slopeChecked || other.slopeChecked || current.original!=current.target || other.original!=other.target)
                         && !PlacementGeometry.slope(current.target, other.target, distance)) {

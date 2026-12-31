@@ -108,6 +108,13 @@ public final class DrainageNetwork {
             if (ocean || edge || sink) {
                 closed[i] = true;
                 filled[i] = elev[i];
+                // An ocean cell surrounded by eight other outlets cannot open
+                // a neighbour or be a routing candidate. Its order is immaterial.
+                if (ocean && r > 0 && c > 0 && r + 1 < height && c + 1 < width
+                        && elev[i - 1] <= seaLevel && elev[i + 1] <= seaLevel
+                        && elev[i - width] <= seaLevel && elev[i + width] <= seaLevel
+                        && elev[i - width - 1] <= seaLevel && elev[i - width + 1] <= seaLevel
+                        && elev[i + width - 1] <= seaLevel && elev[i + width + 1] <= seaLevel) continue;
                 size = push(heap, size, key(elev[i], i));
             }
         }
@@ -121,6 +128,7 @@ public final class DrainageNetwork {
         }
 
         final float eps = 1e-3f;
+        int[] offsets = {-width-1, -width, -width+1, -1, 1, width-1, width, width+1};
         while (size > 0) {
             long top = heap[0];
             size = pop(heap, size);
@@ -128,10 +136,13 @@ public final class DrainageNetwork {
             order[popped++] = i;
             int r = i / width, c = i % width;
             float fi = filled[i];
+            boolean interior = r > 0 && r + 1 < height && c > 0 && c + 1 < width;
             for (int k = 0; k < 8; k++) {
-                int rr = r + DR[k], cc = c + DC[k];
-                if (rr < 0 || cc < 0 || rr >= height || cc >= width) continue;
-                int j = rr * width + cc;
+                if (!interior) {
+                    int rr = r + DR[k], cc = c + DC[k];
+                    if (rr < 0 || cc < 0 || rr >= height || cc >= width) continue;
+                }
+                int j = i + offsets[k];
                 if (closed[j]) continue;
                 closed[j] = true;
                 float fj = elev[j];
