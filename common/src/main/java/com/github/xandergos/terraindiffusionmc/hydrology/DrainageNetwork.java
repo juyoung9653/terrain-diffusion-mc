@@ -4,7 +4,7 @@ package com.github.xandergos.terraindiffusionmc.hydrology;
  * Drainage network on a regular grid: depression filling (priority-flood), flow directions (Rho8 on sloping ground,
  * see {@link #route}) and runoff-weighted flow accumulation.
  *
- * <p>Pure Java with no Minecraft dependencies so it can be unit-tested on synthetic terrain.
+ * <p>Java fallback with no Minecraft dependencies so it can be unit-tested on synthetic terrain.
  *
  * <p>Outlets: every cell at or below {@code seaLevel} (the ocean), plus, if requested, every cell
  * on the grid border. Callers compute on a window with a margin and only use the central part, so
@@ -249,6 +249,90 @@ public final class DrainageNetwork {
         return size;
     }
 
+    /** Use only the same verified AVX2 library as routing. Returning false requests the Java loop. */
+    public static boolean smoothWetland(float[] field, int height, int width, float[] result) {
+        if (!NativeFacets.enabled || height < 1 || width < 1 || height > 2048 || width > 2048
+                || field.length != (height + 4) * (width + 4) || result.length != height * width
+                || !Boolean.parseBoolean(System.getProperty("td.wetland.nativeStencil", "true"))) return false;
+        try {
+            return NativeFacets.td_post_stencil(field, height, width, result) != 0;
+        } catch (LinkageError | RuntimeException failure) {
+            NativeFacets.enabled = false;
+            System.getLogger(DrainageNetwork.class.getName()).log(System.Logger.Level.WARNING,
+                    "Native smoothing failed, reverting to Java", failure);
+            return false;
+        }
+    }
+
+    /** Optional SIMD scoring for the bounded river path. Loading is opt-in and failure keeps Java routing. */
+    private static final class NativeFacets {
+        private static volatile boolean enabled = load();
+        private static final boolean STEER = Boolean.parseBoolean(System.getProperty("td.river.vectorSteer", "true"));
+        private static native int td_post_stencil(float[] field, int height, int width, float[] output);
+        private static native int td_facets_v2(float[] filled, int height, int width, byte[] choices,
+                                               float[] guide, int i0, int j0, int steer);
+
+        private static boolean load() {
+            String path = System.getProperty("td.river.facetsDll", "");
+            if (path.isBlank()) return false;
+            try {
+                var dll = java.nio.file.Path.of(path);
+                if (!dll.isAbsolute() || !java.nio.file.Files.isRegularFile(dll)
+                        || !path.toLowerCase(java.util.Locale.ROOT).endsWith(".dll")
+                        || !System.getProperty("os.name", "").startsWith("Windows")
+                        || !"amd64".equalsIgnoreCase(System.getProperty("os.arch", "")))
+                    throw new IllegalArgumentException("Expected an absolute Windows x64 DLL path");
+                String digest = java.util.HexFormat.of().formatHex(java.security.MessageDigest
+                        .getInstance("SHA-256").digest(java.nio.file.Files.readAllBytes(dll)));
+                String expected = System.getProperty("td.river.facetsSha256", "");
+                if (!expected.isEmpty() && !expected.equalsIgnoreCase(digest))
+                    throw new IllegalArgumentException("Unexpected river DLL SHA-256");
+                // Keep standalone hydrology builds free of a compile-time JNA dependency.
+                Class.forName("com.sun.jna.Native").getMethod("register", Class.class, String.class)
+                        .invoke(null, NativeFacets.class, path);
+                // Verify the ABI and AVX2/FP mode once on a 3x10 east-facing plane.
+                float[] plane = new float[30];
+                for (int i = 0; i < 30; i++) plane[i] = 11 - i % 10;
+                byte[] sample = new byte[30];
+                if (td_facets_v2(plane, 3, 10, sample, null, 0, 0, 1) != 1)
+                    throw new IllegalStateException("Unsupported river DLL or processor");
+                for (int i = 11; i <= 18; i++) if (sample[i] != 8)
+                    throw new IllegalStateException("Invalid river DLL result");
+                System.getLogger(DrainageNetwork.class.getName()).log(System.Logger.Level.INFO,
+                        "Native river facets ready, SHA-256 " + digest);
+                return true;
+            } catch (ReflectiveOperationException | java.io.IOException | java.security.NoSuchAlgorithmException
+                     | RuntimeException | LinkageError failure) {
+                if (failure instanceof java.lang.reflect.InvocationTargetException wrapped
+                        && wrapped.getCause() instanceof Error error && !(error instanceof LinkageError)) throw error;
+                System.getLogger(DrainageNetwork.class.getName()).log(System.Logger.Level.WARNING,
+                        "Native river facets unavailable, using Java", failure);
+                return false;
+            }
+        }
+
+        static byte[] select(float[] filled, int height, int width, int i0, int j0, float[] guide,
+                             int[] downstream, boolean[] dep) {
+            if (guide != null && guide.length != filled.length) return null;
+            if (!enabled || width < 10 || height < 3 || filled.length < 1024) return null;
+            // Sample the active slope fraction before paying for any native buffer copies.
+            // This is a scheduling decision only. Sparse and ocean grids use the original Java pass.
+            int stride = filled.length / 127, active = 0;
+            for (int i = stride / 2; i < filled.length; i += stride)
+                if (downstream[i] >= 0 && !dep[i] && ++active == 12) break;
+            if (active < 12) return null;
+            byte[] indices = new byte[filled.length];
+            try {
+                if (td_facets_v2(filled, height, width, indices, STEER ? guide : null, i0, j0, STEER ? 1 : 0) == 1) return indices;
+            } catch (LinkageError | RuntimeException failure) {
+                System.getLogger(DrainageNetwork.class.getName()).log(System.Logger.Level.WARNING,
+                        "Native river facets failed, using Java", failure);
+            }
+            enabled = false;
+            return null;
+        }
+    }
+
     private static final float DIAG = (float) Math.sqrt(2);
     /** The 8 facets: cardinal neighbour (dr, dc), then the diagonal neighbour beside it. */
     private static final int[][] FACETS = {
@@ -281,13 +365,22 @@ public final class DrainageNetwork {
             java.util.Arrays.fill(pos, Integer.MAX_VALUE);
             for (int t = 0; t < popped; t++) pos[order[t]] = t;
         }
+        byte[] facets = order == null ? NativeFacets.select(filled, H, W, i0, j0, guide, downstream, dep) : null;
         for (int i = 0; i < n; i++) {
             if (downstream[i] < 0 || dep[i]) continue;
             int r = i / W, c = i % W;
             float e0 = filled[i];
             float best = 0f, angle = 0f;
             int bestF = -1;
-            for (int f = 0; f < 8; f++) {
+            // 8..15 encode a proven downhill heading. Close angular decisions and unusual
+            // inputs use the original Java arithmetic on one winning facet or all eight (-1).
+            int winner = facets == null ? -1 : facets[i];
+            if (winner >= 8) {
+                downstream[i] = i + HR[winner - 8] * W + HC[winner - 8];
+                continue;
+            }
+            int first = winner < 0 ? 0 : winner, limit = winner < 0 ? 8 : winner + 1;
+            for (int f = first; f < limit; f++) {
                 int r1 = r + FACETS[f][0], c1 = c + FACETS[f][1], r2 = r + FACETS[f][2], c2 = c + FACETS[f][3];
                 if (r1 < 0 || r1 >= H || c1 < 0 || c1 >= W || r2 < 0 || r2 >= H || c2 < 0 || c2 >= W) continue;
                 float e1 = filled[r1 * W + c1], e2 = filled[r2 * W + c2];

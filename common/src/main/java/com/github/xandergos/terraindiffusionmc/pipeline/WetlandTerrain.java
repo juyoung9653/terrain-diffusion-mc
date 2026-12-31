@@ -194,8 +194,10 @@ public final class WetlandTerrain {
             }
         }
         float[] terrainSuitability = new float[planes.length];
-        for (int z = 0; z < height; z++)
-            smoothLandformRow(terrainLandform, landformWidth, z, terrainSuitability, z * width, width);
+        if (!com.github.xandergos.terraindiffusionmc.hydrology.DrainageNetwork.smoothWetland(terrainLandform, height, width, terrainSuitability)) {
+            for (int z = 0; z < height; z++)
+                smoothLandformRow(terrainLandform, landformWidth, z, terrainSuitability, z * width, width);
+        }
         byte[] cropped = new byte[width * height];
         short[] croppedPlanes = new short[width * height];
         for (int z = 0; z < height; z++) {

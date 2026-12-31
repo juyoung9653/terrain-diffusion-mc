@@ -127,6 +127,7 @@ def main(argv: list[str] | None = None):
     sources = [ROOT / "common/src/main/java" / package / (name + ".java")
                for name in ("FastNoiseLite", "TerralithBiomeClassifier", "BiomeClassifier", "MacroBiomeContext",
                             "BroadEcologyClimate", "EcologyClassifier", "WetlandEcology", "WetlandTerrain", "ElevationDetail", "EcologyData", "EcologyDataCache", "EcologyShowcaseProfile", "ShoreClassifier", "ShoreContext")]
+    sources.append(ROOT / "common/src/main/java" / package.parent / "hydrology/DrainageNetwork.java")
     for name in ("ShoreClassifierTest", "ShoreContextTest"):
         sources.append(ROOT / "common/src/test/java" / package / (name + ".java"))
     sources.append(ROOT / "common/src/test/java" / package / "TerralithBiomeClassifierTest.java")
