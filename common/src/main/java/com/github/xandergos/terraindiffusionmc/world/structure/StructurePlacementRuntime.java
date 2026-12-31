@@ -144,7 +144,8 @@ public final class StructurePlacementRuntime {
         return start;
     }
 
-    private record Assembly(StructureStart start, int attempt, StructureTerrain.Plan plan, int gap, boolean surface) {}
+    private record Assembly(StructureStart start, int attempt, StructureTerrain.Plan plan,
+                            PlacementGeometry.Rect grade, int gap, boolean surface) {}
 
     /** Assembly, bounds, component and terrain checks shared by preflight and real STARTS. */
     private static Assembly assemble(Structure structure, RegistryAccess access, ChunkGenerator generator,
@@ -181,6 +182,7 @@ public final class StructurePlacementRuntime {
             if (start.isValid()) {
                 ((PolicyStructureStart)(Object)start).terrainDiffusion$policyVersion(CURRENT_TERRAIN_POLICY);
                 StructureTerrain.Plan acceptedPlan=null;
+                PlacementGeometry.Rect grade=null;
                 boolean shaped=StructureTerrain.shapes(start,policy,access);
                 boolean accepted = footprintEnvelope.contains(StructureTerrain.rect(start.getBoundingBox()))
                         && (!shaped || terrainDependency.contains(StructureTerrain.rect(start.getBoundingBox())));
@@ -242,13 +244,14 @@ public final class StructurePlacementRuntime {
                 }
                 if (accepted && shaped) {
                     StructureTerrain.Plan plan;
+                    var bounds=new StructureTerrain.GradeBounds(footprintEnvelope,terrainDependency);
                     try {
                         // Native height/base-column scans revisit one tile for many Y values.
                         // Reuse that tile only during planning; keep native material checks intact.
                         var provider=LocalTerrainProvider.getInstance();
                         plan = provider.withRequestOrigin(LocalTerrainProvider.RequestOrigin.STRUCTURE, () ->
                                 provider.withSamplingBinding(() -> StructureTerrain.plan(start,policy,generator,random,height,
-                                        sampledHeights,sharedHeights,(reason,detail) -> {
+                                        sampledHeights,sharedHeights,bounds,(reason,detail) -> {
                                     count(id,"terrain rejected: "+reason);
                                     if (DIAGNOSTICS.add(id+":terrain:"+reason)) {
                                         LogUtils.getLogger().info("TD terrain rejection {} owner={} reason={} {}",id,owner,reason,detail);
@@ -260,23 +263,17 @@ public final class StructurePlacementRuntime {
                         throw new IllegalStateException("Structure terrain sampling failed for "+id, failure);
                     }
                     if (plan == null) { accepted=false; diagnostic(id,"terrain support, slope or sample budget rejected candidate"); }
-                    else {
-                        for (var column:plan.columns().entrySet()) {
-                            int x=(int)(column.getKey()>>32),z=(int)(long)column.getKey();
-                            boolean changed=column.getValue().original()!=column.getValue().target();
-                            if (!changed && !StructureTerrain.protectsGrade(plan,x,z)) continue;
-                            var columnRect=new PlacementGeometry.Rect(x,z,x,z);
-                            if ((changed && !footprintEnvelope.contains(columnRect)) || !terrainDependency.contains(columnRect)) {
-                                accepted=false; diagnostic(id,"terrain blend exceeds bounded reservation; rejected"); break;
-                            }
-                        }
-                        if (accepted) acceptedPlan=plan;
+                    else if (!bounds.fits()) {
+                        accepted=false; diagnostic(id,"terrain blend exceeds bounded reservation; rejected");
+                    } else {
+                        acceptedPlan=plan;
+                        grade=bounds.envelope();
                     }
                 }
                 if (accepted) {
                     if (preflight) count(id,"preflight viable");
                     if (!shaped) diagnostic(id,"native terrain preserved; no generic surface adapter");
-                    return new Assembly(start,attemptIndex,acceptedPlan,policy.minGapBlocks(),
+                    return new Assembly(start,attemptIndex,acceptedPlan,grade,policy.minGapBlocks(),
                             structure.step()==net.minecraft.world.level.levelgen.GenerationStep.Decoration.SURFACE_STRUCTURES
                                     || StructureSurfaceMetadata.projectsToGround(structure,access));
                 }
@@ -289,7 +286,7 @@ public final class StructurePlacementRuntime {
     private static StructureReservations.Descriptor descriptor(Assembly assembly) {
         StructureStart start=assembly.start();
         var bounds=StructureTerrain.rect(start.getBoundingBox());
-        var influence=bounds;
+        var influence=assembly.grade()==null ? bounds : bounds.union(assembly.grade());
         List<String> pieces=new ArrayList<>();
         for (StructurePiece piece:start.getPieces()) {
             String signature=piece.getClass().getName()+":"+piece.getBoundingBox()+":"+piece.getOrientation();
@@ -302,10 +299,7 @@ public final class StructurePlacementRuntime {
             try {
                 var digest=java.security.MessageDigest.getInstance("SHA-256");
                 for (var entry:new TreeMap<>(assembly.plan().columns()).entrySet()) {
-                    int x=(int)(entry.getKey()>>32),z=(int)(long)entry.getKey();
                     var column=entry.getValue();
-                    if (column.original()!=column.target() || StructureTerrain.protectsGrade(assembly.plan(),x,z))
-                        influence=influence.union(new PlacementGeometry.Rect(x,z,x,z));
                     digest.update((entry.getKey()+":"+column+";").getBytes(java.nio.charset.StandardCharsets.UTF_8));
                 }
                 terrainFingerprint=HexFormat.of().formatHex(digest.digest());

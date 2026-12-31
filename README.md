@@ -1450,6 +1450,40 @@ python -B tools/structure_placement/run_legacy_placement_block_tags_tests.py <Fa
 
 ### TD structure placement
 
+#### 모드 마을과 던전의 연결 오류 (1.21.1)
+
+TD가 월드의 데이터팩을 읽을 때 알려진 연결 오류를 보정합니다. 원본 모드 파일은
+그대로 두며, 이미 만들어진 마을의 배치 기록이나 블록은 다시 쓰지 않습니다.
+구조물 파일을 읽는 보정은 TD를 설치한 모든 월드에 적용됩니다.
+
+- Villages Unbound 1.0.2의 정글과 얼어붙은 바다 마을은 이전 이름으로 남은
+  길과 집 연결을 복원합니다. 버섯 들판의 집 3종에는 입구 연결점을 추가합니다.
+  정글 주민은 평원 주민 목록을 쓰고 아기 주민은 바닐라 아기 주민을 사용합니다.
+- Epic Villages, Epic Witch Huts, Epic Structures Dungeons, Towns and Towers,
+  Terralith, Structory, Hopo Better Underwater Ruins와 YUNG's Better Dungeons의
+  일부 연결과 파일 경로를 고칩니다. 등대지기·주교·족장 자리는 일반 주민으로
+  채웁니다. 실제 파일이 없는 정글 집 14번, 사막 도구 대장장이 집, 천막과
+  묘지 일부는 다른 팩이 파일을 제공하지 않을 때만 추첨에서 뺍니다.
+- TD 월드에서는 Moog's Structure Lib 4.1.1의 배치 코드가 확인되면
+  `AdvancedRandomSpread`를 쓰는 사원도 모드가 정한 간격과 활성화 설정으로
+  후보를 고릅니다. 바이옴·경사·다른 구조물과의 거리 검사는 유지합니다.
+
+Java 21과 로컬 게임 파일을 사용한 검사 명령입니다. `$mods`는 인스턴스의
+`mods` 폴더이며 Moog's 검사는 먼저 현재 브랜치의 common 클래스를 빌드해야 합니다.
+
+```powershell
+python -B tools/structure_placement/run_villages_unbound_tests.py --jar "$mods/villages-unbound-1.0.2.jar"
+python -B tools/structure_placement/run_structure_resource_repairs_tests.py --mods "$mods"
+python -B tools/structure_placement/run_moog_spread_tests.py "$mods/MoogsStructureLib-neoforge-1.21.1-4.1.1.jar" "$mods/MoogsTemplesReimagined-universal-1.21-2.1.1.jar"
+```
+
+전용 서버 검사 원본에 `verify-structure-repairs.txt`를 넣고 한 줄에 청크
+좌표 한 쌍씩 적습니다. 예를 들어 `229,-162`입니다. Villages Unbound, Epic
+Witch Huts, Epic Structures Dungeons가 필요합니다. `structureRepairs`의
+`nativeIgnoringBiome`은 바이옴 조건을 풀고 조립한 결과입니다.
+`acceptedJungleStarts`는 실제로 배치가 승인된 정글 마을입니다. 두 항목 모두
+건물 블록이 전부 놓였는지 확인하는 검사는 아닙니다.
+
 TD owns structure reservations in TD-generated worlds. Independent structure starts
 use horizontal bounding envelopes separated by at least 100 blocks, including
 structures from the same namespace or structure set. A village's component houses

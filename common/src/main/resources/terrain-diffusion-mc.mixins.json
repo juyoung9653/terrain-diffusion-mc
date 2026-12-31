@@ -9,6 +9,8 @@
     "ChunkGeneratorStructureStateMixin",
     "LushCaveRuinsLegacyDataMixin",
     "LushCaveRuinsLegacyLootMixin",
+    "StructureTemplateRepairMixin",
+    "StructurePoolRepairMixin",
     "LegacyPlacementBlockTagsMixin",
     "ChunkGeneratorLocateMixin",
     "StructureCheckMixin",

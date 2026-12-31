@@ -63,6 +63,12 @@ public final class StructureTerrain {
     public static Plan plan(StructureStart start, Policy policy, ChunkGenerator generator,
                             RandomState random, LevelHeightAccessor height, Map<Long,int[]> sampledHeights,
                             StructureHeightCache sharedHeights, BiConsumer<String,String> rejected) {
+        return plan(start,policy,generator,random,height,sampledHeights,sharedHeights,null,rejected);
+    }
+
+    static Plan plan(StructureStart start, Policy policy, ChunkGenerator generator,
+                     RandomState random, LevelHeightAccessor height, Map<Long,int[]> sampledHeights,
+                     StructureHeightCache sharedHeights, GradeBounds bounds, BiConsumer<String,String> rejected) {
         List<Pad> pads = new ArrayList<>();
         Set<StructurePiece> auditedFoundations=Collections.newSetFromMap(new IdentityHashMap<>());
         int terrainVersion = ((PolicyStructureStart)(Object)start).terrainDiffusion$policyVersion();
@@ -206,19 +212,60 @@ public final class StructureTerrain {
                 }
             }
         }
-        // Check every one- and two-column neighborhood (including unchanged outer rim).
+        return finishPlan(columns,index,bounds,rejected);
+    }
+
+    // Assembly only. Remember the envelope, not the columns, and defer rejection until all
+    // slope checks pass so the first failure and its diagnostic stay in the original order.
+    static final class GradeBounds {
+        private final PlacementGeometry.Rect footprint, dependency;
+        private int minX=Integer.MAX_VALUE, minZ=Integer.MAX_VALUE, maxX=Integer.MIN_VALUE, maxZ=Integer.MIN_VALUE;
+        private boolean fits=true;
+
+        GradeBounds(PlacementGeometry.Rect footprint, PlacementGeometry.Rect dependency) {
+            this.footprint=footprint;
+            this.dependency=dependency;
+        }
+
+        private void include(int x,int z,boolean changed) {
+            if (changed && (x<footprint.minX() || x>footprint.maxX() || z<footprint.minZ() || z>footprint.maxZ())) fits=false;
+            minX=Math.min(minX,x);
+            minZ=Math.min(minZ,z);
+            maxX=Math.max(maxX,x);
+            maxZ=Math.max(maxZ,z);
+        }
+
+        boolean fits() {
+            return fits && minX>=dependency.minX() && minZ>=dependency.minZ()
+                    && maxX<=dependency.maxX() && maxZ<=dependency.maxZ();
+        }
+
+        PlacementGeometry.Rect envelope() {
+            return minX>maxX ? null : new PlacementGeometry.Rect(minX,minZ,maxX,maxZ);
+        }
+    }
+
+    static Plan finishPlan(Map<Long,Column> columns, Long2ObjectOpenHashMap<Column> index,
+                           GradeBounds bounds, BiConsumer<String,String> rejected) {
+        // The same twelve neighbours determine protectsGrade. Collect both endpoints
+        // here instead of walking the published plan again for admission and influence.
         for (var entry : columns.entrySet()) {
             int x = (int)(entry.getKey() >> 32), z = (int)(long)entry.getKey();
+            Column current=entry.getValue();
+            boolean changed=current.original!=current.target;
+            boolean constrained=current.slopeChecked || changed;
+            boolean protect=constrained;
             for (int dx = -2; dx <= 2; dx++) for (int dz = -2; dz <= 2; dz++) {
                 int distance = Math.abs(dx) + Math.abs(dz);
                 if (distance == 0 || distance > 2) continue;
                 Column other = index.get(key(x + dx, z + dz));
-                Column current=entry.getValue();
-                if (other != null && (current.slopeChecked || other.slopeChecked || current.original!=current.target || other.original!=other.target)
-                        && !PlacementGeometry.slope(current.target, other.target, distance)) {
+                if (other==null || !(constrained || other.slopeChecked || other.original!=other.target)) continue;
+                protect=true;
+                if (!PlacementGeometry.slope(current.target, other.target, distance)) {
                     return reject(rejected,"slope",x+","+z+" target="+current.target+" neighbor="+other.target+" distance="+distance);
                 }
             }
+            if (protect && bounds!=null) bounds.include(x,z,changed);
         }
         // Packed X/Z keys share many Long hashes. Map.copyOf uses linear-probing MapN,
         // making neighborhood lookups quadratic on a grid; HashMap treeifies those bins.

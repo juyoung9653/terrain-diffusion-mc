@@ -391,6 +391,9 @@ public final class StructureDensityProbe {
                 if(!report.containsKey("support")) throw new AssertionError("Support verification requested but no eligible adapted structure start was found");
             }
             phaseSeconds.put("supportVerification",DensityProbeTelemetry.seconds(System.nanoTime()-phaseBegan));
+            var repairs = server.getServerDirectory().resolve("verify-structure-repairs.txt");
+            if (Files.exists(repairs))
+                report.put("structureRepairs", StructureRepairChecks.run(server, Files.readAllLines(repairs), actual));
             if(shoreAudit) {
                 int shoreSamples=ShoreFrequencyTrace.write(server.getWorldPath(LevelResource.ROOT));
                 report.put("shoreSamples",shoreSamples);

@@ -27,6 +27,13 @@ public final class StructureReservations {
             "com.yungnickyoung.minecraft.betterdeserttemples.world.placement.BetterDesertTemplePlacement",
             "com.yungnickyoung.minecraft.betterjungletemples.world.placement.BetterJungleTemplePlacement",
             "com.yungnickyoung.minecraft.betterstrongholds.world.placement.BetterStrongholdsPlacement");
+    // Moog's Structure Lib 4.1.1 overrides the grid itself. Both spacing() and
+    // getPotentialStructureChunk() read the same effective spacing from Memo.
+    // applyAdditionalChunkRestrictions() excludes disabled/replaced sets.
+    private static final String MOOG_SPREAD="com.finndog.moogs_structures.world.structures.placements.AdvancedRandomSpread";
+    private static final Map<String,String> MOOG_GRID_BYTES=Map.of(
+            MOOG_SPREAD.replace('.','/')+".class","a7242f77c575fe969b86a47f37b850ea827d8fd00c1434e726157ebfb5b66308",
+            MOOG_SPREAD.replace('.','/')+"$Memo.class","1bc7576ce686fd5594c3981a96af952e39966ff85aa9a2d5678dd2ce397b83c5");
     // Reviewed native assembly paths use only seeded local builders, templates and generator
     // height/biome queries. Stronghold is excluded because its piece selection mutates statics.
     private static final Set<Class<?>> PREFLIGHT_STRUCTURES=Set.of(JigsawStructure.class,
@@ -85,7 +92,9 @@ public final class StructureReservations {
             StructurePlacement placement = holder.value().placement();
             boolean supportedSpread=placement instanceof RandomSpreadStructurePlacement
                     && (placement.getClass()==RandomSpreadStructurePlacement.class
-                    || placement.getClass()==UnifiedVillagePlacement.class || VERIFIED_SPREAD_SUBCLASSES.contains(placement.getClass().getName()));
+                    || placement.getClass()==UnifiedVillagePlacement.class || VERIFIED_SPREAD_SUBCLASSES.contains(placement.getClass().getName())
+                    || (MOOG_SPREAD.equals(placement.getClass().getName())
+                        && verifiedModdedClasses.computeIfAbsent(placement.getClass(),StructureReservations::verifiedMoogGrid)));
             if (!supportedSpread && placement.getClass() != ConcentricRingsStructurePlacement.class) {
                 LogUtils.getLogger().warn("TD structure reservation rejects unsupported placement {} for {}", placement.getClass().getName(), id);
                 continue;
@@ -265,18 +274,27 @@ public final class StructureReservations {
         var expected=MODDED_PREFLIGHT.get(type.getName());
         if (expected==null) return false;
         return verifiedModdedClasses.computeIfAbsent(type,key -> {
-            boolean verified=true;
-            try {
-                for (var entry:expected.entrySet()) {
-                    try (var input=key.getResourceAsStream("/"+entry.getKey())) {
-                        if (input==null || !HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
-                                .digest(input.readAllBytes())).equals(entry.getValue())) { verified=false; break; }
-                    }
-                }
-            } catch (java.io.IOException | java.security.NoSuchAlgorithmException unavailable) { verified=false; }
+            boolean verified=matchesBytes(key,expected);
             if (!verified) LogUtils.getLogger().warn("TD structure preflight audit does not match {}; retaining conservative reservation",key.getName());
             return verified;
         });
+    }
+
+    // A new lambda before preflight renumbers td_family_order 1.0's lambda$preflight$2 target.
+    private static boolean verifiedMoogGrid(Class<?> type) {
+        return matchesBytes(type,MOOG_GRID_BYTES);
+    }
+
+    private static boolean matchesBytes(Class<?> type,Map<String,String> expected) {
+        try {
+            for (var entry:expected.entrySet()) {
+                try (var input=type.getResourceAsStream("/"+entry.getKey())) {
+                    if (input==null || !HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                            .digest(input.readAllBytes())).equals(entry.getValue())) return false;
+                }
+            }
+            return true;
+        } catch (java.io.IOException | java.security.NoSuchAlgorithmException unavailable) { return false; }
     }
 
     private boolean auditedPlacement(StructurePlacement placement,Set<StructurePlacement> seen) {
