@@ -579,46 +579,54 @@ public final class OnnxModel implements AutoCloseable {
      * @return the output tensor as a flat float array
      */
     public float[] run(Object[][] inputs) {
+        long requested = METRICS ? System.nanoTime() : 0;
         synchronized (GPU_SLOT_LOCK) {
-            if (closed) {
-                throw new IllegalStateException("ONNX model '" + name + "' is closed");
-            }
-            if (cpuSession != null) {
-                return runWithSession(cpuSession, inputs);
-            }
-            try {
-                if (persistentGpu) {
-                    if (gpuSession == null) {
+            if (!METRICS) return runLocked(inputs);
+            long start = GenerationTimeline.modelAcquired(requested);
+            try { return runLocked(inputs); }
+            finally { GenerationTimeline.modelFinished(start); }
+        }
+    }
+
+    private float[] runLocked(Object[][] inputs) {
+        if (closed) {
+            throw new IllegalStateException("ONNX model '" + name + "' is closed");
+        }
+        if (cpuSession != null) {
+            return runWithSession(cpuSession, inputs);
+        }
+        try {
+            if (persistentGpu) {
+                if (gpuSession == null) {
+                    try {
+                        gpuSession = openPreparedSession(SessionMode.RESIDENT_GPU);
+                        LOG.info("Reloaded GPU model '{}' after idle unload", name);
+                    } catch (Exception e) {
+                        throw new RuntimeException("Failed to reload GPU model: " + name, e);
+                    }
+                }
+                if (gpuSession.graph != null) {
+                    try {
+                        return runGraph(gpuSession.graph, inputs);
+                    } catch (RuntimeException | LinkageError failure) {
+                        disableGraph(failure);
+                        ModelSession failed = gpuSession;
+                        gpuSession = null;
+                        failed.close();
                         try {
                             gpuSession = openPreparedSession(SessionMode.RESIDENT_GPU);
-                            LOG.info("Reloaded GPU model '{}' after idle unload", name);
-                        } catch (Exception e) {
-                            throw new RuntimeException("Failed to reload GPU model: " + name, e);
+                        } catch (OrtException | IOException reload) {
+                            reload.addSuppressed(failure);
+                            throw new IllegalStateException("Original decoder reload failed", reload);
                         }
                     }
-                    if (gpuSession.graph != null) {
-                        try {
-                            return runGraph(gpuSession.graph, inputs);
-                        } catch (RuntimeException | LinkageError failure) {
-                            disableGraph(failure);
-                            ModelSession failed = gpuSession;
-                            gpuSession = null;
-                            failed.close();
-                            try {
-                                gpuSession = openPreparedSession(SessionMode.RESIDENT_GPU);
-                            } catch (OrtException | IOException reload) {
-                                reload.addSuppressed(failure);
-                                throw new IllegalStateException("Original decoder reload failed", reload);
-                            }
-                        }
-                    }
-                    return runWithSession(gpuSession, inputs);
                 }
-                claimGpuSlot();
-                return runWithSession(activeGpuSession, inputs);
-            } finally {
-                lastGpuActivityNanos = System.nanoTime();
+                return runWithSession(gpuSession, inputs);
             }
+            claimGpuSlot();
+            return runWithSession(activeGpuSession, inputs);
+        } finally {
+            lastGpuActivityNanos = System.nanoTime();
         }
     }
 
