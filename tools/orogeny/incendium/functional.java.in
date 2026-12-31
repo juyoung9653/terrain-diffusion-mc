@@ -1,0 +1,174 @@
+        {
+            boolean candidate = /* EXPECT_CANDIDATE */ false;
+            var nether = server.getLevel(net.minecraft.world.level.Level.NETHER);
+            // The Nether position scales into the already measured overworld region.
+            var xyz = new net.minecraft.world.phys.Vec3(-504.5, 100.0, -468.875);
+            var fixtureChunk = new ChunkPos(net.minecraft.core.BlockPos.containing(xyz));
+            require(nether != null, "Incendium audit requires a Nether");
+            server.submit(() -> nether.setChunkForced(fixtureChunk.x, fixtureChunk.z, true))
+                    .get(90, TimeUnit.SECONDS);
+            try {
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(90);
+                boolean ready = false;
+                while (!ready && System.nanoTime() < deadline) {
+                    ready = server.submit(() -> nether.areEntitiesLoaded(fixtureChunk.toLong()))
+                            .get(90, TimeUnit.SECONDS);
+                    if (!ready) Thread.sleep(50);
+                }
+                require(ready, "Incendium audit Nether fixture did not load");
+                var checks = server.submit(() -> {
+                    var id = net.minecraft.resources.ResourceLocation.parse("incendium:temp");
+                    var vectorHelper = net.minecraft.resources.ResourceLocation.parse("td_incendium:vector");
+                    var origin = new ChunkPos(0, 0);
+                    var base = server.createCommandSourceStack().withLevel(nether).withPosition(xyz)
+                            .withPermission(4).withSuppressedOutput();
+                    java.util.function.Consumer<String> cmd = command ->
+                            server.getCommands().performPrefixedCommand(base, command);
+                    var data = new LinkedHashMap<String, Object>();
+                    data.put("candidate", candidate);
+                    data.put("position", List.of(xyz.x, xyz.y, xyz.z));
+                    require(server.getFunctions().get(vectorHelper).isPresent() == candidate,
+                            "Incendium audit did not load the expected datapack");
+                    java.util.function.BiFunction<ServerLevel, String, List<net.minecraft.world.entity.Entity>> entities =
+                            (world, tag) -> java.util.stream.StreamSupport.stream(world.getAllEntities().spliterator(), false)
+                                    .filter(e -> e.isAlive() && (tag.isEmpty()
+                                            ? e.getType() == net.minecraft.world.entity.EntityType.MARKER : e.getTags().contains(tag)))
+                                    .toList();
+                    var helpers = entities.apply(level, "in.helper_entity");
+                    boolean forced = level.getForcedChunks().contains(origin.toLong());
+                    require(forced == !candidate && helpers.size() == (candidate ? 0 : 1),
+                            "Incendium audit startup had forced=" + forced + ", helpers=" + helpers.size());
+                    data.put("originForced", forced);
+                    data.put("originHelpers", helpers.size());
+                    data.put("overworldOriginWasFull", level.getChunkSource().getChunkNow(0, 0) != null);
+                    data.put("netherOriginWasFull", nether.getChunkSource().getChunkNow(0, 0) != null);
+                    int markerCount = entities.apply(nether, "").size() + entities.apply(level, "").size();
+                    cmd.accept("summon minecraft:armor_stand ~ ~ ~ {Marker:1b,NoGravity:1b,Tags:[\"td_incverify.actor\"]}");
+                    var actors = entities.apply(nether, "td_incverify.actor");
+                    require(actors.size() == 1, "Incendium audit armor stand did not spawn");
+                    var actor = actors.getFirst();
+                    String asActor = "execute as @e[tag=td_incverify.actor,limit=1] at @s ";
+                    List<List<Double>> aims = new ArrayList<>();
+                    for (float[] angles : new float[][] {{0, 0}, {90, 0}, {-120, 35}, {30, -60}, {179, 89}}) {
+                        cmd.accept(asActor + "rotated " + angles[0] + " " + angles[1]
+                                + " anchored eyes run function incendium:misc/aim");
+                        var aim = server.getCommandStorage().get(id).getCompound("aim");
+                        var vector = aim.getList("vector", net.minecraft.nbt.Tag.TAG_DOUBLE);
+                        var rotation = aim.getList("rotation", net.minecraft.nbt.Tag.TAG_FLOAT);
+                        require(vector.size() == 3 && rotation.size() == 2, "Missing Incendium aim storage: " + aim);
+                        var expected = net.minecraft.world.phys.Vec3.directionFromRotation(angles[1], angles[0]);
+                        require(Math.abs(vector.getDouble(0) - expected.x) < 0.0002
+                                        && Math.abs(vector.getDouble(1) - expected.y) < 0.0002
+                                        && Math.abs(vector.getDouble(2) - expected.z) < 0.0002
+                                        && Math.abs(rotation.getFloat(0) - angles[0]) < 0.00001
+                                        && Math.abs(rotation.getFloat(1) - angles[1]) < 0.00001,
+                                "Incorrect aiming vector or rotation: " + aim);
+                        aims.add(List.of(vector.getDouble(0), vector.getDouble(1), vector.getDouble(2),
+                                (double) rotation.getFloat(0), (double) rotation.getFloat(1)));
+                    }
+                    data.put("aims", aims);
+
+                    var board = server.getScoreboard();
+                    var health = board.getObjective("in.health");
+                    var helmScore = board.getObjective("in.scouts_helmet");
+                    var dummy = board.getObjective("in.dummy");
+                    require(health != null && helmScore != null && dummy != null, "Missing Incendium scoreboard");
+                    // Armor stands do not populate the player health criterion on tick.
+                    board.getOrCreatePlayerScore(actor, health, true).set(10);
+                    cmd.accept(asActor + "run loot replace entity @s armor.head loot incendium:artifact/patron/scouts_battle_helm");
+                    // The main function's speed branch compares scores on player executors.
+                    cmd.accept(asActor + "run function incendium:item/scouts_battle_helm/update");
+                    cmd.accept(asActor + "run scoreboard players set @s in.scouts_helmet 340");
+                    var helmHolder = net.minecraft.world.scores.ScoreHolder.forNameOnly("$scouts_helmet");
+                    var speedHolder = net.minecraft.world.scores.ScoreHolder.forNameOnly("$speed");
+                    List<Integer> helmScores = new ArrayList<>();
+                    for (int expected : new int[] {350, 0}) {
+                        cmd.accept(asActor + "if entity @s[predicate=incendium:wearing/scouts_battle_helm]"
+                                + " run function incendium:item/scouts_battle_helm/main");
+                        var score = board.getPlayerScoreInfo(actor, helmScore);
+                        var shared = board.getPlayerScoreInfo(helmHolder, dummy);
+                        require(score != null && shared != null && score.value() == expected && shared.value() == expected,
+                                "Incendium scout helm did not advance/wrap to " + expected);
+                        helmScores.add(score.value());
+                    }
+                    var speed = board.getPlayerScoreInfo(speedHolder, dummy);
+                    var head = ((net.minecraft.world.entity.LivingEntity) actor)
+                            .getItemBySlot(net.minecraft.world.entity.EquipmentSlot.HEAD);
+                    var modifiers = head.get(net.minecraft.core.component.DataComponents.ATTRIBUTE_MODIFIERS);
+                    require(speed != null && speed.value() == 10 && modifiers != null && modifiers.modifiers().size() == 4,
+                            "Incendium scout helm speed or modifiers were not set");
+                    data.put("helmScores", helmScores);
+                    data.put("helmSpeed", speed.value());
+                    data.put("helmModifiers", modifiers.modifiers().size());
+                    actor.discard();
+
+                    cmd.accept("summon minecraft:arrow ~ ~ ~ {NoGravity:1b,Tags:[\"td_incverify.arrow\"]}");
+                    cmd.accept("scoreboard players set $loop in.dummy 11");
+                    level.getRandom().setSeed(4717347L);
+                    nether.getRandom().setSeed(4717347L);
+                    cmd.accept("execute as @e[type=arrow,tag=td_incverify.arrow,limit=1] at @s rotated 38 -12"
+                            + " run function incendium:item/multiplex_crossbow/arrow/spawn");
+                    var arrows = entities.apply(nether, "in.multiplex");
+                    require(arrows.size() == 13, "Incendium multiplex produced " + arrows.size() + " arrows");
+                    List<List<Double>> burst = new ArrayList<>();
+                    for (var arrow : arrows) {
+                        var motion = arrow.getDeltaMovement();
+                        require(arrow.getTags().containsAll(List.of("in.checked", "in.ticking_entity", "in.air_toggle", "in.temp_arrow"))
+                                        && arrow.isNoGravity() && arrow.getAirSupply() == 1
+                                        && Math.abs(motion.length() - 1.995) < 0.002,
+                                "Invalid Incendium multiplex arrow state: " + arrow.saveWithoutId(new net.minecraft.nbt.CompoundTag()));
+                        burst.add(List.of(motion.x, motion.y, motion.z, (double) arrow.getYRot(), (double) arrow.getXRot()));
+                        arrow.discard();
+                    }
+                    require(burst.stream().distinct().count() >= 2, "Incendium multiplex lost angular spread");
+                    burst.sort(java.util.Comparator.comparing(Object::toString));
+                    data.put("multiplex", burst);
+                    require(entities.apply(nether, "").size() + entities.apply(level, "").size() == markerCount,
+                            "Incendium left temporary markers after aim, helm and crossbow");
+
+                    cmd.accept("summon minecraft:blaze ~ ~ ~ {NoAI:1b,NoGravity:1b,Tags:[\"td_incverify.boss\",\"in.hovering_inferno\"]}");
+                    var bosses = entities.apply(nether, "td_incverify.boss");
+                    require(bosses.size() == 1, "Incendium audit blaze did not spawn");
+                    cmd.accept("execute as @e[tag=td_incverify.boss,limit=1] at @s run function incendium:hovering_inferno/armor/summon");
+                    var pivots = entities.apply(candidate ? nether : level, "in.pivot");
+                    require(pivots.size() == 1 && pivots.getFirst().position().distanceTo(candidate ? xyz : net.minecraft.world.phys.Vec3.ZERO) < 0.00001,
+                            "Incendium boss pivot did not spawn in the expected location");
+                    var pivot = pivots.getFirst();
+                    cmd.accept("scoreboard players set $shield.pivot in.inferno 37");
+                    cmd.accept("execute as @e[type=marker,tag=in.pivot,limit=1] run function incendium:hovering_inferno/entity");
+                    require(Math.abs(pivot.getYRot() - 37) < 0.00001, "Incendium pivot did not receive the shield yaw");
+                    cmd.accept("execute as @e[tag=in.shield] run function incendium:hovering_inferno/armor/main");
+                    var shields = entities.apply(nether, "in.shield");
+                    require(shields.size() == 4 && entities.apply(nether, "in.inferno_helmet").size() == 1,
+                            "Incendium did not spawn all boss armor entities");
+                    List<List<Double>> shieldPoses = new ArrayList<>();
+                    for (int i = 1; i <= 4; i++) {
+                        var shield = entities.apply(nether, "in.shield" + i).getFirst();
+                        var pos = shield.position().subtract(xyz);
+                        require(Math.abs(pos.y + 1.75) < 0.00001 && Math.abs(Math.hypot(pos.x, pos.z) - 1) < 0.00001,
+                                "Incendium failed to position shield " + i + ": " + pos);
+                        shieldPoses.add(List.of(pos.x, pos.y, pos.z, (double) shield.getYRot(), (double) shield.getXRot()));
+                        shield.discard();
+                    }
+                    data.put("pivotYaw", pivot.getYRot());
+                    data.put("shieldPoses", shieldPoses);
+                    pivot.discard();
+                    bosses.getFirst().discard();
+                    entities.apply(nether, "in.inferno_helmet").forEach(net.minecraft.world.entity.Entity::discard);
+                    require(!nether.getForcedChunks().contains(origin.toLong())
+                                    && level.getForcedChunks().contains(origin.toLong()) == forced,
+                            "Incendium command execution changed an origin ticket");
+                    data.put("overworldOriginIsFull", level.getChunkSource().getChunkNow(0, 0) != null);
+                    data.put("netherOriginIsFull", nether.getChunkSource().getChunkNow(0, 0) != null);
+                    require(!candidate || data.get("overworldOriginWasFull").equals(data.get("overworldOriginIsFull"))
+                            && data.get("netherOriginWasFull").equals(data.get("netherOriginIsFull")),
+                            "The changed functions loaded an origin chunk during their commands");
+                    data.put("status", "passed");
+                    return data;
+                }).get(90, TimeUnit.SECONDS);
+                report.put("incendiumFunctional", checks);
+            } finally {
+                server.submit(() -> nether.setChunkForced(fixtureChunk.x, fixtureChunk.z, false))
+                        .get(90, TimeUnit.SECONDS);
+            }
+        }
