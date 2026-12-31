@@ -73,7 +73,9 @@ public class TerrainDiffusionDensityFunction implements DensityFunction {
         return targetHeight - y;
     }
 
-    private static int orogenyHeight(int x, int z) {
+    private int orogenyHeight(int x, int z) {
+        int recent = LocalTerrainProvider.recentDensityHeight(x, z, terrainProfile);
+        if (recent != Integer.MIN_VALUE) return recent;
         OrogenyWaterTile tile = LocalTerrainProvider.getOrogenyWaterTile(x, z);
         if (tile == null) return Integer.MIN_VALUE;
         short surface = tile.surfaceY[z - tile.minZ][x - tile.minX];

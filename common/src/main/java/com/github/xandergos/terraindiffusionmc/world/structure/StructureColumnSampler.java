@@ -16,6 +16,8 @@ import net.minecraft.world.level.levelgen.RandomState;
 
 /** One structure plan only. A null sampler or height pair requests the native scan. */
 record StructureColumnSampler(TerrainDiffusionDensityFunction density, StructureColumnRules rules) {
+    /** Implemented by the NeoForge TD generator only, never inferred for arbitrary subclasses. */
+    interface DirectColumns {}
     private static final ResourceLocation SETTINGS =
             ResourceLocation.fromNamespaceAndPath("terrain-diffusion-mc", "terrain_diffusion");
     private static final String C2ME_COMPILED =
@@ -26,7 +28,8 @@ record StructureColumnSampler(TerrainDiffusionDensityFunction density, Structure
         if (rivers == null || rivers.version() != 6 || rivers.terrainProfile() != 1 || !rivers.forestEcology()
                 || rivers.seed() != LocalTerrainProvider.getSeed() || rivers.scale() != WorldScaleManager.getCurrentScale()
                 || !(generator instanceof NoiseBasedChunkGenerator noise)
-                || generator.getClass() != NoiseBasedChunkGenerator.class || !noise.generatorSettings().is(SETTINGS))
+                || (generator.getClass() != NoiseBasedChunkGenerator.class && !(generator instanceof DirectColumns))
+                || !noise.generatorSettings().is(SETTINGS))
             return null;
 
         var source = TerrainDiffusionBiomeSources.find(noise.getBiomeSource());

@@ -37,8 +37,18 @@ public final class ChannelTest {
         var region = new RiverService.Region(0, 0, len, len, rr, null, 0, 0, len);
         int centre = 128 * scale + scale / 2;
         short[][] ground = flat(80, 64, 80);
-        var tile = RiverCarver.apply(ground, centre-40, centre-32, scale, y -> y, len, 16,
-                (i,j) -> region);
+        int[] reads = {0, 0};
+        var plan = RiverCarver.plan(ground.length, ground[0].length, centre-40, centre-32, scale,
+                y -> { reads[0]++; return y; }, len, 16, (i,j) -> { reads[1]++; return region; });
+        require(reads[0] == 0 && reads[1] > 0, "plan should read only native drainage");
+        if (cls == 0) {
+            require(plan == null, "empty drainage requested padded terrain");
+            return;
+        }
+        require(plan != null, "missing channel plan");
+        int nativeReads = reads[1];
+        var tile = plan.carve(ground);
+        require(reads[0] > 0 && reads[1] == nativeReads, "carving must not request more regions");
         require(tile != null, "missing reach");
         float max = switch (cls) { case 1 -> 1.5f; case 2 -> 2.5f; default -> 3.5f; };
         float widen = coast == 0 ? 1 : 1 + ((coast == 2 && cls > 1 ? 1.3f : max)-1)
@@ -243,6 +253,7 @@ public final class ChannelTest {
     }
 
     public static void main(String[] args) {
+        section(5, (byte) 0, 0); // Native flow directions without a channel.
         for(int scale=1;scale<=6;scale++) for(byte cls=1;cls<=3;cls++)
             for(int coast=0;coast<=2;coast++) section(scale,cls,coast);
         for(boolean x : new boolean[]{true,false}) for(int sign : new int[]{1,-1})
@@ -252,6 +263,6 @@ public final class ChannelTest {
         levels();
         shallowEdges();
         crossing();
-        System.out.println("54 reference sections, 16 detours and controls, protected water, high/low levels, shallow edges, dry banks and a regional crossing passed");
+        System.out.println("deferred ground, empty drainage, 54 reference sections, 16 detours and controls, protected water, high/low levels, shallow edges, dry banks and a regional crossing passed");
     }
 }

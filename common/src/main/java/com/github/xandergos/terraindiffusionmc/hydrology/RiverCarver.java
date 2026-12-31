@@ -697,12 +697,28 @@ public final class RiverCarver {
      */
     public static OrogenyWaterTile apply(short[][] heightmap, int i1, int j1, int scale,
                                IntUnaryOperator metersToY, int regionSize, int trust, Regions regions) {
+        int height = heightmap.length, width = height == 0 ? 0 : heightmap[0].length;
+        Channels channels = plan(height, width, i1, j1, scale, metersToY, regionSize, trust, regions);
+        return channels == null ? null : channels.carve(heightmap);
+    }
+
+    /** A single-use river raster. The caller supplies the padded ground only for nonempty plans. */
+    @FunctionalInterface
+    public interface Channels {
+        OrogenyWaterTile carve(short[][] heightmap);
+    }
+
+    /**
+     * Collect the same regions in the same order before requesting any block heights.
+     * The score of each river segment depends only on the native drainage network.
+     * With no channel at all, the original carver returned before reading the ground.
+     */
+    public static Channels plan(int H, int W, int i1, int j1, int scale, IntUnaryOperator metersToY,
+                                int regionSize, int trust, Regions regions) {
         // Locate native pixels at the world's actual scale. Use the same physical
         // width for rasterisation, bed depth, bank searches and the seam halo.
         final int channelScale = REFERENCE_SCALE;
         if (!LOGGED_BUILD) { LOGGED_BUILD = true; LOG.info("[Orogeny] lake code build: v30 (river water level from the cross-section, no gorges on steep slopes)"); }
-        final int H = heightmap.length;
-        final int W = H == 0 ? 0 : heightmap[0].length;
         final int n = H * W;
         if (n == 0) return null;
 
@@ -760,6 +776,14 @@ public final class RiverCarver {
         boolean candidate = false;
         for (float value : score) if (value <= 0f) { candidate = true; break; }
         if (!candidate) return null;
+        return heightmap -> carve(heightmap, i1, j1, metersToY, lakes, tile, score, cpx, cpz, cA, wA, zA);
+    }
+
+    private static OrogenyWaterTile carve(short[][] heightmap, int i1, int j1, IntUnaryOperator metersToY,
+                                          LakeMask lakes, OrogenyWaterTile tile, float[] score,
+                                          float[] cpx, float[] cpz, byte[] cA, float[] wA, float[] zA) {
+        final int channelScale = REFERENCE_SCALE;
+        final int H = tile.height, W = tile.width, n = H * W;
         int[] ytop = new int[n];
         for (int r = 0; r < H; r++)
             for (int c = 0; c < W; c++)

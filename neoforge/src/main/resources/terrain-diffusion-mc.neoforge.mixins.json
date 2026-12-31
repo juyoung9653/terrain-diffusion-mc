@@ -5,6 +5,7 @@
   "compatibilityLevel": "JAVA_21",
   "plugin": "com.github.xandergos.terraindiffusionmc.compat.streams.StreamsStructureShieldMixinPlugin",
   "mixins": [
+    "TerrainGeneratorSelectionMixin",
     "FastNoiseBiomePaletteMixin",
     "CubicRiverCurrentSyncMixin",
     "vanillakelp.VanillaKelpNoiseCountAccessor",

@@ -112,6 +112,50 @@ public final class LocalTerrainProvider {
         }
     }
 
+    /**
+     * The density function normally resolves the complete Orogeny tile for the channel
+     * before sampling the ground. Reuse that same live tile for both decisions. A miss
+     * follows the original lookup path, including its inference and admission order.
+     */
+    public static int recentDensityHeight(int x, int z, int profile) {
+        if (!RECENT_TILE_CACHE_ENABLED || REQUEST_TELEMETRY_ENABLED) return Integer.MIN_VALUE;
+        var settings = WorldOrogenyRiverState.settings();
+        if (settings == null || settings.terrainProfile() != profile) return Integer.MIN_VALUE;
+        RecentTile recent = RECENT_TILE.get();
+        if (recent == null) return Integer.MIN_VALUE;
+        int side = TerrainDiffusionConfig.tileSize();
+        CacheKey key = recent.key;
+        if (key.i1 != (z & -side) || key.j1 != (x & -side)
+                || key.i2 - key.i1 != side || key.j2 - key.j1 != side) return Integer.MIN_VALUE;
+        LocalTerrainProvider provider = INSTANCE, bound = BOUND_PROVIDER.get();
+        if (provider == null || (bound != null && bound != provider) || PREVIEW.get() != null
+                || !recent.provider.refersTo(provider) || settings.seed() != provider.seed
+                || settings.scale() != key.scale || WorldScaleManager.getCurrentScale() != key.scale
+                || provider.cacheGeneration != recent.generation || !legacySampling()) return Integer.MIN_VALUE;
+        provider.scope.requireOpen();
+        CacheEntry entry = recent.entry.get();
+        if (entry == null || !entry.valid) return Integer.MIN_VALUE;
+        if ((++recent.hits & 63) == 0) entry.lastAccessed.set(provider.CACHE_CLOCK.incrementAndGet());
+        // Y scans may test one column hundreds of times. Keep only its final boundary.
+        // Replacing the worker's weak tile reference also drops the scalar sample.
+        if (recent.densityProfile == profile && recent.densityX == x && recent.densityZ == z)
+            return recent.densityTop;
+
+        HeightmapData data = entry.data;
+        if (data.width != side || data.height != side || data.heightmap == null) return Integer.MIN_VALUE;
+        OrogenyWaterTile river = data.orogenyWater;
+        if (river != null && !river.contains(x, z)) return Integer.MIN_VALUE;
+        int bed = river == null ? OrogenyWaterTile.NONE : river.surfaceY[z - river.minZ][x - river.minX];
+        int boundary = bed != OrogenyWaterTile.NONE ? bed + 1 : HeightConverter.convertToMinecraftHeight(
+                data.heightmap[z - key.i1][x - key.j1], key.scale, profile);
+        provider.hits.increment();
+        recent.densityX = x;
+        recent.densityZ = z;
+        recent.densityProfile = profile;
+        recent.densityTop = boundary;
+        return boundary;
+    }
+
     // One weak entry per worker: idle threads retain neither old worlds nor evicted tiles.
     private static final ThreadLocal<RecentTile> RECENT_TILE = new ThreadLocal<>();
     private static final ThreadLocal<RecentTile> RECENT_GROUND_TILE = new ThreadLocal<>();
@@ -123,6 +167,7 @@ public final class LocalTerrainProvider {
         final CacheKey key;
         final long generation;
         int hits;
+        int densityX, densityZ, densityProfile = Integer.MIN_VALUE, densityTop;
 
         RecentTile(LocalTerrainProvider provider, CacheEntry entry, CacheKey key, long generation) {
             this.provider = new WeakReference<>(provider);
@@ -938,31 +983,38 @@ public final class LocalTerrainProvider {
         }
         int halo = OROGENY_HALO;
         int i0 = i1 - halo, j0 = j1 - halo;
+        java.util.function.IntUnaryOperator groundY = meters ->
+                HeightConverter.convertToMinecraftHeight((short) meters, scale, settings.terrainProfile()) - 1;
+        int span = tileSize + 2 * halo;
+        Supplier<RiverCarver.Channels> channels = () -> RiverCarver.plan(span, span, i0, j0, scale, groundY,
+                orogenyRivers.regionSize(), orogenyRivers.trust(),
+                (ri, rj) -> orogenyRivers.region(ri, rj, (a, b, c, d) -> pipeline.get(a, b, c, d, true)));
+        RiverCarver.Channels plan;
         HeightmapData data, padded;
         if (scale <= 1) {
-            // The scale-one shoreline outline is shape dependent. Keep its original read order.
+            // Scale one uses a shape-dependent shoreline outline. Preserve its original reads.
             data = handle1x(i1, j1, i2, j2);
             padded = handle1x(i0, j0, i2 + halo, j2 + halo);
+            plan = channels.get();
         } else {
-            // Both get() and the coarse ecology slice must stay on the inference lane.
-            // The detached job sees only copied model output and immutable climate planes.
+            // Keep center, ring and hydrology reads on the same lane and in the same order.
+            // While the worker classifies the center, the lane can also build river regions.
             Supplier<HeightmapData> center = prepareUpsampled(i1, j1, i2, j2, scale, false);
             CompletableFuture<HeightmapData> post = CompletableFuture.supplyAsync(
                     () -> detailTiles.run(center), PostProcessing.WORKER);
             try {
-                padded = detailTiles.run(prepareUpsampled(i0, j0, i2 + halo, j2 + halo, scale, true));
+                Supplier<HeightmapData> ring = prepareUpsampled(i0, j0, i2 + halo, j2 + halo, scale, true);
+                plan = channels.get();
+                padded = plan == null ? null : detailTiles.run(ring);
             } finally {
                 data = post.join();
             }
         }
+        if (plan == null) return data;
         for (int r = 0; r < tileSize; r++) {
             System.arraycopy(data.heightmap[r], 0, padded.heightmap[r + halo], halo, tileSize);
         }
-        java.util.function.IntUnaryOperator groundY = meters ->
-                HeightConverter.convertToMinecraftHeight((short) meters, scale, settings.terrainProfile()) - 1;
-        var tile = RiverCarver.apply(padded.heightmap, i0, j0, scale, groundY,
-                orogenyRivers.regionSize(), orogenyRivers.trust(),
-                (ri, rj) -> orogenyRivers.region(ri, rj, (a, b, c, d) -> pipeline.get(a, b, c, d, true)));
+        var tile = plan.carve(padded.heightmap);
         if (tile == null) return data;
         protectOrogenyHostWater(tile, padded, groundY);
         OrogenyContourBanks.fitRiver(tile, padded.heightmap, groundY);
