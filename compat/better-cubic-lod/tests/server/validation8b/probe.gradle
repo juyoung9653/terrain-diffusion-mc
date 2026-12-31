@@ -1,0 +1,25 @@
+gradle.projectsEvaluated {
+    def target = gradle.rootProject.findProject(':neoforge')
+    if (target == null) return
+    def dir = gradle.rootProject.findProperty('tdStructureProbeDir')
+    if (!dir) throw new GradleException('Missing prepared density fixture')
+    target.sourceSets.main.java.srcDir(new File(gradle.rootProject.rootDir,'build/cubic-bench/validation8b/java'))
+    if (gradle.rootProject.findProperty('tdCubicExtras')=='true') {
+        target.sourceSets.main.java.srcDir(new File(gradle.rootProject.rootDir,'build/cubic-bench/validation8b/cubes'))
+        target.dependencies.add('compileOnly',target.files(new File(gradle.rootProject.rootDir,
+                    'build/cubic-bench/ready8/bettercubiclod-1.0.7-td5-experimental.jar')))
+        target.dependencies.add('compileOnly',target.files(new File(gradle.rootProject.rootDir,
+                    'build/cubic-bench/bcc/bettercubicchunks-neoforge-1.21.1-0.1.10.jar')))
+    }
+    target.extensions.getByName('neoForge').runs.named('server') {
+        gameDirectory = target.file(dir)
+    }
+    target.tasks.named('runServer') {
+        args 'nogui'
+        maxHeapSize='10G'
+        systemProperty 'td.cubic.bench','true'
+        systemProperty 'td.surface.only',gradle.rootProject.findProperty('tdSurfaceOnly') ?: 'false'
+        if (gradle.rootProject.findProperty('tdCubicExtras')=='true')
+            systemProperty 'bcc.positionPacking','VANILLA'
+    }
+}

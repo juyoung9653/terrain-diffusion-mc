@@ -1,0 +1,17 @@
+{
+  "replace": false,
+  "values": [
+    "bettercubiclod:terrain_diffusion_scale_1",
+    "bettercubiclod:terrain_diffusion_scale_2",
+    "bettercubiclod:terrain_diffusion_scale_3",
+    "bettercubiclod:terrain_diffusion_scale_4",
+    "bettercubiclod:terrain_diffusion_scale_5",
+    "bettercubiclod:terrain_diffusion_scale_6",
+    "bettercubiclod:underground_scale_1",
+    "bettercubiclod:underground_scale_2",
+    "bettercubiclod:underground_scale_3",
+    "bettercubiclod:underground_scale_4",
+    "bettercubiclod:underground_scale_5",
+    "bettercubiclod:underground_scale_6"
+  ]
+}

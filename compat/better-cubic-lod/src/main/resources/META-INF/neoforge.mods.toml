@@ -1,0 +1,40 @@
+modLoader = "javafml"
+loaderVersion = "[4,)"
+license = "All Rights Reserved"
+
+[[mods]]
+modId = "bettercubiclod"
+version = "${version}"
+displayName = "Better Cubic LOD"
+description = '''Requires Better Cubic Chunks. Adds cubic streaming for new Terrain Diffusion worlds, vertical distance settings and Voxy support.'''
+
+[[mixins]]
+config = "bettercubiclod.mixins.json"
+
+[[dependencies.bettercubiclod]]
+modId = "neoforge"
+type = "required"
+versionRange = "[21.1.264,21.2)"
+ordering = "NONE"
+side = "CLIENT"
+
+[[dependencies.bettercubiclod]]
+modId = "minecraft"
+type = "required"
+versionRange = "[1.21.1,1.21.2)"
+ordering = "NONE"
+side = "CLIENT"
+
+[[dependencies.bettercubiclod]]
+modId = "bettercubicchunks"
+type = "required"
+versionRange = "[0.1.10,0.1.11)"
+ordering = "AFTER"
+side = "BOTH"
+
+[[dependencies.bettercubiclod]]
+modId = "terrain_diffusion_mc"
+type = "required"
+versionRange = "[2.3.0,)"
+ordering = "AFTER"
+side = "BOTH"

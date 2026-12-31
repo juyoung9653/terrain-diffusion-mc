@@ -1,0 +1,10 @@
+{
+  "bettercubiclod.configuration.title": "Better Cubic LOD Settings",
+  "bettercubiclod.configuration.defaultCubic": "Cubic chunks for new worlds",
+  "bettercubiclod.configuration.defaultCubic.tooltip": "Preselect Terrain Diffusion and save new Terrain Diffusion worlds as cubes. Turn off or choose another preset to use normal storage. Existing worlds are unchanged.",
+  "bettercubiclod.configuration.vertical": "%s blocks up and down (%s cubes)",
+  "bettercubiclod.configuration.vertical.tooltip": "Load and draw this far above and below you in cubic worlds. One cube is 16 blocks. Multiplayer servers may impose a lower limit.",
+  "bettercubiclod.configuration.horizontal": "Horizontal distance follows the video settings.",
+  "bettercubiclod.configuration.voxyBridge": "Send cubes to Voxy",
+  "bettercubiclod.configuration.voxyBridge.tooltip": "Update distant terrain in Voxy with cubes received from the server. Only works with Voxy installed."
+}

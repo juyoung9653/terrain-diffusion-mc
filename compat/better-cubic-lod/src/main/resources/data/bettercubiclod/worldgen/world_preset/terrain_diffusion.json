@@ -1,0 +1,42 @@
+{
+  "dimensions": {
+    "minecraft:overworld": {
+      "type": "bettercubiclod:terrain_diffusion_scale_2",
+      "generator": {
+        "type": "minecraft:noise",
+        "settings": "terrain-diffusion-mc:terrain_diffusion",
+        "biome_source": {
+          "type": "terrain-diffusion-mc:terrain_diffusion",
+          "biome_profile": 2
+        }
+      }
+    },
+    "minecraft:the_nether": {
+      "type": "minecraft:the_nether",
+      "generator": {
+        "type": "minecraft:noise",
+        "settings": "minecraft:nether",
+        "biome_source": {
+          "type": "minecraft:multi_noise",
+          "preset": "minecraft:nether"
+        }
+      }
+    },
+    "minecraft:the_end": {
+      "type": "minecraft:the_end",
+      "generator": {
+        "type": "minecraft:noise",
+        "settings": "minecraft:end",
+        "biome_source": {
+          "type": "minecraft:the_end"
+        }
+      }
+    }
+  },
+  "neoforge:conditions": [
+    {
+      "type": "neoforge:mod_loaded",
+      "modid": "terrain_diffusion_mc"
+    }
+  ]
+}
