@@ -22,6 +22,9 @@ import java.util.Comparator;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.function.Supplier;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
@@ -39,6 +42,15 @@ public final class LocalTerrainProvider {
     private static final float NATIVE_RESOLUTION = WorldPipelineModelConfig.nativeResolution();
     private static final int OROGENY_HALO = 64 + 96 + 32; // Carving, route search and dry shoulders.
     private RiverService orogenyRivers;
+    private final ElevationDetail.NoiseTiles detailTiles = new ElevationDetail.NoiseTiles();
+
+    // One inference lane can own at most one detached center. Drain it before publishing
+    // the river tile, closing the provider, or admitting the next seed barrier.
+    private static final class PostProcessing {
+        static final ThreadPoolExecutor WORKER = new ThreadPoolExecutor(0, 1, 30,
+                java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.ArrayBlockingQueue<>(1),
+                Thread.ofPlatform().daemon().name("terrain-diffusion-post").factory());
+    }
 
     public static final class HeightmapData {
         public final short[][] heightmap;
@@ -609,6 +621,7 @@ public final class LocalTerrainProvider {
             GROUND_CACHE.clear();
             partialCache.clear();
             coldEcologyCache.clear();
+            detailTiles.clear();
             referenceCache.clear();
             focus.reset();
             offeredFocus = warmedReference = null;
@@ -908,12 +921,14 @@ public final class LocalTerrainProvider {
         return getInstance().fetchHeightmap(top, left, top + tileSize, left + tileSize);
     }
 
-    private HeightmapData planOrogenyRivers(HeightmapData data, int i1, int j1, int i2, int j2, int scale) {
+    private HeightmapData generateCompleteTile(int i1, int j1, int i2, int j2, int scale) {
         var settings = WorldOrogenyRiverState.settings();
         int tileSize = TerrainDiffusionConfig.tileSize();
         if (settings == null || settings.seed() != seed || settings.scale() != scale
                 || i2 - i1 != tileSize || j2 - j1 != tileSize
-                || Math.floorMod(i1, tileSize) != 0 || Math.floorMod(j1, tileSize) != 0) return data;
+                || Math.floorMod(i1, tileSize) != 0 || Math.floorMod(j1, tileSize) != 0)
+            return scale <= 1 ? handle1x(i1, j1, i2, j2) : handleUpsampled(i1, j1, i2, j2, scale);
+
         if (orogenyRivers == null) {
             // Discharge thresholds affect channel size too. Only the map coordinates and
             // terrain sampling follow the world scale, not the channel classification.
@@ -923,9 +938,23 @@ public final class LocalTerrainProvider {
         }
         int halo = OROGENY_HALO;
         int i0 = i1 - halo, j0 = j1 - halo;
-        HeightmapData padded = scale <= 1
-                ? handle1x(i0, j0, i2 + halo, j2 + halo)
-                : handleUpsampled(i0, j0, i2 + halo, j2 + halo, scale);
+        HeightmapData data, padded;
+        if (scale <= 1) {
+            // The scale-one shoreline outline is shape dependent. Keep its original read order.
+            data = handle1x(i1, j1, i2, j2);
+            padded = handle1x(i0, j0, i2 + halo, j2 + halo);
+        } else {
+            // Both get() and the coarse ecology slice must stay on the inference lane.
+            // The detached job sees only copied model output and immutable climate planes.
+            Supplier<HeightmapData> center = prepareUpsampled(i1, j1, i2, j2, scale, false);
+            CompletableFuture<HeightmapData> post = CompletableFuture.supplyAsync(
+                    () -> detailTiles.run(center), PostProcessing.WORKER);
+            try {
+                padded = detailTiles.run(prepareUpsampled(i0, j0, i2 + halo, j2 + halo, scale, true));
+            } finally {
+                data = post.join();
+            }
+        }
         for (int r = 0; r < tileSize; r++) {
             System.arraycopy(data.heightmap[r], 0, padded.heightmap[r + halo], halo, tileSize);
         }
@@ -980,10 +1009,7 @@ public final class LocalTerrainProvider {
                     try {
                         long started = System.nanoTime();
                         long before = pipeline.getTotalComputedWindowCount();
-                        HeightmapData data = scale <= 1
-                                ? handle1x(i1, j1, i2, j2)
-                                : handleUpsampled(i1, j1, i2, j2, scale);
-                        data = planOrogenyRivers(data, i1, j1, i2, j2, scale);
+                        HeightmapData data = generateCompleteTile(i1, j1, i2, j2, scale);
                         prepareEcology(data);
                         long windows = pipeline.getTotalComputedWindowCount() - before;
                         long elapsed = System.nanoTime() - started;
@@ -1520,49 +1546,47 @@ public final class LocalTerrainProvider {
     // =========================================================================
 
     private HeightmapData handleUpsampled(int i1, int j1, int i2, int j2, int scale) {
-        int H = i2 - i1, W = j2 - j1;
-        float pixelSizeM = NATIVE_RESOLUTION / scale;
+        return prepareUpsampled(i1, j1, i2, j2, scale, false).get();
+    }
 
-        // Convert block coords to native pixel coords
-        int i1n = Math.floorDiv(i1, scale);
-        int j1n = Math.floorDiv(j1, scale);
-        int i2n = -Math.floorDiv(-i2, scale);
-        int j2n = -Math.floorDiv(-j2, scale);
-
+    private Supplier<HeightmapData> prepareUpsampled(int i1, int j1, int i2, int j2, int scale,
+                                                     boolean riverOnly) {
+        int i1n = Math.floorDiv(i1, scale), j1n = Math.floorDiv(j1, scale);
+        int i2n = -Math.floorDiv(-i2, scale), j2n = -Math.floorDiv(-j2, scale);
         // The expanded read supplies both the normal bilinear padding and the
         // globally addressed Terralith context halo in one pipeline request.
-        int i1p = i1n - 2, j1p = j1n - 2;
-        int i2p = i2n + 2, j2p = j2n + 2;
-        int nH = i2p - i1p, nW = j2p - j1p;
         int haloNative = (int) Math.ceil((MacroBiomeContext.CONTEXT_PAD + 2f) / scale) + 2;
         int macroI0 = i1n - haloNative, macroJ0 = j1n - haloNative;
         int macroI2 = i2n + haloNative, macroJ2 = j2n + haloNative;
         int macroH = macroI2 - macroI0, macroW = macroJ2 - macroJ0;
+        // Preserve the model read sequence even when only river heights are consumed.
         float[][] macro = pipeline.get(macroI0, macroJ0, macroI2, macroJ2, true);
-        float[] elevNativeFlat = cropFlat(macro[0], i1p - macroI0, j1p - macroJ0, nH, nW, macroH, macroW);
-        float[] climateNativeFlat = cropClimate(macro[1], macroH, macroW, i1p - macroI0, j1p - macroJ0, nH, nW);
-
-        // Bilinear upsample elevation: (nH, nW) → (nH*scale, nW*scale)
-        // Crop offsets in the upsampled array
-        int padUp   = 2 * scale;
-        int offsetI = i1 - i1n * scale;
-        int offsetJ = j1 - j1n * scale;
-        int cropI1  = padUp + offsetI;
-        int cropJ1  = padUp + offsetJ;
-
-        float[] elevPadded = ExactTerrainSampling.resizeCrop(elevNativeFlat, 0, 0, nH, nW,
-                0, 0, nH, nW, scale, cropI1 - 1, cropJ1 - 1, H + 2, W + 2);
-        float[] elevSmooth = cropFlat(elevPadded, 1, 1, H, W, H + 2, W + 2);
-
-        // Upsample climate (4, nH, nW) → (4, H, W)
-        float[] climate = upsampleClimate(climateNativeFlat, nH, nW, cropI1, cropJ1, H, W, scale);
-
-        float[] elevOut = addElevationNoise(elevSmooth, elevPadded, i1, j1, H, W, pixelSizeM);
-
-        BiomeClassifier.TerralithContext terralithContext = MacroBiomeContext.build(macro[0], macro[1],
-                macroI0, macroJ0, macroH, macroW, scale, pixelSizeM, i1, j1, H, W, seed, naturalTerrainProfile >= 2);
-        return classifyWithEcology(elevOut, elevSmooth, elevPadded, climate, terralithContext,
-                i1, j1, H, W, scale, pixelSizeM);
+        BroadEcologyClimate broad = pipeline.getBroadEcologyClimate(i1, j1, i2, j2, scale);
+        return () -> {
+            int h = i2 - i1, w = j2 - j1;
+            float meters = NATIVE_RESOLUTION / scale;
+            int pi = i1n - 2, pj = j1n - 2, ph = i2n - i1n + 4, pw = j2n - j1n + 4;
+            // Retain the exact original resize frame. Even the center of a larger window
+            // can have different rounding, so its wetland levels must be computed separately.
+            float[] padded = ExactTerrainSampling.resizeCrop(macro[0], macroI0, macroJ0, macroH, macroW,
+                    pi, pj, ph, pw, scale, i1 - 1, j1 - 1, h + 2, w + 2);
+            float[] smooth = cropFlat(padded, 1, 1, h, w, h + 2, w + 2);
+            float[] ground = addElevationNoise(smooth, padded, i1, j1, h, w, meters);
+            if (riverOnly) {
+                // RiverCarver and host-water protection consume only heights and wetland water.
+                HeightmapData terrain = new HeightmapData(toHeights(ground, h, w), null, w, h);
+                if (naturalTerrainProfile == 0) return terrain;
+                ShoreContext shore = MacroBiomeContext.terrain(macro[0], macroI0, macroJ0, macroH, macroW,
+                        scale, meters, i1, j1, h, w, seed, naturalTerrainProfile >= 2);
+                return finishEcology(terrain, smooth, padded, BiomeClassifier.computeSlopeRatio(padded, h, w, meters),
+                        shore, i1, j1, scale, meters, broad, true);
+            }
+            float[] nativeClimate = cropClimate(macro[1], macroH, macroW, pi - macroI0, pj - macroJ0, ph, pw);
+            float[] climate = upsampleClimate(nativeClimate, ph, pw, i1 - pi * scale, j1 - pj * scale, h, w, scale);
+            var context = MacroBiomeContext.build(macro[0], macro[1], macroI0, macroJ0, macroH, macroW,
+                    scale, meters, i1, j1, h, w, seed, naturalTerrainProfile >= 2);
+            return classifyWithEcology(ground, smooth, padded, climate, context, i1, j1, h, w, scale, meters, broad);
+        };
     }
 
     // =========================================================================
@@ -1572,18 +1596,31 @@ public final class LocalTerrainProvider {
     private HeightmapData classifyWithEcology(float[] ground, float[] elevation, float[] padded, float[] climate,
                                               BiomeClassifier.TerralithContext context, int i, int j,
                                               int h, int w, int scale, float meters) {
+        return classifyWithEcology(ground, elevation, padded, climate, context, i, j, h, w, scale, meters,
+                pipeline.getBroadEcologyClimate(i, j, i + h, j + w, scale));
+    }
+
+    private HeightmapData classifyWithEcology(float[] ground, float[] elevation, float[] padded, float[] climate,
+                                              BiomeClassifier.TerralithContext context, int i, int j,
+                                              int h, int w, int scale, float meters, BroadEcologyClimate broad) {
         float[] slopes = BiomeClassifier.computeSlopeRatio(padded, h, w, meters);
         short[] terralith = new short[h * w];
         short[] biomes = BiomeClassifier.classifyWithSlopes(elevation, climate, i, j, slopes, h, w, meters, terralith, context);
-        return withEcology(buildHeightmapData(ground, biomes, terralith, h, w), elevation, padded, slopes,
-                context.shore(), i, j, scale, meters);
+        return finishEcology(buildHeightmapData(ground, biomes, terralith, h, w), elevation, padded, slopes,
+                context.shore(), i, j, scale, meters, broad, false);
     }
 
     private HeightmapData withEcology(HeightmapData data, float[] elevation, float[] paddedElevation, float[] slopes,
                                       ShoreContext shore, int i0, int j0, int scale, float metersPerBlock) {
-        int h = data.height, w = data.width, n = h * w;
-        BroadEcologyClimate climate = pipeline.getBroadEcologyClimate(i0, j0, i0 + h, j0 + w, scale);
-        float[] snowRetention = EcologyClassifier.snowRetention(paddedElevation, h, w, metersPerBlock);
+        BroadEcologyClimate climate = pipeline.getBroadEcologyClimate(i0, j0, i0 + data.height, j0 + data.width, scale);
+        return finishEcology(data, elevation, paddedElevation, slopes, shore, i0, j0, scale, metersPerBlock, climate, false);
+    }
+
+    private HeightmapData finishEcology(HeightmapData data, float[] elevation, float[] paddedElevation, float[] slopes,
+                                      ShoreContext shore, int i0, int j0, int scale, float metersPerBlock,
+                                      BroadEcologyClimate climate, boolean riverOnly) {
+        int h = data.height, w = data.width, n = riverOnly ? 0 : h * w;
+        float[] snowRetention = riverOnly ? null : EcologyClassifier.snowRetention(paddedElevation, h, w, metersPerBlock);
         var settings = previewOwner == null ? WorldOrogenyRiverState.settings() : null;
         boolean regional = settings != null && settings.seed() == seed && settings.scale() == scale;
         short[] biomes = new short[n], terrain = new short[n];
@@ -1592,6 +1629,7 @@ public final class LocalTerrainProvider {
         short[][] wetlandWater = null;
         for (int r = 0; r < h; r++) for (int c = 0; c < w; c++) {
             int index = r * w + c, x = j0 + c, z = i0 + r;
+            if (riverOnly && WetlandTerrain.unshaped(shore, index)) continue;
             var broad = climate.sample(x, z);
             var selection = regional ? EcologyClassifier.selectRegional(x, z, elevation[index], slopes[index],
                     broad.temperature(), broad.precipitation(), broad.elevation(),
@@ -1603,11 +1641,13 @@ public final class LocalTerrainProvider {
                     shore.waterDistanceBlocks(index), shore.openWaterFraction(index), shore.reliefSlope(index),
                     shore.valleyPotential(index), shore.marinePotential(index), shore.alpineRelief(index));
             var sample = selection.sample();
-            biomes[index] = (short) sample.biomeId(); terrain[index] = selection.terrainBiomeId();
-            cover[index] = sample.treeCover(); temperature[index] = sample.temperature();
-            moisture[index] = sample.moisture();
-            openWater[index] = shore.openWaterFraction(index);
-            wetness[index] = sample.wetness(); marine[index] = sample.marineInfluence();
+            if (!riverOnly) {
+                biomes[index] = (short) sample.biomeId(); terrain[index] = selection.terrainBiomeId();
+                cover[index] = sample.treeCover(); temperature[index] = sample.temperature();
+                moisture[index] = sample.moisture();
+                openWater[index] = shore.openWaterFraction(index);
+                wetness[index] = sample.wetness(); marine[index] = sample.marineInfluence();
+            }
             if (naturalTerrainProfile == 0) continue;
             short original = data.heightmap[r][c];
             // Existing ocean profiles are untouched: the wetland policy admits only land.
@@ -1621,7 +1661,7 @@ public final class LocalTerrainProvider {
             }
         }
         return new HeightmapData(data.heightmap, data.biomeIds, data.terralithBiomeIds,
-                new EcologyData(w, h, biomes, terrain, cover, temperature, moisture, slopes,
+                riverOnly ? null : new EcologyData(w, h, biomes, terrain, cover, temperature, moisture, slopes,
                         snowRetention, openWater, wetness, marine), wetlandWater, w, h);
     }
 

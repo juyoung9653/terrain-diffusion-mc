@@ -256,7 +256,7 @@ public final class RiverMap {
         float[] guide = new float[n];
         for (int r = 0; r < H; r++)
             for (int c = 0; c < W; c++) guide[r * W + c] = GUIDE_SCALE * GUIDE.GetNoise(j0 + c, i0 + r);
-        DrainageNetwork net = DrainageNetwork.compute(routing, runoff, H, W, 0f, true, null, i0, j0, guide);
+        DrainageNetwork net = DrainageNetwork.forRivers(routing, H, W, null, i0, j0, guide);
         boolean[] lake = new boolean[n];
         boolean[] seen = new boolean[n];
         int[] stack = new int[n];
@@ -287,7 +287,7 @@ public final class RiverMap {
                 if (!sinks[pit]) { sinks[pit] = true; spill[pit] = net.filled[pit]; added = true; }
             }
             if (!added) break;
-            net = DrainageNetwork.compute(routing, runoff, H, W, 0f, true, sinks, i0, j0, guide);
+            net = DrainageNetwork.forRivers(routing, H, W, sinks, i0, j0, guide);
         }
         // --- which basins hold lakes (Dec 18): closed basins in dry country become sinks with a terminal lake (or a dry
         // playa); outlets are cut through the rims of overflowing basins that wouldn't hold a lake in such a landscape
@@ -307,7 +307,7 @@ public final class RiverMap {
                 }
                 changed = true;
             }
-            if (changed) net = DrainageNetwork.compute(routing, runoff, H, W, 0f, true, sinks, i0, j0, guide);
+            if (changed) net = DrainageNetwork.forRivers(routing, H, W, sinks, i0, j0, guide);
         }
         float[] q = net.limitedDischarge(runoff, p.flowSteps);
         byte[] out = new byte[n];
@@ -552,7 +552,13 @@ public final class RiverMap {
                 float f = Float.intBitsToFloat((int) top[0]);
                 if (f > fill[b]) continue;
                 int br = b / bw, bc = b % bw;
-                if (band[(br / s) * pw + bc / s] == 2 && up[br][bc] < level) hold = Math.min(hold, f);
+                // Each child is queued at max(parent, ground), so the first eligible
+                // block has the minimum possible rim. Later blocks cannot lower it.
+                if (f - BLOCK_RIM_FREEBOARD >= level) break;
+                if (band[(br / s) * pw + bc / s] == 2 && up[br][bc] < level) {
+                    hold = f;
+                    break;
+                }
                 for (int d = 0; d < 4; d++) {
                     int rr = br + (d == 0 ? -1 : d == 1 ? 1 : 0), cc = bc + (d == 2 ? -1 : d == 3 ? 1 : 0);
                     if (rr < 0 || cc < 0 || rr >= bh || cc >= bw || band[(rr / s) * pw + cc / s] == 0) continue;
@@ -833,13 +839,7 @@ public final class RiverMap {
         java.util.Arrays.fill(seen, false);
         boolean any = false;
         boolean[] inComp = new boolean[n];
-        // Water reaching each pixel in a year (mm x pixels): the runoff of everything upstream of it.
-        float[] wet = new float[n];
-        for (int i = 0; i < n; i++) {
-            float t = climate != null ? climate[i] : 10f, pr = climate != null ? Math.max(0f, climate[2 * n + i]) : 800f;
-            wet[i] = runoffDepth(pr, pet(t));
-        }
-        float[] inflowAcc = net.limitedDischarge(wet, p.flowSteps);
+        float[] inflowAcc = null;
         for (int s = 0; s < n; s++) {
             if (seen[s] || !net.inDepression[s] || elev[s] <= 0f) continue;
             int count = collectDepression(net, elev, s, H, W, seen, stack, members);
@@ -852,7 +852,6 @@ public final class RiverMap {
                 meanT += climate != null ? climate[i] : 10f;
                 meanP += climate != null ? Math.max(0f, climate[2 * n + i]) : 800f;
                 level = Math.max(level, net.filled[i]);
-                inflow = Math.max(inflow, inflowAcc[i]);   // the basin's outflow pixel gathers all of it
                 if (routing[i] < routing[pit] || (routing[i] == routing[pit] && i < pit)) pit = i;
             }
             meanElev /= count;
@@ -860,6 +859,18 @@ public final class RiverMap {
             meanP /= count;
             int minArea = meanElev > 1200f ? Math.max(30, p.lakeMinArea / 4) : p.lakeMinArea;
             if (count < minArea || count > p.lakeMaxArea || maxDepth < p.lakeMinDepth) continue;   // not a lake anyway
+            // Skip the second full rainfall accumulation when no depression can hold a lake.
+            // This network is immutable while the next routing surface is being prepared.
+            if (inflowAcc == null) {
+                float[] wet = new float[n];
+                for (int i = 0; i < n; i++) {
+                    float t = climate != null ? climate[i] : 10f;
+                    float pr = climate != null ? Math.max(0f, climate[2 * n + i]) : 800f;
+                    wet[i] = runoffDepth(pr, pet(t));
+                }
+                inflowAcc = net.limitedDischarge(wet, p.flowSteps);
+            }
+            for (int k = 0; k < count; k++) inflow = Math.max(inflow, inflowAcc[members[k]]);
             // Water balance: the lake that the inflow can keep against evaporation (net of the rain on it). If that is
             // smaller than the basin, the basin never overflows: a closed basin with a terminal lake of that size (the
             // Great Salt Lake), or in a desert a dry playa (salt flats) on its floor; no river leaves it.

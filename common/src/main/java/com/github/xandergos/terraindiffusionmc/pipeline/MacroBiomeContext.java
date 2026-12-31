@@ -86,15 +86,21 @@ final class MacroBiomeContext {
             smooth[r * fieldW + c] = sampleWorld(elevation, 0, nativeI0, nativeJ0, nativeH, nativeW,
                     scale, fieldI0 + r, fieldJ0 + c);
 
-        int[] oceanDistance = coastDistance(smooth, fieldH, fieldW, height, width);
-        int[] waterArea = waterArea(smooth, fieldH, fieldW);
-        int[] marineDistance = marineDistances(smooth, waterArea, fieldH, fieldW, physicalPixelSize);
+        // Every coast and marine path starts at a negative cell inside this very
+        // field. A dry field cannot admit either kind of path, even at its edges.
+        boolean hasWater = false;
+        for (float value : smooth) if (value < 0) { hasWater = true; break; }
+        int[] oceanDistance = hasWater ? coastDistance(smooth, fieldH, fieldW, height, width) : null;
+        int[] marineDistance = hasWater ? marineDistances(smooth, waterArea(smooth, fieldH, fieldW),
+                fieldH, fieldW, physicalPixelSize) : null;
         // Habitat follows a valley floor, not individual block-scale bumps.
         // Keep this field separate: coast distance, climate anchors and terrain
         // continue to use the original samples. The global halo keeps tile overlaps exact.
         float[] habitat = habitatHeights(smooth, fieldH, fieldW);
         int n = height * width;
-        float[] e = new float[n], slope = new float[n], temp = new float[n], precip = new float[n], cv = new float[n];
+        int labels = terrainOnly ? 0 : n;
+        float[] e = new float[labels], slope = new float[labels], temp = new float[labels];
+        float[] precip = new float[labels], cv = new float[labels];
         boolean[] coast = new boolean[n];
         float[] distance = new float[n], open = new float[n], relief = new float[n], valley = new float[n];
         float[] marine = new float[n];
@@ -115,7 +121,7 @@ final class MacroBiomeContext {
                 cv[out] = anchor.cv;
             }
             int local = out;
-            coast[out] = oceanDistance[local] <= COAST_BLOCKS * COAST_BLOCKS;
+            coast[out] = hasWater && oceanDistance[local] <= COAST_BLOCKS * COAST_BLOCKS;
             // The bounded distance transform is exact only within the coast radius.
             distance[out] = coast[out] ? (float) Math.sqrt(oceanDistance[local]) : Float.POSITIVE_INFINITY;
             // The same global halo is used on both sides of a tile border. Opposite
@@ -132,8 +138,8 @@ final class MacroBiomeContext {
             }
             float habitatSlope = habitatSlope(habitat, fieldW, center, physicalPixelSize);
             valley[out] = WetlandEcology.inlandPotential(habitatSlope, crossValley);
-            marine[out] = marinePotential(habitat, fieldW, center, marineDistance,
-                    physicalPixelSize);
+            if (hasWater)
+                marine[out] = marinePotential(habitat, fieldW, center, marineDistance, physicalPixelSize);
             if (!coast[out]) continue;
             int wet = 0;
             float lo = Float.POSITIVE_INFINITY, hi = Float.NEGATIVE_INFINITY;
@@ -170,13 +176,19 @@ final class MacroBiomeContext {
         }
         // Shore/climate admission uses smooth terrain.  Water containment must
         // instead see the exact post-detail density floor at every scale.
-        // The existing 288-block halo leaves one cell for Sobel detail and the
-        // full warped wetland envelope plus its five-block dry-bank distance.
+        // Marine exposure needs the full 288 blocks. A warped basin reads only
+        // 160 + 8 + 16, plus one Sobel cell before adding elevation detail.
         boolean applyDetail = scale > 1 || ElevationDetail.atNativeResolution();
-        float[] wetlandGround = applyDetail ? ElevationDetail.interior(smooth, fieldH, fieldW,
-                fieldI0, fieldJ0, physicalPixelSize, physicalPixelSize * scale, worldSeed) : smooth;
-        int trim = applyDetail ? 1 : 0;
-        int wetlandPad = CONTEXT_PAD - trim, wetlandH = fieldH - 2 * trim, wetlandW = fieldW - 2 * trim;
+        int wetlandPad = WetlandTerrain.WARPED_HALO;
+        int wetlandH = height + 2 * wetlandPad, wetlandW = width + 2 * wetlandPad;
+        int border = applyDetail ? 1 : 0;
+        int trim = CONTEXT_PAD - wetlandPad - border;
+        int cropH = wetlandH + 2 * border, cropW = wetlandW + 2 * border;
+        float[] local = new float[cropH * cropW];
+        for (int r = 0; r < cropH; r++)
+            System.arraycopy(smooth, (r + trim) * fieldW + trim, local, r * cropW, cropW);
+        float[] wetlandGround = applyDetail ? ElevationDetail.interior(local, cropH, cropW,
+                fieldI0 + trim, fieldJ0 + trim, physicalPixelSize, physicalPixelSize * scale, worldSeed) : local;
         return new BiomeClassifier.TerralithContext(e, slope, temp, precip, cv, coast,
                 new ShoreContext(distance, open, relief, valley, marine,
                         inlandAlpine ? alpineRelief(smooth, fieldW, i0, j0, height, width, scale, physicalPixelSize) : null,

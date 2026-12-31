@@ -77,6 +77,17 @@ public final class DrainageNetwork {
     public static DrainageNetwork compute(float[] elev, float[] runoff, int height, int width,
                                           float seaLevel, boolean edgesAreOutlets, boolean[] sinks, int i0, int j0,
                                           float[] guide) {
+        return flood(elev, runoff, height, width, seaLevel, edgesAreOutlets, sinks, i0, j0, guide);
+    }
+
+    /** Only the bounded accumulation is used for river maps. Keep the public full-network path intact. */
+    static DrainageNetwork forRivers(float[] elev, int height, int width, boolean[] sinks,
+                                    int i0, int j0, float[] guide) {
+        return flood(elev, null, height, width, 0f, true, sinks, i0, j0, guide);
+    }
+
+    private static DrainageNetwork flood(float[] elev, float[] runoff, int height, int width, float seaLevel,
+                                         boolean edgesAreOutlets, boolean[] sinks, int i0, int j0, float[] guide) {
         final int n = height * width;
         float[] filled = new float[n];
         int[] downstream = new int[n];
@@ -139,6 +150,8 @@ public final class DrainageNetwork {
 
         if (i0 != Integer.MIN_VALUE) route(filled, dep, downstream, order, popped, height, width, i0, j0, guide);
 
+        if (runoff == null) return new DrainageNetwork(height, width, downstream, null, filled, dep);
+
         // Cells were popped in non-decreasing filled order and every cell is popped after its
         // downstream cell, so walking the pop order backwards visits all upstream cells first.
         float[] discharge = new float[n];
@@ -191,7 +204,10 @@ public final class DrainageNetwork {
                 if (r1 < 0 || r1 >= H || c1 < 0 || c1 >= W || r2 < 0 || r2 >= H || c2 < 0 || c2 >= W) continue;
                 float e1 = filled[r1 * W + c1], e2 = filled[r2 * W + c2];
                 float s1 = e0 - e1, s2 = e1 - e2;
-                float a = (float) Math.atan2(s2, s1), sl;
+                // Outside the 45-degree facet the angle is clamped. Preserve atan2 on the
+                // interior, signed-zero boundary and exceptional cases, with the original float rounding.
+                float a = s2 < 0f ? 0f : s2 > 0f && s2 >= s1 ? (float) (Math.PI / 4)
+                        : (float) Math.atan2(s2, s1), sl;
                 if (a <= 0f) { a = 0f; sl = s1; }
                 else if (a >= (float) (Math.PI / 4)) { a = (float) (Math.PI / 4); sl = (e0 - e2) / DIAG; }
                 else sl = (float) Math.sqrt(s1 * s1 + s2 * s2);
@@ -255,7 +271,9 @@ public final class DrainageNetwork {
         // down, for k = 1, 2, 4 ...; the cells k to 2k - 1 steps up are those less than k up from a cell k steps up.
         int m = steps + 1;   // cells 0 .. steps steps upstream
         float[] sum = base, out = null;
-        int[] jump = downstream.clone();
+        int[] jump = downstream;
+        int[] spare = null;
+        float[] buffer = null;
         while (true) {
             if ((m & 1) != 0) {
                 if (out == null) out = sum.clone();
@@ -268,13 +286,16 @@ public final class DrainageNetwork {
             }
             m >>= 1;
             if (m == 0) return out;
-            float[] twice = sum.clone();
-            int[] far = new int[n];
+            float[] twice = buffer == null ? new float[n] : buffer;
+            System.arraycopy(sum, 0, twice, 0, n);
+            int[] far = spare == null ? new int[n] : spare;
             for (int i = 0; i < n; i++) {
                 int d = jump[i];
                 if (d >= 0) twice[d] += sum[i];
                 far[i] = d >= 0 ? jump[d] : -1;
             }
+            buffer = sum;
+            spare = jump == downstream ? null : jump;
             sum = twice;
             jump = far;
         }

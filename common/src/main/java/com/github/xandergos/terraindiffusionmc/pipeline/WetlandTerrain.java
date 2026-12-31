@@ -23,6 +23,8 @@ public final class WetlandTerrain {
     private static final int BOUNDARY_WARP = 8;
     private static final int BOUNDARY_WARP_CELL = 48;
     private static final int MARGIN_RADIUS_MIN = 8, MARGIN_RADIUS_MAX = 16;
+    // Largest read footprint for a warped basin, including the farthest owner seed.
+    static final int WARPED_HALO = OUTER_RADIUS + BOUNDARY_WARP + MARGIN_RADIUS_MAX;
     private static final int MARGIN_RADIUS_CELL = 16;
     private static final int DRAINAGE_RADIUS = 24;
     private static final int[] DRAINAGE_X = {24, 22, 17, 9, 0, -9, -17, -22,
@@ -85,6 +87,14 @@ public final class WetlandTerrain {
 
     private WetlandTerrain() { }
 
+    // A zero valley potential forces freshwater weights to zero; a zero marine
+    // potential rules out coastal admission. Both dry-shoulder policies also
+    // require a positive weight. Keep diagnostics and unknown inputs on the full path.
+    static boolean unshaped(ShoreContext shore, int index) {
+        return TRACE_POSITIONS.isEmpty() && shore.valleyPotential(index) == 0f
+                && shore.marinePotential(index) == 0f;
+    }
+
     /**
      * Builds candidate water planes for the inner field at {@code pad}.  Input
      * elevation is TD pipeline metres; each sample is one game block apart.
@@ -110,7 +120,7 @@ public final class WetlandTerrain {
         // The warped envelope and its owner-plane shore profile both read beyond
         // the normal outer minimum.  Require this on every output edge: a
         // one-sided halo would otherwise make a tile seam depend on the caller.
-        int requiredHalo = OUTER_RADIUS + (warped ? BOUNDARY_WARP + MARGIN_RADIUS_MAX : 0);
+        int requiredHalo = warped ? WARPED_HALO : OUTER_RADIUS;
         if (fieldHeight <= 0 || fieldWidth <= 0 || paddedElevation == null
                 || paddedElevation.length != fieldHeight * fieldWidth || metresPerBlock <= 0
                 || pad < requiredHalo || height <= 0 || width <= 0
