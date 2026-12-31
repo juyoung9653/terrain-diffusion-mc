@@ -11,7 +11,7 @@ import static java.nio.file.StandardOpenOption.*;
 
 /**
  * Single IO-thread store. Each 16³ cube region contains independent zlib groups
- * of 1×1×4, 2×2×4 or 4×4×4 cubes, selected by the world's marker on disk.
+ * of 4×4×4 cubes.
  * An append journal keeps pending writes visible across restarts. A forced save
  * rebuilds only the dirty regions, reusing untouched compressed records, then
  * publishes each complete file with an atomic rename. Replaying a journal after
@@ -19,12 +19,13 @@ import static java.nio.file.StandardOpenOption.*;
  */
 public final class PackedCubeStore implements Closeable {
     private static final String MARKER = "bcl-packed-v1.marker";
+    private static final String FORMAT = "BCL4:2:4";
     private static final int MAGIC = 0x42434c34;
+    private static final int VERSION = 2, WIDTH = 4, SIDE = 4, MEMBERS = 64, GROUP_COUNT = 64;
     private static final int SECTOR = 4096, HEADER = 8192, GROUPS = 1024;
     private static final int MAX_CUBE = 16 << 20, MAX_RAW = 4 * MAX_CUBE + 256;
     private static final int MAX_REGIONS = 16, JOURNAL_LIMIT = 4 << 20;
     private final Path directory;
-    private final int width, side, members, groupCount, version;
     private final int cacheLimit;
     private final LinkedHashMap<GroupKey,byte[][]> cache = new LinkedHashMap<>(32,0.75f,true);
     private int cacheBytes;
@@ -33,17 +34,10 @@ public final class PackedCubeStore implements Closeable {
     private boolean closed;
     private IOException fault;
 
-    private PackedCubeStore(Path directory, int width) {
+    private PackedCubeStore(Path directory) {
         this.directory=directory;
-        this.width=width;
-        side=16/width;
-        members=4*width*width;
-        groupCount=4*side*side;
-        version=width==1 ? 1 : 2;
         cacheLimit=Math.clamp(Integer.getInteger("bettercubiclod.packCacheKiB",4096),0,65536)*1024;
     }
-
-    public int width() { return width; }
 
     private static int weight(byte[][] cubes) {
         int size=256+8*cubes.length;
@@ -73,45 +67,31 @@ public final class PackedCubeStore implements Closeable {
                 }
             }
         }
-        int width;
         if (present) {
-            if (legacy || Files.size(marker)>32)
+            if (legacy || Files.size(marker)>32 || !Files.readString(marker).strip().equals(FORMAT))
                 throw new IOException("Mixed or incompatible packed cube directory " + directory);
-            width=switch (Files.readString(marker).strip()) {
-                case "BCL4" -> 1;
-                case "BCL4:2:2" -> 2;
-                case "BCL4:2:4" -> 4;
-                default -> throw new IOException("Unknown packed cube marker in "+directory);
-            };
         } else {
             if (packed) throw new IOException("Missing packed cube marker in " + directory);
             if (nonempty || !Boolean.parseBoolean(System.getProperty("bettercubiclod.pack","true"))) return null;
-            width=switch (System.getProperty("bettercubiclod.packWidth","4")) {
-                case "1" -> 1;
-                case "2" -> 2;
-                case "4" -> 4;
-                default -> throw new IOException("bettercubiclod.packWidth must be 1, 2 or 4");
-            };
             Files.createDirectories(directory);
             try (FileChannel out = FileChannel.open(marker,CREATE_NEW,WRITE)) {
-                String tag=width==1 ? "BCL4" : "BCL4:2:"+width;
-                put(out,ByteBuffer.wrap(tag.getBytes(java.nio.charset.StandardCharsets.US_ASCII)),0);
+                put(out,ByteBuffer.wrap(FORMAT.getBytes(java.nio.charset.StandardCharsets.US_ASCII)),0);
                 out.force(true);
             }
         }
-        return new PackedCubeStore(directory,width);
+        return new PackedCubeStore(directory);
     }
 
     private static int slot(int x,int y,int z) { return (y&15)<<8 | (z&15)<<4 | (x&15); }
     private int group(int s) {
-        return ((s>>>10)*side+((s>>>4)&15)/width)*side+(s&15)/width;
+        return ((s>>>10)*SIDE+((s>>>4)&15)/WIDTH)*SIDE+(s&15)/WIDTH;
     }
     private int member(int s) {
-        return (((s>>>8)&3)*width+((s>>>4)&15)%width)*width+(s&15)%width;
+        return (((s>>>8)&3)*WIDTH+((s>>>4)&15)%WIDTH)*WIDTH+(s&15)%WIDTH;
     }
     private int slotInGroup(int id,int i) {
-        return slot((id%side)*width+i%width,(id/(side*side))*4+i/(width*width),
-                ((id/side)%side)*width+(i/width)%width);
+        return slot((id%SIDE)*WIDTH+i%WIDTH,(id/(SIDE*SIDE))*WIDTH+i/(WIDTH*WIDTH),
+                ((id/SIDE)%SIDE)*WIDTH+(i/WIDTH)%WIDTH);
     }
 
     private Region region(int x,int y,int z) throws IOException {
@@ -212,20 +192,17 @@ public final class PackedCubeStore implements Closeable {
             if (!Files.notExists(path)) {
                 try (FileChannel f = FileChannel.open(path,READ)) {
                     ByteBuffer b = get(f,0,HEADER);
-                    if (b.getInt()!=MAGIC || b.getInt()!=version || b.getInt()!=checksum(b.array(),SECTOR,SECTOR)
-                            || (version==2 && b.getInt()!=width)
+                    if (b.getInt()!=MAGIC || b.getInt()!=VERSION || b.getInt()!=checksum(b.array(),SECTOR,SECTOR)
+                            || b.getInt()!=WIDTH
                             || f.size()%SECTOR!=0) throw new IOException("Bad packed cube header: "+path);
-                    if (version==2) {
-                        largestRaw=b.getInt();
-                        int crc=b.getInt();
-                        if (largestRaw==0 && crc==0) largestRaw=MAX_RAW; // Early experimental v2.
-                        else if (largestRaw<0 || largestRaw>MAX_RAW || crc!=checksum(b.array(),0,20))
-                            throw new IOException("Bad packed cube size bound: "+path);
-                    }
+                    largestRaw=b.getInt();
+                    int crc=b.getInt();
+                    if (largestRaw<0 || largestRaw>MAX_RAW || crc!=checksum(b.array(),0,20))
+                        throw new IOException("Bad packed cube size bound: "+path);
                     b.position(SECTOR).asIntBuffer().get(index);
                     long size=f.size();
                     for (int i=0;i<index.length;i++)
-                        if (index[i]!=0 && (i>=groupCount || index[i]<HEADER || index[i]>size-12))
+                        if (index[i]!=0 && (i>=GROUP_COUNT || index[i]<HEADER || index[i]>size-12))
                             throw new IOException("Invalid cube offset: "+path);
                 }
             }
@@ -254,9 +231,8 @@ public final class PackedCubeStore implements Closeable {
         }
 
         boolean fits(int slot,int length) throws IOException {
-            // Four v1 members always fit. For normal v2 regions this conservative bound avoids
-            // any disk access. Only a previously committed group above ~44 MiB needs inspection.
-            if (version==1 || largestRaw+tail+length<=MAX_RAW) return true;
+            // The conservative bound avoids disk access for groups well below the limit.
+            if (largestRaw+tail+length<=MAX_RAW) return true;
             int id=group(slot);
             if (index[id]==0) return true;
             byte[][] current=cache.get(new GroupKey(path,id));
@@ -265,8 +241,8 @@ public final class PackedCubeStore implements Closeable {
                     current=unpack(record(f,id));
                 }
             }
-            int raw=members*4+length;
-            for (int i=0;i<members;i++) {
+            int raw=MEMBERS*4+length;
+            for (int i=0;i<MEMBERS;i++) {
                 int s=slotInGroup(id,i);
                 if (s==slot) continue;
                 byte[] data=changes.getOrDefault(s,current[i]);
@@ -318,8 +294,8 @@ public final class PackedCubeStore implements Closeable {
             if (pos==0) return null;
             ByteBuffer h=get(f,pos,12);
             int stored=h.getInt(), packed=h.getInt(), raw=h.getInt();
-            if (stored!=id || packed<1 || packed>MAX_RAW+1048576 || raw<members*4 || raw>MAX_RAW
-                    || (version==2 && raw>largestRaw)
+            if (stored!=id || packed<1 || packed>MAX_RAW+1048576 || raw<MEMBERS*4 || raw>MAX_RAW
+                    || raw>largestRaw
                     || packed>f.size()-pos-12) throw new IOException("Invalid packed cube group: "+path);
             return get(f,pos,12+packed).array();
         }
@@ -357,11 +333,11 @@ public final class PackedCubeStore implements Closeable {
             for (int s : changes.keySet()) dirty.set(group(s));
             int[] free = new int[GROUPS], limit = new int[GROUPS];
             int gaps=0, end=HEADER, nextLargest=0;
-            for (int id=0;id<groupCount;id++) {
+            for (int id=0;id<GROUP_COUNT;id++) {
                 byte[] data=record(source,id);
                 if (dirty.get(id)) {
-                    byte[][] cubes=data==null ? new byte[members][] : unpack(data);
-                    for (int i=0;i<members;i++) {
+                    byte[][] cubes=data==null ? new byte[MEMBERS][] : unpack(data);
+                    for (int i=0;i<MEMBERS;i++) {
                         int s=slotInGroup(id,i);
                         if (changes.containsKey(s)) cubes[i]=changes.get(s);
                     }
@@ -384,11 +360,9 @@ public final class PackedCubeStore implements Closeable {
             }
             ByteBuffer header=ByteBuffer.allocate(HEADER);
             header.position(SECTOR).asIntBuffer().put(offsets);
-            header.clear().putInt(MAGIC).putInt(version).putInt(checksum(header.array(),SECTOR,SECTOR));
-            if (version==2) {
-                header.putInt(width).putInt(nextLargest);
-                header.putInt(checksum(header.array(),0,20));
-            }
+            header.clear().putInt(MAGIC).putInt(VERSION).putInt(checksum(header.array(),SECTOR,SECTOR));
+            header.putInt(WIDTH).putInt(nextLargest);
+            header.putInt(checksum(header.array(),0,20));
             put(dest,header.clear(),0);
             if (dest.size()<end) put(dest,ByteBuffer.allocate(1),end-1L);
             return nextLargest;
@@ -417,13 +391,13 @@ public final class PackedCubeStore implements Closeable {
         return result;
     }
 
-    private byte[][] unpack(byte[] record) throws IOException {
+    private static byte[][] unpack(byte[] record) throws IOException {
         int raw=ByteBuffer.wrap(record).getInt(8);
-        byte[][] cubes=new byte[members][];
+        byte[][] cubes=new byte[MEMBERS][];
         try (DataInputStream data=new DataInputStream(new InflaterInputStream(
                 new ByteArrayInputStream(record,12,record.length-12)))) {
-            int remain=raw-members*4;
-            for (int i=0;i<members;i++) {
+            int remain=raw-MEMBERS*4;
+            for (int i=0;i<MEMBERS;i++) {
                 int length=data.readInt();
                 if (length< -1 || length>MAX_CUBE || length>remain) throw new IOException("Bad cube length");
                 if (length>=0) {

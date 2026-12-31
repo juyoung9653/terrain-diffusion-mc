@@ -3,12 +3,11 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
-import shutil
 import struct
 import subprocess
 import tempfile
 
-from inspect_packed import ROOT, nbt_fields, records
+from inspect_packed import ROOT, groups, nbt_fields
 from run import HERE, SRC
 
 
@@ -39,17 +38,12 @@ def modify(raw, x, y, z):
 def fixture(world, work):
     directory = world/'cubes'
     marker = directory/'bcl-packed-v1.marker'
-    assert marker.read_bytes().strip() == b'BCL4'
+    assert marker.read_bytes().strip() == b'BCL4:2:4'
     assert not any(directory.glob('*.pending')) and not any(directory.glob('*.saving'))
-    legacy = (work/'legacy')
-    legacy.mkdir()
-    shutil.copyfile(marker, legacy/marker.name)
     original = {}
     for region in sorted(directory.glob('*.bcl4')):
-        copy = legacy/region.name
-        shutil.copyfile(region, copy)
-        for (x,z), group, _ in records(copy):
-            for y, raw in group.items():
+        for group, _, _ in groups(region, 2, 4):
+            for (x,z), y, raw in group.values():
                 assert (x,y,z) not in original
                 original[x,y,z] = raw
 
@@ -74,7 +68,7 @@ def fixture(world, work):
     assert done == cols and len(edits) == 64
 
     with (work/'fixture').open('xb') as out:
-        for values in (original, cubes, {p:cubes[p] for p in surface}, edits):
+        for values in (cubes, {p:cubes[p] for p in surface}, edits):
             out.write(struct.pack('>i', len(values)))
             for x,y,z in sorted(values, key=lambda p:(p[0],p[2],p[1])):
                 data = values[x,y,z]
@@ -87,7 +81,7 @@ def fixture(world, work):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--world', type=Path,
-                        default=ROOT/'build/og-regional/build/structure-density/BclBenchSlabB/world')
+                        default=ROOT/'build/og-regional/build/structure-density/BclBenchMcaB/world')
     parser.add_argument('--jdk', type=Path)
     parser.add_argument('--rounds', type=int, default=7)
     args = parser.parse_args()

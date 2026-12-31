@@ -22,7 +22,7 @@ abstract class BeforeDecorationMixin {
                                           StructureManager structures, CallbackInfo ci) {
         if (!(chunk instanceof CubeScratchChunk) || !WorldOrogenyRiverState.enabled(level.getLevel())) return;
         var settings=WorldOrogenyRiverState.settings();
-        if (settings==null || !settings.regional()) return;
+        if (settings==null) return;
         int x0=chunk.getPos().getMinBlockX(), z0=chunk.getPos().getMinBlockZ();
         var tile=LocalTerrainProvider.getOrogenyWaterTile(x0,z0);
         if (tile==null) return;

@@ -1,0 +1,38 @@
+modLoader = "javafml"
+loaderVersion = "[4,)"
+license = "All Rights Reserved"
+
+[[mods]]
+modId = "supplementaries_async_maps"
+version = "${version}"
+displayName = "Supplementaries Async Maps"
+description = '''주민의 모험 지도를 준비하는 동안 서버가 청크를 기다리지 않게 합니다.'''
+
+[[mixins]]
+config = "supplementaries_async_maps.mixins.json"
+
+[[dependencies.supplementaries_async_maps]]
+modId = "neoforge"
+type = "required"
+versionRange = "[21.1,21.2)"
+side = "BOTH"
+
+[[dependencies.supplementaries_async_maps]]
+modId = "minecraft"
+type = "required"
+versionRange = "[1.21.1]"
+side = "BOTH"
+
+[[dependencies.supplementaries_async_maps]]
+modId = "supplementaries"
+type = "required"
+versionRange = "[1.21.1-4.1.1]"
+ordering = "AFTER"
+side = "BOTH"
+
+[[dependencies.supplementaries_async_maps]]
+modId = "visibletraders"
+type = "required"
+versionRange = "[0.0.7.1]"
+ordering = "AFTER"
+side = "BOTH"

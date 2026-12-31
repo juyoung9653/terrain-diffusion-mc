@@ -15,6 +15,9 @@ import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
 import java.util.*;
+import java.util.function.Consumer;
+import java.util.function.LongConsumer;
+import java.util.function.LongPredicate;
 
 /** Per-level state. All entry points run on the server thread, including the probe. */
 public final class SubsurfacePrefetch implements BuriedCubes.Ground {
@@ -24,25 +27,34 @@ public final class SubsurfacePrefetch implements BuriedCubes.Ground {
     public interface OpenFace {
         boolean test(int x, int y, int z, int dx, int dy, int dz);
     }
-    private record Range(int x, int z, int low, int high) {}
+    private record Range(int x, int z, int low, int high) {
+        boolean contains(int cx,int cy,int cz) {
+            return x==cx && z==cz && cy>=low && cy<=high;
+        }
+    }
     private record Lease(UUID id, Range range, long until) {}
     private record Motion(double x, double y, double z, long tick) {}
     private static final int TTL = 1200;
+    private static final int PLAYER_RADIUS = 1;
     private static final long[] NONE = {};
     private final CubicServerLevel cubes;
     private final ServerLevel level;
     private final LongOpenHashSet reachable;
     private final OpenFace open;
+    private final List<CubeTrackingView> playerViews = new ArrayList<>();
     private final Map<UUID,Lease> descent = new HashMap<>();
     private final Map<UUID,Lease> ahead = new HashMap<>();
     private final Map<UUID,Motion> motion = new HashMap<>();
     private final Map<Range,Lease> structures = new HashMap<>();
-    private final Map<Long,Integer> ground = new HashMap<>();
+    // Lowest surface block in the column and along each of its four shared edges.
+    private record Ground(int low, int west, int east, int north, int south) {}
+    private final Map<Long,Ground> ground = new HashMap<>();
     private final LongLinkedOpenHashSet promotions = new LongLinkedOpenHashSet();
     private final LongLinkedOpenHashSet finished = new LongLinkedOpenHashSet();
+    private final LongLinkedOpenHashSet openings = new LongLinkedOpenHashSet();
+    private final LongOpenHashSet priority = new LongOpenHashSet();
     private final SubsurfaceBoundary boundary = new SubsurfaceBoundary();
     private long samples, fastFalls, wetSamples, structureStarts, structureColumns, releasedHeld;
-    private int lowestPlayer = Integer.MAX_VALUE;
 
     public SubsurfacePrefetch(CubicServerLevel cubes, LongOpenHashSet reachable, OpenFace open) {
         this.cubes = cubes;
@@ -98,7 +110,18 @@ public final class SubsurfacePrefetch implements BuriedCubes.Ground {
                 "activeStructures",(long)s.structures.size());
     }
 
-    public boolean tracking() { return !descent.isEmpty(); }
+    public boolean tracking() { return !playerViews.isEmpty() || !descent.isEmpty(); }
+
+    // BCC registers our exact column requests as viewers too. They must not
+    // seed a cave search or release a box of neighbouring held cubes.
+    public void forEachPlayerView(Consumer<CubeTrackingView> visit) {
+        playerViews.forEach(visit);
+    }
+
+    public void releaseNearPlayers(BuriedCubes buried, LongConsumer enqueue) {
+        for (var view : playerViews)
+            buried.releaseNear(view.centerX(),view.centerY(),view.centerZ(),PLAYER_RADIUS,enqueue);
+    }
 
     private void remove(UUID id) {
         Lease lease = descent.remove(id);
@@ -156,10 +179,17 @@ public final class SubsurfacePrefetch implements BuriedCubes.Ground {
 
     public void tick() {
         long now = level.getGameTime();
-        lowestPlayer = Integer.MAX_VALUE;
+        playerViews.clear();
         for (var p : level.players()) {
             UUID id = p.getUUID();
             if (!p.isAlive() || p.isRemoved() || !cubes.loadsCubes(id)) continue;
+            var view=cubes.tracker().viewOf(id);
+            if (view!=null && !view.isEmpty()) playerViews.add(view);
+            if (p.isSpectator()) {
+                // Keep surface filtering and cave visibility, drop both motion leases.
+                remove(id);
+                continue;
+            }
             double x=p.getX(), y=p.getY(), z=p.getZ();
             var delta=p.getDeltaMovement();
             var last = motion.put(id,new Motion(x,y,z,now));
@@ -171,7 +201,6 @@ public final class SubsurfacePrefetch implements BuriedCubes.Ground {
                 vz=z-last.z;
                 vy=Math.min(vy,y-last.y);
             }
-            lowestPlayer=Math.min(lowestPlayer,p.getBlockY() >> 4);
             follow(id,x,y,z,vx,vy,vz,p.isInWater(),false);
         }
         for (var it=descent.entrySet().iterator();it.hasNext();) {
@@ -190,29 +219,24 @@ public final class SubsurfacePrefetch implements BuriedCubes.Ground {
             int x=CubePos.x(key),y=CubePos.y(key),z=CubePos.z(key);
             if (cubes.statusOf(key)!=CubeStatus.FULL) continue;
             if (tracking()) {
-                boolean near=inCorridor(x,y,z);
+                boolean near=nearViewer(x,y,z) || inCorridor(x,y,z);
                 if (near) boundary.inspect(cubes,key);
                 // Only expand structures touched by the surface or the player's
                 // actual corridor. A structure ticket must not start a chain.
-                if (near || (lowestPlayer!=Integer.MAX_VALUE && inActualView(key) && y>=floorCube(x,z)))
+                if (near || (inActualView(key) && y>=floorCube(x,z)))
                     extend(x,z,y,y);
             }
         }
     }
 
     private boolean inActualView(long key) {
-        for (var p : level.players()) {
-            var view=cubes.tracker().viewOf(p.getUUID());
-            if (view!=null && view.contains(key)) return true;
-        }
+        for (var view : playerViews) if (view.contains(key)) return true;
         return false;
     }
 
     private boolean inCorridor(int x, int y, int z) {
-        for (Lease l : descent.values()) {
-            Range r=l.range;
-            if (Math.abs(r.x-x)<=1 && Math.abs(r.z-z)<=1 && y>=r.low && y<=r.high+1) return true;
-        }
+        for (Lease l : descent.values()) if (l.range.contains(x,y,z)) return true;
+        for (Lease l : ahead.values()) if (l.range.contains(x,y,z)) return true;
         return false;
     }
 
@@ -252,21 +276,83 @@ public final class SubsurfacePrefetch implements BuriedCubes.Ground {
                 releasedHeld++;
             }
         }
+        priority.clear();
+        if (!tracking()) {
+            openings.clear();
+            return;
+        }
+        // Only reorder existing requests. Keep the nearest two rings and BCC's
+        // normal work budget intact, even when looking into a huge cavern.
+        var it=openings.iterator();
+        while (it.hasNext()) {
+            long key=it.nextLong();
+            if (!pending.contains(key)) {
+                it.remove();
+                continue;
+            }
+            int distance=cubes.tracker().priority(key);
+            if (distance>2 && distance<=8 && facingOpening(key)) {
+                priority.add(key);
+                if (priority.size()==4) break;
+            }
+        }
+    }
+
+    private boolean facingOpening(long key) {
+        for (var p : level.players()) {
+            var view=cubes.tracker().viewOf(p.getUUID());
+            if (view==null || !view.contains(key)) continue;
+            double x=(CubePos.x(key)<<4)+8-p.getX(), y=(CubePos.y(key)<<4)+8-p.getEyeY();
+            double z=(CubePos.z(key)<<4)+8-p.getZ();
+            var look=p.getLookAngle();
+            double dot=x*look.x+y*look.y+z*look.z;
+            if (dot>0 && 4*dot*dot>=x*x+y*y+z*z) return true;
+        }
+        return false;
+    }
+
+    public void opened(long key) {
+        if (!tracking()) return;
+        if (openings.add(key) && openings.size()>256) openings.removeFirstLong();
+    }
+
+    public int schedulePriority(long key, int distance) {
+        return priority.contains(key) ? Math.min(2,distance) : distance;
+    }
+
+    // Large queues bypass priority sorting and stream nearest-first instead.
+    public LongPredicate nearestFirst(LongLinkedOpenHashSet pending, LongPredicate visit) {
+        if (priority.isEmpty()) return visit;
+        return new LongPredicate() {
+            private boolean offered;
+            @Override public boolean test(long key) {
+                if (!offered && pending.contains(key) && cubes.tracker().priority(key)>2) {
+                    offered=true;
+                    var it=priority.iterator();
+                    while (it.hasNext()) if (!visit.test(it.nextLong())) return false;
+                }
+                return (offered && priority.contains(key)) || visit.test(key);
+            }
+        };
+    }
+
+    public boolean deferBatch(long key) {
+        return tracking() && !cubes.isComing(key) && buried(CubePos.x(key),CubePos.y(key),CubePos.z(key));
     }
 
     // A resident TD tile is authoritative. Never call fetchHeightmap on this thread.
-    private int surface(int cx,int cz) {
+    private Ground surface(int cx,int cz) {
         long key=ChunkPos.asLong(cx,cz);
-        Integer cached=ground.get(key);
+        Ground cached=ground.get(key);
         if (cached!=null) return cached;
         var provider=LocalTerrainProvider.peekInstance();
         var settings=WorldOrogenyRiverState.settings();
-        if (provider==null || settings==null) return Integer.MAX_VALUE;
+        if (provider==null || settings==null) return null;
         int size=TerrainDiffusionConfig.tileSize();
         int x=cx<<4,z=cz<<4, left=x-Math.floorMod(x,size), top=z-Math.floorMod(z,size);
         var data=provider.peekHeightmap(top,left,top+size,left+size);
-        if (data==null || x-left+16>size || z-top+16>size) return Integer.MAX_VALUE;
-        int min=Integer.MAX_VALUE;
+        if (data==null || x-left+16>size || z-top+16>size) return null;
+        int min=Integer.MAX_VALUE, west=min, east=min, north=min, south=min;
         var water=data.orogenyWater;
         for (int dx=x;dx<x+16;dx++) for (int dz=z;dz<z+16;dz++) {
             int h=HeightConverter.convertToMinecraftHeight(data.heightmap[dz-top][dx-left],
@@ -275,37 +361,48 @@ public final class SubsurfacePrefetch implements BuriedCubes.Ground {
                 int bed=water.surfaceY[dz-water.minZ][dx-water.minX];
                 if (bed!=Short.MIN_VALUE) h=Math.min(h,bed);
             }
-            min=Math.min(min,h>>4);
+            min=Math.min(min,h);
+            if (dx==x) west=Math.min(west,h);
+            if (dx==x+15) east=Math.min(east,h);
+            if (dz==z) north=Math.min(north,h);
+            if (dz==z+15) south=Math.min(south,h);
         }
         if (ground.size()>=16384) ground.clear();
-        ground.put(key,min);
-        return min;
+        Ground result=new Ground(min,west,east,north,south);
+        ground.put(key,result);
+        return result;
     }
 
     @Override public int floorCube(int x,int z) {
-        int min=surface(x,z);
-        // A missing owner or neighbour is unknown terrain, not a solid wall.
-        if (min==Integer.MAX_VALUE) return Integer.MIN_VALUE;
-        for (int i=x-1;i<=x+1;i++) for (int j=z-1;j<=z+1;j++)
-            if (i!=x || j!=z) {
-                int adjacent=surface(i,j);
-                if (adjacent==Integer.MAX_VALUE) return Integer.MIN_VALUE;
-                min=Math.min(min,adjacent);
-            }
-        // Leave both vertical sides of cliff faces and the first two cave
-        // sections below the lowest exposed ground to BCC's normal pipeline.
-        return min-2;
+        Ground owner=surface(x,z);
+        if (owner==null) return Integer.MIN_VALUE;
+        Ground west=surface(x-1,z), east=surface(x+1,z);
+        Ground north=surface(x,z-1), south=surface(x,z+1);
+        if (west==null || east==null || north==null || south==null) return Integer.MIN_VALUE;
+        // A cliff's first exposed block is one ABOVE the adjoining ground.
+        int edge=Math.min(Math.min(west.east,east.west),Math.min(north.south,south.north));
+        return Math.min(owner.low,edge+1)>>4;
     }
     @Override public boolean buried(int x,int y,int z) {
         return tracking() && y<floorCube(x,z);
     }
     @Override public boolean nearViewer(int x,int y,int z) {
-        return cubes.tracker().isNearViewer(x,y,z,3);
+        for (int i=0;i<playerViews.size();i++) {
+            var view=playerViews.get(i);
+            if (Math.abs(view.centerX()-x)<=PLAYER_RADIUS && Math.abs(view.centerY()-y)<=PLAYER_RADIUS
+                    && Math.abs(view.centerZ()-z)<=PLAYER_RADIUS) return true;
+        }
+        return false;
     }
     @Override public boolean seenFromInside(int x,int y,int z) {
-        return reachable.contains(CubePos.asLong(x,y,z));
+        long key=CubePos.asLong(x,y,z);
+        if (!reachable.contains(key)) return false;
+        opened(key);
+        return true;
     }
     @Override public boolean opensInto(int x,int y,int z,int dx,int dy,int dz) {
-        return open.test(x,y,z,dx,dy,dz);
+        if (!open.test(x,y,z,dx,dy,dz)) return false;
+        opened(CubePos.asLong(x+dx,y+dy,z+dz));
+        return true;
     }
 }

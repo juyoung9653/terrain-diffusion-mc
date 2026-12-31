@@ -33,6 +33,8 @@ public final class CubicServerLevel implements SubsurfacePrefetch.Access {
     public SubsurfacePrefetch bettercubiclod$prefetch() { return prefetch; }
     public ServerLevel level() { return level; }
     public CubeViewTracker tracker() { return tracker; }
+    public BuriedCubes buried;
+    public boolean isComing(long key) { return tracker.isWanted(key) && (buried==null || !buried.isHeld(key)); }
     public Column columnAt(int x, int z) { return columns.get(ChunkPos.asLong(x,z)); }
     public boolean loadsCubes(UUID id) { return true; }
     public CubeStatus statusOf(long key) { return CubeStatus.EMPTY; }

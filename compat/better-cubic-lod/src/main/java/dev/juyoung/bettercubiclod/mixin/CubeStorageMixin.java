@@ -31,9 +31,7 @@ abstract class CubeStorageMixin {
         try {
             bettercubiclod$packed = PackedCubeStore.open(directory);
             if (bettercubiclod$packed != null) {
-                int width = bettercubiclod$packed.width();
-                System.out.println("[BetterCubicLOD] Packed storage v" + (width == 1 ? 1 : 2)
-                        + ": " + width + "x" + width + "x4 cubes per group");
+                System.out.println("[BetterCubicLOD] Packed storage v2: 4x4x4 cubes per group");
             }
         } catch (IOException e) {
             throw new UncheckedIOException("Cannot select cubic storage for " + directory, e);

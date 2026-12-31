@@ -15,7 +15,8 @@ def main():
     src = root.parents[2] / "neoforge/src/main/java/com/github/xandergos/terraindiffusionmc/client/horizon"
     with tempfile.TemporaryDirectory(prefix="td-horizon-", dir=root) as out:
         subprocess.run([prefix + "javac", "--release", "21", "-encoding", "UTF-8", "-d", out,
-                        src / "HorizonMesh.java", src / "HorizonField.java", src / "HorizonTriangles.java",
+                        src / "HorizonOptions.java", src / "HorizonMesh.java", src / "HorizonField.java",
+                        src / "HorizonTriangles.java",
                         root / "HorizonTest.java"], check=True)
         for options in ([], ["-Dtd.realism.horizon.trace=true"]):
             subprocess.run([prefix + "java", "-ea", *options, "-cp", out,

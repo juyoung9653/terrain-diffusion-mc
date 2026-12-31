@@ -1,0 +1,16 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "dev.juyoung.asyncmaps.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": [
+    "ListingMixin",
+    "MerchantOfferMixin",
+    "VillagerAccess",
+    "LockedOffersAccess",
+    "ChunkFutureAccess",
+    "RingAccess",
+    "MapPreviewMixin"
+  ],
+  "injectors": { "defaultRequire": 1 }
+}

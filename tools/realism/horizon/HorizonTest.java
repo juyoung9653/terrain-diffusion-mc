@@ -2,12 +2,35 @@ package com.github.xandergos.terraindiffusionmc.client.horizon;
 
 import java.util.HashSet;
 import java.util.List;
+import java.util.Properties;
 import java.util.Set;
 
 import static com.github.xandergos.terraindiffusionmc.client.horizon.HorizonMesh.*;
 
 public final class HorizonTest {
+    private static void previewRequiresOptIn() {
+        var flags = new Properties();
+        var off = new HorizonOptions(false, false, false);
+        assert HorizonOptions.read(flags).equals(off);
+        flags.setProperty("td.realism.horizon.trace", "true");
+        flags.setProperty("td.realism.horizon.voxy", "true");
+        assert HorizonOptions.read(flags).equals(off) : "diagnostics must not change Voxy rendering";
+        flags.setProperty("td.realism.horizon.panorama", "true");
+        for (String value : List.of("false", "", "invalid")) {
+            flags.setProperty("td.realism.horizon", value);
+            assert HorizonOptions.read(flags).equals(off);
+        }
+        flags.setProperty("td.realism.horizon", "true");
+        assert HorizonOptions.read(flags).equals(new HorizonOptions(true, false, true));
+        flags.remove("td.realism.horizon.panorama");
+        flags.remove("td.realism.horizon.voxy");
+        assert HorizonOptions.read(flags).equals(new HorizonOptions(true, true, false));
+        flags.setProperty("td.realism.horizon.voxy", "false");
+        assert HorizonOptions.read(flags).equals(new HorizonOptions(true, false, false));
+    }
+
     public static void main(String[] args) {
+        previewRequiresOptIn();
         Terrain ocean = (x, z) -> new Sample(-20, 1, 5);
         Terrain wooded = (x, z) -> new Sample(80, .8f, 8);
         Terrain partial = (x, z) -> x < 0 ? wooded.at(x, z) : null;

@@ -1,0 +1,39 @@
+modLoader = "javafml"
+loaderVersion = "[4,)"
+license = "All Rights Reserved"
+
+[[mods]]
+modId = "td_cubic_surface_repair"
+version = "1.0.1"
+displayName = "TD Cubic Surface Repair"
+description = "Repairs cubic skylight delivery and terrain snow coverage."
+
+[[mixins]]
+config = "td_cubic_surface_repair.mixins.json"
+
+[[dependencies.td_cubic_surface_repair]]
+modId = "minecraft"
+type = "required"
+versionRange = "[1.21.1,1.21.2)"
+side = "BOTH"
+
+[[dependencies.td_cubic_surface_repair]]
+modId = "bettercubicchunks"
+type = "required"
+versionRange = "[0.1.10+mc1.21.1]"
+ordering = "AFTER"
+side = "BOTH"
+
+[[dependencies.td_cubic_surface_repair]]
+modId = "bettercubiclod"
+type = "required"
+versionRange = "[1.0.7-td5-experimental]"
+ordering = "AFTER"
+side = "BOTH"
+
+[[dependencies.td_cubic_surface_repair]]
+modId = "terrain_diffusion_mc"
+type = "required"
+versionRange = "[2.3.0]"
+ordering = "AFTER"
+side = "BOTH"

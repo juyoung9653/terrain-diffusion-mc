@@ -12,8 +12,7 @@ public final class HorizonMixinPlugin implements IMixinConfigPlugin {
     static final String VERSION = "0.2.12-alpha";
 
     @Override public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
-        return Boolean.parseBoolean(System.getProperty("td.realism.horizon", "true"))
-                && Boolean.parseBoolean(System.getProperty("td.realism.horizon.voxy", "true"))
+        return HorizonOptions.CURRENT.hookVoxy()
                 && FMLLoader.getLoadingModList() != null
                 && FMLLoader.getLoadingModList().getMods().stream().anyMatch(m ->
                 "voxy".equals(m.getModId()) && VERSION.equals(m.getVersion().toString()));

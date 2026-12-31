@@ -1,10 +1,13 @@
 package com.github.xandergos.terraindiffusionmc.compat.terrainslabs;
 
+import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSource;
+import com.github.xandergos.terraindiffusionmc.world.ecology.NaturalEcology;
 import com.github.xandergos.terraindiffusionmc.world.river.WorldNaturalRiverState;
 import java.lang.reflect.Method;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.tags.BiomeTags;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.block.Block;
@@ -20,6 +23,38 @@ public final class TerrainSlabContour {
 
     public static boolean allowsBottom(WorldGenLevel level, BlockPos pos, boolean neighbourCanBeSlab) {
         if (WorldNaturalRiverState.version(level.getLevel()) < 10) return true;
+        return allowsContour(level, pos, neighbourCanBeSlab);
+    }
+
+    /** Terrain Slabs calls the same veto for surface additions and cave ceiling cuts. */
+    static boolean protectsDrySurface(WorldGenLevel level, BlockPos pos) {
+        if (pos.getY() < 63 || pos.getY() != level.getHeight(Heightmap.Types.WORLD_SURFACE_WG,
+                pos.getX(), pos.getZ()) || !level.getFluidState(pos).isEmpty()) return false;
+        if (NaturalEcology.habitatRevision(level.getLevel().getChunkSource().getGenerator())
+                != TerrainDiffusionBiomeSource.DRYLAND_HABITAT_REVISION) return false;
+        BlockState ground = level.getBlockState(pos.below());
+        boolean turf = ground.is(Blocks.GRASS_BLOCK) || ground.is(Blocks.DIRT);
+        if (pos.getY() == 63) {
+            if (!turf || !level.getBlockState(pos).isAir()) return false;
+        } else if (!turf && !ground.is(Blocks.COARSE_DIRT) && !ground.is(BlockTags.BASE_STONE_OVERWORLD)) {
+            return false;
+        }
+        var biome = level.getBiome(pos);
+        if (biome.is(BiomeTags.IS_OCEAN) || biome.is(BiomeTags.IS_BEACH) || biome.is(BiomeTags.IS_RIVER)) return false;
+        // The API has no separate extension flag. A generated slab beside the
+        // candidate can continue a run, but cannot seed an isolated diagonal.
+        if (allowsContour(level, pos, true)) return false;
+        // At sea level the proposed slab sits one cell above its turf. Preserve
+        // even diagonal contact with a wet bank, including waterlogged slabs.
+        if (pos.getY() == 63) {
+            for (BlockPos nearby : BlockPos.betweenClosed(pos.offset(-1, -1, -1), pos.offset(1, 1, 1))) {
+                if (!level.getFluidState(nearby).isEmpty()) return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean allowsContour(WorldGenLevel level, BlockPos pos, boolean neighbourCanBeSlab) {
         for (Direction direction : Direction.Plane.HORIZONTAL) {
             BlockPos wallPos = pos.relative(direction);
             BlockState wall = level.getBlockState(wallPos);

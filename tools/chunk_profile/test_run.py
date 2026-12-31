@@ -465,6 +465,10 @@ class TdSurfaceRiverFixtureTest(unittest.TestCase):
         with patch.object(RUN.launch, 'NEO', RUN.PREVIEW_NEO):
             self._prepare_copy(True, 6, 1)
 
+    def test_installed_profile_six_preserves_packs_and_habitat(self):
+        with patch.object(RUN.launch, 'NEO', RUN.PREVIEW_NEO):
+            self._prepare_copy(True, 6, preserve=True)
+
     def test_existing_profile_and_explicit_zero_tags_are_updated_in_place(self):
         for profile in range(1, 7):
             fields = {RUN.BIOME_SOURCE: (10, 0, 32, None),
@@ -511,7 +515,7 @@ class TdSurfaceRiverFixtureTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'without enabled river preview'):
             RUN._td_surface_setup(self.args, self.source, self.source_world)
 
-    def _prepare_copy(self, preview, profile=None, revision=0):
+    def _prepare_copy(self, preview, profile=None, revision=0, *, preserve=False):
         mods = self.source / 'mods'
         mods.mkdir()
         td = mods / 'terrain-diffusion-mc-installed.jar'
@@ -538,12 +542,13 @@ class TdSurfaceRiverFixtureTest(unittest.TestCase):
             (self.source_world / name).mkdir()
         (self.source_world / 'region/r.0.0.mca').write_bytes(b'original chunks')
         (self.source_world / RUN.RIVER_MARKERS[1]).write_text('old marker', encoding='utf-8')
-        standalone = profile in (5, 6)
+        standalone = profile in (5, 6) and not preserve
         family = None
         if standalone:
             family = dict(file='mods/other.jar', path=str(other),
                           original=dict(sha256=RUN.launch.sha256(other), bytes=other.stat().st_size))
             family['staged'] = family['original']
+        if standalone or preserve:
             with zipfile.ZipFile(mods / 'Terralith_fixture.jar', 'w') as jar:
                 jar.writestr('META-INF/neoforge.mods.toml', '[[mods]]\nmodId="terralith"')
             pack = self.source / RUN.independent.ZIP
@@ -556,7 +561,8 @@ class TdSurfaceRiverFixtureTest(unittest.TestCase):
                 jar.write(presets / 'td_independent' / key, 'compat/td_independent/' + key)
                 for name in ('world/TerrainDiffusionBiomeSource', 'pipeline/RealisticTerrain$TerrainTrace',
                              'pipeline/RegionalStrata', 'world/ecology/CanopyPolicy$Crown', 'world/river/SurfaceLakes$Fill$Cut'):
-                    jar.writestr('com/github/xandergos/terraindiffusionmc/' + name + '.class', b'habitat_revision')
+                    jar.writestr('com/github/xandergos/terraindiffusionmc/' + name + '.class',
+                                 b'habitat_revision DRYLAND_HABITAT_REVISION')
         if preview:
             removed = removed.rename(removed.with_suffix('.jar.disabled'))
             with zipfile.ZipFile(self.candidate, 'a') as archive:
@@ -564,8 +570,11 @@ class TdSurfaceRiverFixtureTest(unittest.TestCase):
                 archive.writestr('com/github/xandergos/terraindiffusionmc/world/river/SurfaceRiverMouth$Shelf.class', b'v9')
                 archive.writestr('com/github/xandergos/terraindiffusionmc/world/river/SurfaceLakes.class', b'v10')
             source_id = b'terrain-diffusion-mc:terrain_diffusion'
+            source_settings = (self.tag(3, 'biome_profile', struct.pack('>i', 6)),
+                               self.tag(3, 'habitat_revision', struct.pack('>i', 2))) if preserve else (
+                                   self.tag(1, 'terralith', b'\x01'),)
             nbt = self.compound('biome_source', self.tag(8, 'type', struct.pack('>H', len(source_id)) + source_id),
-                                self.tag(1, 'natural_biomes', b'\x01'), self.tag(1, 'terralith', b'\x01'))
+                                self.tag(1, 'natural_biomes', b'\x01'), *source_settings)
             pack_id = RUN.independent.OLD_ZIP.encode()
             packs = self.compound('DataPacks', self.tag(9, 'Enabled', struct.pack('>BIH', 8, 1, len(pack_id)) + pack_id),
                                   self.tag(9, 'Disabled', struct.pack('>BI', 8, 0)))
@@ -593,7 +602,7 @@ class TdSurfaceRiverFixtureTest(unittest.TestCase):
                 manifest = RUN.reuse.read(target / 'input-manifest.json')
                 RUN.reuse.identity(manifest)
                 RUN.reuse.validate_fixture(RUN, target, manifest)
-                self.assertEqual(manifest['td_surface_rivers']['source_biome_profile'], 1)
+                self.assertEqual(manifest['td_surface_rivers']['source_biome_profile'], 6 if preserve else 1)
                 self.assertIsNone(manifest['streams_ablation']['removed_artifact'])
                 self.assertEqual(manifest['streams_ablation']['disabled_artifact']['source_filename'], removed.name)
                 staged = target / 'saves/chunk-profile/level.dat'
@@ -601,12 +610,18 @@ class TdSurfaceRiverFixtureTest(unittest.TestCase):
                 expected = 3 if profile is None else profile
                 self.assertEqual(manifest['td_surface_rivers']['biome_profile'], expected)
                 self.assertEqual(manifest['td_surface_rivers']['version'], {1: 9, 3: 10, 5: 11, 6: 12}[expected])
-                self.assertIn(f'overworld biome_profile={expected}', manifest['world_edits'])
+                if preserve:
+                    self.assertNotIn(f'overworld biome_profile={expected}', manifest['world_edits'])
+                else:
+                    self.assertIn(f'overworld biome_profile={expected}', manifest['world_edits'])
                 self.assertEqual(parser.nbt_fields(gzip.decompress(staged.read_bytes()))[RUN.BIOME_PROFILE][3], expected)
                 self.assertFalse((staged.parent / 'region').exists())
                 self.assertEqual({path: path.read_bytes() for path in self.source.rglob('*') if path.is_file()}, original)
                 fields = parser.nbt_fields(gzip.decompress(staged.read_bytes()))
-                if not revision:
+                if preserve:
+                    self._verify_preserved_copy(target, manifest, staged, args)
+                    return
+                elif not revision:
                     self.assertNotIn(RUN.HABITAT_REVISION, fields)
                     self.assertNotIn('habitat_revision', manifest['td_surface_rivers'])
                 else:
@@ -640,6 +655,45 @@ class TdSurfaceRiverFixtureTest(unittest.TestCase):
         self.assertEqual({p.name: p.read_bytes() for p in (target / 'mods').iterdir()},
                          {td.name: self.candidate.read_bytes(), other.name: other.read_bytes()})
         self.assertEqual({path: path.read_bytes() for path in self.source.rglob('*') if path.is_file()}, original)
+
+    def _verify_preserved_copy(self, target, manifest, level, args):
+        setup = manifest['td_surface_rivers']
+        self.assertNotIn('independent_biomes', setup)
+        self.assertEqual(setup['habitat_revision'], 2)
+        self.assertEqual(setup['preserved_biome_settings']['data_packs']['Enabled'], [RUN.independent.OLD_ZIP])
+        for path in (RUN.independent.ZIP, 'mods/Terralith_fixture.jar'):
+            self.assertEqual((target / path).read_bytes(), (self.source / path).read_bytes())
+
+        with patch.object(RUN, '_prepare', return_value=target) as prepare:
+            RUN.reuse.materialize(RUN, argparse.Namespace(), manifest)
+            restored = prepare.call_args.args[0]
+            self.assertEqual((restored.preview_profile, restored.habitat_revision), (6, 0))
+            self.assertFalse(restored.independent_biomes)
+
+        parser = RUN.helper()
+        initial = level.read_bytes()
+        parser.patch_nbt(level, {RUN.HABITAT_REVISION: 0})
+        with self.assertRaisesRegex(RuntimeError, 'habitat_revision=2'):
+            RUN._verify_td_surface_inputs(target, manifest)
+        level.write_bytes(initial)
+
+        directory = level.parent / RUN.TD_SURFACE_CACHE
+        tile = directory / '0_0/0_0/input.bin.gz'
+        tile.parent.mkdir(parents=True)
+        tile.touch()
+        header = RUN.TD_SURFACE_HEADER.pack(0x54445349, 12, 17, 1, 1, 30, 6, 256, 32, 512, 1024, 0, 0)
+        (directory / 'infinite.bin.gz').write_bytes(gzip.compress(header))
+        receipt = RUN._td_surface_receipt(target, manifest)
+        self.assertEqual(receipt['preserved_biome_settings'], dict(biome_profile=6, habitat_revision=2))
+        level.write_bytes(gzip.compress(gzip.decompress(initial).replace(RUN.independent.OLD_ZIP.encode(),
+                                                                        b'x' * len(RUN.independent.OLD_ZIP))))
+        with self.assertRaisesRegex(RuntimeError, 'data pack selection changed'):
+            RUN._td_surface_receipt(target, manifest)
+
+        original = self.source_world / 'level.dat'
+        parser.patch_nbt(original, {RUN.BIOME_PROFILE: 5})
+        with self.assertRaisesRegex(RuntimeError, 'saved natural TD biome source'):
+            RUN._td_surface_setup(args, self.source, self.source_world)
 
     def test_fresh_jvm_only_uses_infinite_switches_from_manifest(self):
         cfg = self.target / 'source-instance.cfg'

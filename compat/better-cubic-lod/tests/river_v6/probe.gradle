@@ -1,0 +1,25 @@
+gradle.projectsEvaluated {
+    def target = gradle.rootProject.findProject(':neoforge')
+    if (target == null) return
+    def fixture = gradle.rootProject.findProperty('tdStructureProbeDir')
+    if (!fixture) throw new GradleException('Missing prepared River6 fixture')
+    def probe = new File(gradle.rootProject.rootDir, 'build/cubic-bench/river_v6/' + new File(fixture).name)
+    target.sourceSets.main.java.srcDir(new File(probe, 'java'))
+    target.dependencies.add('compileOnly', target.files(new File(fixture,
+        'mods/bettercubicchunks-neoforge-1.21.1-0.1.10.jar')))
+    target.extensions.getByName('neoForge').runs.named('server') {
+        gameDirectory = target.file(fixture)
+    }
+    target.tasks.named('runServer') {
+        args 'nogui'
+        maxHeapSize = '10G'
+        systemProperty 'td.river6.probe', 'true'
+        systemProperty 'td.river6.requireUnderwaterSlab',
+            gradle.rootProject.findProperty('tdRiver6RequireUnderwaterSlab') ?: 'false'
+        for (def key in ['Seed', 'CenterX', 'CenterZ', 'BedY', 'WaterY']) {
+            def value = gradle.rootProject.findProperty('tdRiver6' + key)
+            if (value != null) systemProperty('td.river6.' + key, value)
+        }
+        systemProperty 'bcc.positionPacking', 'VANILLA'
+    }
+}

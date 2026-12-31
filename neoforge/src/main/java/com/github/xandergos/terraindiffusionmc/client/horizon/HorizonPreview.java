@@ -22,9 +22,11 @@ import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.ModList;
 import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.fml.event.lifecycle.FMLClientSetupEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.RenderGuiEvent;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
+import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.level.ChunkEvent;
 import net.neoforged.neoforge.event.level.LevelEvent;
 import org.slf4j.Logger;
@@ -35,15 +37,26 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 
 /** An integrated-world preview. All server interaction is a read of completed, immutable fields. */
-@EventBusSubscriber(modid = TerrainDiffusionMc.FML_MOD_ID, value = Dist.CLIENT)
 public final class HorizonPreview {
+    // Keep the preview off the game bus entirely unless explicitly requested.
+    @EventBusSubscriber(modid = TerrainDiffusionMc.FML_MOD_ID, value = Dist.CLIENT, bus = EventBusSubscriber.Bus.MOD)
+    public static final class Registration {
+        @SubscribeEvent
+        public static void setup(FMLClientSetupEvent event) {
+            if (HorizonOptions.CURRENT.enabled()) {
+                event.enqueueWork(() -> NeoForge.EVENT_BUS.register(HorizonPreview.class));
+            }
+        }
+    }
+
     private static final Logger LOG = LoggerFactory.getLogger(HorizonPreview.class);
     private static boolean option(String name) {
         return Boolean.parseBoolean(System.getProperty("td.realism.horizon" + name, "true"));
     }
-    private static final boolean ENABLED = option(""), TREES = option(".trees"), BUILDINGS = option(".buildings");
-    private static final boolean FORECAST = option(".prefetch"), VOXY = option(".voxy");
-    private static final boolean PANORAMA = Boolean.getBoolean("td.realism.horizon.panorama");
+    private static final boolean ENABLED = HorizonOptions.CURRENT.enabled();
+    private static final boolean TREES = option(".trees"), BUILDINGS = option(".buildings");
+    private static final boolean FORECAST = option(".prefetch"), VOXY = HorizonOptions.CURRENT.hookVoxy();
+    private static final boolean PANORAMA = HorizonOptions.CURRENT.panorama();
     private static volatile Session session;
     private static ClientLevel client;
     private static Thread worker;

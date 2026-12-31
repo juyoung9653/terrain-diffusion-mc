@@ -1,5 +1,6 @@
 import dev.juyoung.bettercubiclod.PackedCubeStore;
 import java.io.*;
+import java.nio.ByteBuffer;
 import java.nio.file.*;
 import java.util.*;
 
@@ -88,6 +89,20 @@ public final class StorageCheck {
         verify(data,expected);
         System.clearProperty("bettercubiclod.pack");
         replay(test);
+        Path marker=data.resolve("bcl-packed-v1.marker");
+        check(Files.readString(marker).equals("BCL4:2:4"));
+        for (String removedFormat : List.of("BCL4", "BCL4:2:2")) {
+            Files.writeString(marker,removedFormat);
+            reject(()->PackedCubeStore.open(data));
+            check(Files.readString(marker).equals(removedFormat));
+        }
+        Files.writeString(marker,"BCL4:2:4");
+        Path wrongHeader=data.resolve("r.-2.0.1.bcl4");
+        byte[] bytes=Files.readAllBytes(wrongHeader);
+        ByteBuffer.wrap(bytes).putInt(12,2);
+        Files.write(wrongHeader,bytes);
+        reject(()->{try(var store=PackedCubeStore.open(data)){store.read(-17,0,16);}});
+        check(Arrays.equals(bytes,Files.readAllBytes(wrongHeader)));
         Files.write(data.resolve("r.0.0.0.mcr3d"),new byte[0]);
         reject(()->PackedCubeStore.open(data));
     }

@@ -525,11 +525,12 @@ def materialize(api, args, m):
     prep.world = Path(m['source_world']).name
     prep.fresh_streams_3 = bool(m.get('streams_setup'))
     prep.without_streams = m['streams_ablation']['enabled']
-    prep.td_surface_rivers = bool(m.get('td_surface_rivers'))
-    prep.preview_profile = m.get('td_surface_rivers', {}).get('biome_profile')
-    prep.habitat_revision = m.get('td_surface_rivers', {}).get('habitat_revision', 0)
+    surface_setup = m.get('td_surface_rivers', {})
+    prep.td_surface_rivers = bool(surface_setup)
+    prep.preview_profile = surface_setup.get('biome_profile')
+    prep.habitat_revision = 0 if 'preserved_biome_settings' in surface_setup else surface_setup.get('habitat_revision', 0)
     prep.realism_preview = prep.preview_profile is not None
-    independent = m.get('td_surface_rivers', {}).get('independent_biomes', {})
+    independent = surface_setup.get('independent_biomes', {})
     prep.independent_biomes = bool(independent)
     prep.independent_companion = Path(independent['companion']['path']) if independent else None
     prep.copy_streams_cache = m['streams_cache']['enabled']

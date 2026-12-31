@@ -19,7 +19,6 @@ class Reopen {
         int count=0, missing=0;
         try (var file=new DataInputStream(new BufferedInputStream(Files.newInputStream(Path.of("expected"))));
              var store=PackedCubeStore.open(Path.of("copy"))) {
-            if (store.width()!=4) throw new IOException("Expected 64x64x64 storage");
             for (int n=file.readInt();n>0;n--) {
                 int x=file.readInt(), y=file.readInt(), z=file.readInt(), length=file.readInt();
                 byte[] data=store.read(x,y,z);

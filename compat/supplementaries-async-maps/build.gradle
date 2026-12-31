@@ -1,0 +1,30 @@
+plugins {
+    id 'java-library'
+}
+
+group = 'dev.juyoung'
+version = '1.0.0'
+base { archivesName = 'supplementaries-async-maps-neoforge-1.21.1' }
+java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+
+def modsDir = providers.gradleProperty('modsDir').getOrElse(
+        System.getenv('APPDATA') + '/PrismLauncher/instances/1.21.1 neoforge rpg/minecraft/mods')
+dependencies {
+    // Reuse the already resolved NeoForge development classpath. Never rebuild TD here.
+    def md = file('../../neoforge/build/moddev')
+    compileOnly files(new File(md, 'artifacts/neoforge-21.1.264.jar'))
+    compileOnly files(new File(md, 'serverLegacyClasspath.txt').readLines('UTF-8').findAll { it })
+    compileOnly fileTree('../../.gradle/caches/modules-2/files-2.1/io.github.llamalad7/mixinextras-neoforge/0.5.5') {
+        include '**/mixinextras-neoforge-0.5.5.jar'
+    }
+    compileOnly files(['supplementaries-1.21.1-4.1.1-neoforge.jar',
+                       'moonlight-1.21.1-3.8.3-neoforge.jar',
+                       'visibletraders-0.0.7.1.jar'].collect { new File(modsDir, it) })
+}
+
+jar { preserveFileTimestamps = false; reproducibleFileOrder = true }
+tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
+processResources {
+    inputs.property('version', project.version)
+    filesMatching('META-INF/neoforge.mods.toml') { expand(version: project.version) }
+}

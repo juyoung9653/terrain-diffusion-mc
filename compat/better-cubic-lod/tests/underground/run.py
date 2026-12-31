@@ -38,10 +38,13 @@ public final class ServerLevel implements ICubicServerLevel {
     public long getGameTime() { return 1; }
     public ServerLevel getServer() { return this; }
     public boolean isSameThread() { return true; }
-    public List<Player> players() { return List.of(); }
+    public final List<Player> players = new ArrayList<>();
+    public List<Player> players() { return players; }
     public record Player(UUID getUUID,double getX,double getY,double getZ,int getBlockY,
-                         boolean isAlive,boolean isRemoved,boolean isInWater) {
+                         boolean isAlive,boolean isRemoved,boolean isInWater,boolean isSpectator) {
         public Velocity getDeltaMovement() { return new Velocity(); }
+        public double getEyeY() { return getY+1.6; }
+        public Velocity getLookAngle() { var look=new Velocity(); look.x=1; return look; }
     }
     public static final class Velocity { public double x,y,z; }
 }""",
@@ -70,12 +73,15 @@ public record WorldOrogenyRiverState(int scale,int terrainProfile) {
 public class LocalTerrainProvider {
     public static final LocalTerrainProvider TILE = new LocalTerrainProvider();
     public static LocalTerrainProvider peekInstance() { return TILE; }
-    public LocalTerrainProvider peekHeightmap(int z,int x,int endZ,int endX) { return this; }
+    public boolean available=true;
+    public LocalTerrainProvider peekHeightmap(int z,int x,int endZ,int endX) { return available ? this : null; }
     public short[][] heightmap = new short[512][512];
     public LocalTerrainProvider orogenyWater;
     public int minX,minZ;
     public short[][] surfaceY;
-    public boolean contains(int x,int z) { return false; }
+    public boolean contains(int x,int z) {
+        return x>=minX && z>=minZ && z-minZ<surfaceY.length && x-minX<surfaceY[z-minZ].length;
+    }
 }""",
 }
 

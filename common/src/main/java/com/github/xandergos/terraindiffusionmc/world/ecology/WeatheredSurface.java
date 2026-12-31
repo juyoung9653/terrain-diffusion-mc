@@ -60,19 +60,30 @@ final class WeatheredSurface {
     /** Only a natural soil palette can grow a soil mantle. Stone, moraine and sand retain their own caps. */
     static boolean shape(WorldGenLevel level, BlockPos top, NaturalEcology.SurfaceSample surface,
                          int scale, List<StructureProtection> structures, boolean independentSoil, int naturalProfile) {
-        return shape(level, top, surface, scale, structures, independentSoil, naturalProfile, 0, null);
+        return shape(level, top, surface, scale, structures, independentSoil, naturalProfile, 0, null, false);
     }
 
     static boolean shape(WorldGenLevel level, BlockPos top, NaturalEcology.SurfaceSample surface,
                          int scale, List<StructureProtection> structures, boolean independentSoil, int naturalProfile,
-                         float dryDeficit, NaturalEcology.PlannedWaterLevels sampled) {
+                         float dryDeficit, NaturalEcology.PlannedWaterLevels sampled, boolean reconcileGrass) {
         var s = surface.climate();
         if (surface.terrainBiomeId() != 0 || s.biomeId() == 0 || s.wetness() > .15f
                 || s.marineInfluence() > .15f || top.getY() <= 63
                 // A cut bank, a filled river or a previously lowered shore owns its new surface.
                 || top.getY() != HeightConverter.convertToMinecraftHeight((short) surface.elevation(), scale) - 1
-                || !level.getBlockState(top.above()).isAir() || intersectsStructureEnvelope(structures, top))
+                || intersectsStructureEnvelope(structures, top))
             return false;
+        // A neighbouring chunk can plant grass before this column is weathered.
+        // The provisional turf beneath it must not become a permanent cliff border.
+        int grassHeight = 0;
+        if (!level.getBlockState(top.above()).isAir()) {
+            if (!reconcileGrass) return false;
+            grassHeight = EcoSurfaceFeature.earlyGrassHeight(level, top.above(), structures);
+            if (grassHeight == 0) return false;
+            if (HabitatTrace.watches(top.getX(), top.getZ()))
+                HabitatTrace.record(top.getX(), top.getY(), top.getZ(), "soil.earlyGrass",
+                        "height=" + grassHeight + " plant=" + level.getBlockState(top.above()));
+        }
         BlockState skin = level.getBlockState(top);
         boolean bare = rock(skin) || skin.is(Blocks.GRAVEL);
         boolean sand = skin.is(Blocks.SAND);
@@ -141,7 +152,7 @@ final class WeatheredSurface {
             if (!soil(support) && !rock(support)) return false;
             for (int i = 1; i <= debris; i++) {
                 BlockPos pos = top.above(i);
-                if (level.isOutsideBuildHeight(pos) || !level.getBlockState(pos).isAir()
+                if (level.isOutsideBuildHeight(pos) || (i > grassHeight && !level.getBlockState(pos).isAir())
                         || intersectsStructureEnvelope(structures, pos)) return false;
             }
         }
@@ -199,11 +210,16 @@ final class WeatheredSurface {
             if (talus && s.temperature() > 3 && s.moisture() > .9f && patch > .78f)
                 rind = Blocks.MOSSY_COBBLESTONE;
             if (!skin.is(rind)) changed |= level.setBlock(top, rind.defaultBlockState(), 2);
+            // Clear both halves before raising a boulder into the lower half.
+            if (grassHeight > 0 && debris > 0)
+                changed |= EcoSurfaceFeature.removeUnsupportedGrass(level, top.above());
             for (int i = 1; i <= debris; i++) {
                 if (!level.setBlock(top.above(i), fragment.defaultBlockState(), 2)) break;
                 changed = true;
             }
         }
+        if (grassHeight > 0 && debris == 0 && !soil(level.getBlockState(top)))
+            changed |= EcoSurfaceFeature.removeUnsupportedGrass(level, top.above());
         return changed;
     }
 }

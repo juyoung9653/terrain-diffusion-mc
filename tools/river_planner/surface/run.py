@@ -66,7 +66,7 @@ def prepare(source, target, seed, scale, infinite, mods, profile, habitat_revisi
                         ('moogsstructurelib-', 'moogs_structures.json'), ('t_and_t-', 'towns_and_towers'),
                         ('snowrealmagic-', 'snowrealmagic-common.yaml'), ('kiwi-', 'kiwi-common.yaml'),
                         ('snowundertrees-', 'snowundertrees-common.toml'), ('simple_snowy_fix-', 'simple_snowy_fix_common.json'),
-                        ('lush-neoforge-', 'lush.json')]:
+                        ('lush-neoforge-', 'lush.json'), ('terrain_slabs-neoforge-', 'terrain_slabs.json')]:
         if any(name.lower().startswith(prefix) for name in mods):
             path = source / 'config' / rel
             inputs.extend(_walk_files(path) if path.is_dir() else [path])

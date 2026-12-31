@@ -3,6 +3,13 @@ package dev.juyoung.bettercubiclod.mixin;
 import dev.fallingcloud.bettercubicchunks.chunk.CubicColumnState;
 import dev.fallingcloud.bettercubicchunks.server.BuriedCubes;
 import dev.fallingcloud.bettercubicchunks.server.CubicServerLevel;
+import dev.fallingcloud.bettercubicchunks.server.tracking.CubeViewTracker;
+import dev.fallingcloud.bettercubicchunks.server.tracking.CubeTrackingView;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import java.util.function.Consumer;
+import java.util.function.LongConsumer;
+import java.util.function.LongPredicate;
 import dev.juyoung.bettercubiclod.SubsurfacePrefetch;
 import dev.juyoung.bettercubiclod.TerrainDimensions;
 import it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet;
@@ -16,6 +23,7 @@ import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.ModifyArg;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
@@ -63,6 +71,54 @@ abstract class SubsurfaceMixin implements SubsurfacePrefetch.Access {
     @Inject(method = "schedule", at = @At("HEAD"))
     private void bettercubiclod$release(long tick, long budget, CallbackInfo ci) {
         if (bettercubiclod$subsurface != null) bettercubiclod$subsurface.promote(buried, pending);
+    }
+
+    @WrapOperation(method="tick",at=@At(value="INVOKE",
+            target="Ldev/fallingcloud/bettercubicchunks/server/tracking/CubeViewTracker;forEachView(Ljava/util/function/Consumer;)V"))
+    private void bettercubiclod$caveOrigins(CubeViewTracker tracker, Consumer<CubeTrackingView> visit,
+                                             Operation<Void> original) {
+        var state=bettercubiclod$subsurface;
+        if (state==null || !state.tracking()) original.call(tracker,visit);
+        else state.forEachPlayerView(visit);
+    }
+
+    @WrapOperation(method="tick",at=@At(value="INVOKE",
+            target="Ldev/fallingcloud/bettercubicchunks/server/tracking/CubeViewTracker;forEachCenter(Ldev/fallingcloud/bettercubicchunks/server/tracking/CubeViewTracker$CenterVisitor;)V"))
+    private void bettercubiclod$playerRadius(CubeViewTracker tracker, CubeViewTracker.CenterVisitor visit,
+                                              Operation<Void> original) {
+        var state=bettercubiclod$subsurface;
+        if (state==null || !state.tracking()) original.call(tracker,visit);
+        else state.releaseNearPlayers(buried,pending::add);
+    }
+
+    @ModifyArg(method="tick", at=@At(value="INVOKE",
+            target="Ldev/fallingcloud/bettercubicchunks/server/BuriedCubes;releaseWhere(Ljava/util/function/LongPredicate;Ljava/util/function/LongConsumer;)V"), index=1)
+    private LongConsumer bettercubiclod$reachable(LongConsumer enqueue) {
+        var state=bettercubiclod$subsurface;
+        if (state==null || !state.tracking()) return enqueue;
+        return key -> {
+            enqueue.accept(key);
+            state.opened(key);
+        };
+    }
+
+    @WrapOperation(method="schedule",at=@At(value="INVOKE",
+            target="Ldev/fallingcloud/bettercubicchunks/server/tracking/CubeViewTracker;priority(J)I"))
+    private int bettercubiclod$priority(CubeViewTracker tracker,long key,Operation<Integer> original) {
+        int distance=original.call(tracker,key);
+        return bettercubiclod$subsurface==null ? distance : bettercubiclod$subsurface.schedulePriority(key,distance);
+    }
+
+    @ModifyArg(method="scheduleNearestFirst",at=@At(value="INVOKE",
+            target="Ldev/fallingcloud/bettercubicchunks/server/tracking/CubeViewTracker;forEachNearestFirst(Ljava/util/function/LongPredicate;)V"), index=0)
+    private LongPredicate bettercubiclod$nearest(LongPredicate visit) {
+        return bettercubiclod$subsurface==null ? visit : bettercubiclod$subsurface.nearestFirst(pending,visit);
+    }
+
+    @WrapOperation(method="batchable",at=@At(value="INVOKE",
+            target="Ldev/fallingcloud/bettercubicchunks/server/CubicServerLevel;isNearWanted(J)Z"))
+    private boolean bettercubiclod$batch(CubicServerLevel cubes,long key,Operation<Boolean> original) {
+        return original.call(cubes,key) && (bettercubiclod$subsurface==null || !bettercubiclod$subsurface.deferBatch(key));
     }
 
     @Inject(method = "finalizeFull", at = @At("RETURN"))

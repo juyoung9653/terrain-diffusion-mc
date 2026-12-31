@@ -331,7 +331,8 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
                         if (trace) HabitatTrace.record(x, topY, z, "soil.placed", material + " actual=" + level.getBlockState(top));
                         if (upland && !preserveMineralShore && nearbyWaterLevel == 0)
                             changed |= WeatheredSurface.shape(level, top, surfaceSample, reliefScale,
-                                    protectedStructurePieces, independent, naturalProfile, deficit, plannedWater);
+                                    protectedStructurePieces, independent, naturalProfile, deficit, plannedWater,
+                                    habitatRevision == TerrainDiffusionBiomeSource.DRYLAND_HABITAT_REVISION);
                     }
                 }
                 if (trace) HabitatTrace.record(x, topY, z, "soil.weathered", level.getBlockState(top)
@@ -599,11 +600,27 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
         return changed;
     }
 
-    private static boolean removeUnsupportedGrass(WorldGenLevel level, BlockPos pos) {
+    private static boolean grassOrFern(BlockState plant) {
+        return plant.is(Blocks.SHORT_GRASS) || plant.is(Blocks.TALL_GRASS)
+                || plant.is(Blocks.FERN) || plant.is(Blocks.LARGE_FERN) || plant.is(GRASS) || plant.is(FERN);
+    }
+
+    /** Only a complete, dry patch from earlier decoration can yield to the owner's terrain. */
+    static int earlyGrassHeight(WorldGenLevel level, BlockPos pos, List<StructureProtection> structures) {
         BlockState plant = level.getBlockState(pos);
-        if (!(plant.is(Blocks.SHORT_GRASS) || plant.is(Blocks.TALL_GRASS)
-                || plant.is(Blocks.FERN) || plant.is(Blocks.LARGE_FERN) || plant.is(GRASS) || plant.is(FERN)))
-            return false;
+        if (!grassOrFern(plant) || !plant.getFluidState().isEmpty()
+                || intersectsStructureEnvelope(structures, pos)) return 0;
+        if (!plant.hasProperty(DoublePlantBlock.HALF)) return 1;
+        if (plant.getValue(DoublePlantBlock.HALF) != DoubleBlockHalf.LOWER) return 0;
+        BlockPos high = pos.above();
+        BlockState upper = level.getBlockState(high);
+        return upper.is(plant.getBlock()) && upper.getValue(DoublePlantBlock.HALF) == DoubleBlockHalf.UPPER
+                && upper.getFluidState().isEmpty() && !intersectsStructureEnvelope(structures, high) ? 2 : 0;
+    }
+
+    static boolean removeUnsupportedGrass(WorldGenLevel level, BlockPos pos) {
+        BlockState plant = level.getBlockState(pos);
+        if (!grassOrFern(plant)) return false;
         if (plant.hasProperty(DoublePlantBlock.HALF)
                 && plant.getValue(DoublePlantBlock.HALF) == DoubleBlockHalf.LOWER) {
             BlockState upper = level.getBlockState(pos.above());
