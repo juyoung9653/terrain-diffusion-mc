@@ -47,7 +47,7 @@ public final class InstanceStructureCompatibilityTest {
             StructureSet targetSet=set(target, random);
             ok(InstanceStructureCompatibility.retainsSet(targetSet,td), item.getKey()+" retains TD set");
             Map<Structure,List<StructurePlacement>> placements=new LinkedHashMap<>();
-            InstanceStructureCompatibility.addPlacements(td,List.of(new Holder<>(targetSet,null)),placements);
+            InstanceStructureCompatibility.addPlacements(td,List.of(new Holder<>(targetSet,null)),placements, Map.of());
             ok(placements.get(target.value()).equals(List.of(random)), item.getKey()+" retains exact placement");
             Predicate<Holder<Biome>> original=b -> b==vanilla;
             Predicate<Holder<Biome>> adjusted=InstanceStructureCompatibility.validBiomes(td,item.getKey(),original);
@@ -62,6 +62,36 @@ public final class InstanceStructureCompatibilityTest {
         ok(accepted.equals(Set.of(mangrove)), "fast locate has no non-TD additions");
         InstanceStructureCompatibility.addEligibleBiomes(td, "example:other", accepted);
         ok(accepted.equals(Set.of(mangrove)), "unknown structures are not broadened");
+        var desert = biome("terrain-diffusion-mc:ecology/desert");
+        var forest = biome("terrain-diffusion-mc:ecology/tropical_forest");
+        var nativeDesert = biome("minecraft:desert");
+        var nativeJungle = biome("minecraft:jungle");
+        var nativeBadlands = biome("minecraft:badlands");
+        var active = source(true, desert, forest, nativeDesert, nativeJungle);
+        active.outputs = Set.of(desert, forest); // advertised vanilla land never emitted
+        var ruin = new Structure(List.of(nativeDesert));
+        var temple = new Structure(List.of(nativeJungle));
+        var covered = new Structure(List.of(forest, nativeDesert));
+        var badlands = new Structure(List.of(nativeBadlands));
+        var disabled = new Structure();
+        List<Holder<StructureSet>> sets = new ArrayList<>();
+        int ordinal = 0;
+        for (var structure : List.of(ruin, temple, covered, badlands, disabled)) {
+            var key = ResourceKey.<Structure>create("structure",ResourceLocation.parse("test:site_"+ordinal++));
+            sets.add(new Holder<>(set(new Holder<>(structure, key), random),null));
+        }
+        var assigned = InstanceStructureCompatibility.assignments(active,sets);
+        ok(assigned.equals(Map.of(ruin, Set.of(desert), temple, Set.of(forest))), "strict TD habitat assignments");
+        ok(InstanceStructureCompatibility.retainsSet(sets.getFirst().value(),active), "retains mapped set");
+        ok(!InstanceStructureCompatibility.retainsSet(sets.getLast().value(),active), "disabled set stays absent");
+        var permits = InstanceStructureCompatibility.validBiomes(active, "test:site_0", ruin.biomes()::contains, assigned.get(ruin));
+        ok(permits.test(desert) && !permits.test(forest) && !permits.test(nativeDesert), "replace only with TD desert");
+        var placements = new HashMap<Structure,List<StructurePlacement>>();
+        InstanceStructureCompatibility.addPlacements(active,sets,placements,assigned);
+        ok(placements.keySet().equals(assigned.keySet()), "native locate matches assignments");
+        ok(InstanceStructureCompatibility.assignments(source(false, desert, forest),sets).isEmpty(), "non TD world");
+        active.natural = false;
+        ok(InstanceStructureCompatibility.assignments(active,sets).isEmpty(), "classic TD world");
         System.out.println("InstanceStructureCompatibilityTest: PASS TD-only biome mappings and fast-locate eligibility");
     }
 }

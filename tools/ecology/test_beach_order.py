@@ -36,6 +36,19 @@ def cycle(orders):
 
 
 class BeachFeatureOrderTest(unittest.TestCase):
+    def test_local_modifications_precedes_surface_structures(self):
+        # EcoSurfaceFeature's pre-placement soil rule depends on this exact step.
+        steps = {}
+        for path in (DATA / "worldgen/biome/ecology").glob("*.json"):
+            features = json.loads(path.read_text(encoding="utf8"))["features"]
+            indices = [i for i, group in enumerate(features) for feature in group
+                       if feature == "terrain-diffusion-mc:eco_surface"]
+            if indices:
+                steps[path.stem] = indices
+        self.assertEqual(23, len(steps))
+        for biome, indices in steps.items():
+            self.assertEqual([2], indices, biome)
+
     def test_beach_alias_breaks_runtime_water_skin_cycle(self):
         land = json.loads((DATA / "worldgen/placed_feature/eco_surface.json").read_text())
         beach = json.loads((DATA / "worldgen/placed_feature/eco_beach_surface.json").read_text())

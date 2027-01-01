@@ -269,7 +269,8 @@ public final class StructureDensityProbe {
                 report.put("villageWorkAtCensus", StructurePlacementRuntime.villageWork(state));
                 report.put("orderedCandidateOwners", ordered.stream().map(p -> List.of(p.x, p.z)).toList());
             }
-            if (Boolean.getBoolean("td.density.choiceTrace")
+            var habitats = server.getServerDirectory().resolve("verify-biome-sites.txt");
+            if (Files.exists(habitats) || Boolean.getBoolean("td.density.choiceTrace")
                     || Files.exists(server.getServerDirectory().resolve("trace-village-choices.txt"))) {
                 report.put("unifiedVillageChoiceCache",villageChoiceCache(registry));
                 report.put("beachReservationRivals",beachReservationRivals(registry));
@@ -329,13 +330,15 @@ public final class StructureDensityProbe {
             List<Map<String,Object>> locateChecks=new ArrayList<>();
             for(var start:actual) {
                 String id=registry.getKey(start.getStructure()).toString();
-                if(!VillageDistributionGeometry.isVillage(id,registry.wrapAsHolder(start.getStructure()).is(villageTag))) continue;
+                boolean remapped = Files.exists(habitats) && !com.github.xandergos.terraindiffusionmc.world.structure
+                        .ScaledStructureState.destinations(state,start.getStructure()).isEmpty();
+                if(!remapped && !VillageDistributionGeometry.isVillage(id,registry.wrapAsHolder(start.getStructure()).is(villageTag))) continue;
                 var owner=start.getChunkPos();
                 var found=server.submit(()->generator.findNearestMapStructure(level,
                         net.minecraft.core.HolderSet.direct(registry.wrapAsHolder(start.getStructure())),
                         new BlockPos(owner.getMiddleBlockX(),64,owner.getMiddleBlockZ()),0,false)).get(60,TimeUnit.SECONDS);
                 if(found==null || (found.getFirst().getX()>>4)!=owner.x || (found.getFirst().getZ()>>4)!=owner.z)
-                    throw new AssertionError("Native locate lost accepted village "+id+" at "+owner+": "+found);
+                    throw new AssertionError("Native locate lost accepted structure "+id+" at "+owner+": "+found);
                 locateChecks.add(Map.of("id",id,"owner",List.of(owner.x,owner.z),"found",found.getFirst().toShortString()));
                 if(locateChecks.size()>=3) break;
             }
@@ -371,6 +374,9 @@ public final class StructureDensityProbe {
             }
             report.put("policyRoundTrips",policyRoundTrips);
             report.put("terrainPolicyVersion",StructurePlacementRuntime.CURRENT_TERRAIN_POLICY);
+            if (Files.exists(habitats))
+                report.put("biomeSites", StructureRepairChecks.biomeSites(server,
+                        new ChunkPos(centerX,centerZ), Files.readAllLines(habitats)));
             report.put("foundationSupportChecks",FoundationSupportChecks.run(level,actual));
             report.put("structureSite",StructureSiteChecks.verify(level));
             if (Files.exists(server.getServerDirectory().resolve("verify-structure-sites.txt")))

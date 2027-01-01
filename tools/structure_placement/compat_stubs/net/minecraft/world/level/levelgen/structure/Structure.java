@@ -1,3 +1,9 @@
 package net.minecraft.world.level.levelgen.structure;
 
-public class Structure {}
+import java.util.List;
+import net.minecraft.core.Holder;
+import net.minecraft.world.level.biome.Biome;
+
+public record Structure(List<Holder<Biome>> biomes) {
+    public Structure() { this(List.of()); }
+}

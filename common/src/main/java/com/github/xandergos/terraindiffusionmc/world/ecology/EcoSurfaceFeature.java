@@ -25,10 +25,12 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.level.levelgen.GenerationStep;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.feature.Feature;
 import net.minecraft.world.level.levelgen.feature.FeaturePlaceContext;
 import net.minecraft.world.level.levelgen.feature.configurations.NoneFeatureConfiguration;
+import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.world.level.levelgen.structure.StructurePiece;
 import net.minecraft.world.level.levelgen.structure.StructureStart;
 
@@ -77,7 +79,7 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
         // A structure reference covers the whole chunk in its bookkeeping, but
         // its pieces do not.  Protect only actual template cells: an underground
         // reference must not leave a 16-by-16 natural wetland bed unpainted.
-        List<StructureProtection> protectedStructurePieces = structurePieces(level, owner, chunkX, chunkZ);
+        List<StructureProtection> protectedStructurePieces = structurePieces(level, owner, chunkX, chunkZ, true);
         for (int localZ = 0; localZ < 16; localZ++) {
             for (int localX = 0; localX < 16; localX++) {
                 int x = startX + localX;
@@ -139,9 +141,13 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
                 boolean ordinaryBeachTurf = net.minecraft.world.level.biome.Biomes.BEACH.location().equals(currentBiome)
                         && surface.is(Blocks.GRASS_BLOCK);
                 if (ordinaryBeachTurf && !dryShore && !dryOriginalLandBeach) {
-                    if (intersectsStructureEnvelope(protectedStructurePieces, top)) continue;
-                    if (narrowDryTurfProjection(level, top, true, dryShoreSurfaces))
-                        changed |= placeSupportedSand(level, top, false);
+                    DryGround ground = dryGround(protectedStructurePieces, top);
+                    if (ground == DryGround.PROTECTED) continue;
+                    if (narrowDryTurfProjection(level, top, true, dryShoreSurfaces)) {
+                        if (ground == DryGround.SURFACE_ONLY)
+                            changed |= paintStructureGround(level, top, surfaceY, surface, Blocks.SAND);
+                        else changed |= placeSupportedSand(level, top, false);
+                    }
                     continue;
                 }
                 if (!dryShore && !dryGravelShore && !dryOriginalLandBeach && !riverOverlay
@@ -209,10 +215,8 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
                     // an artificial grass ribbon.
                     changed |= placeWetlandSediment(level, top, protectedStructurePieces);
                 } else {
-                    // Dry mineral and palette writes retain the conservative
-                    // whole structure envelope.  Only wetland sediment may use
-                    // a known Structory template's empty cells.
-                    if (intersectsStructureEnvelope(protectedStructurePieces, top)) continue;
+                    DryGround ground = dryGround(protectedStructurePieces, top);
+                    if (ground == DryGround.PROTECTED) continue;
                     if (stands && material == FeatureEcologyMath.SurfaceMaterial.GRASS && !waterCover
                             && !wetlandBiome && localWaterLevel == 0 && surfaceSample.terrainBiomeId() == 0
                             && sample.marineInfluence() < .12f && sample.slope() < .26f
@@ -226,18 +230,24 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
                             material = FeatureEcologyMath.SurfaceMaterial.PODZOL;
                         }
                     }
+                    Block targetBlock = switch (material) {
+                        case SAND -> Blocks.SAND;
+                        case COARSE_DIRT -> Blocks.COARSE_DIRT;
+                        case PODZOL -> Blocks.PODZOL;
+                        case GRAVEL -> Blocks.GRAVEL;
+                        case STONE -> Blocks.STONE;
+                        default -> Blocks.GRASS_BLOCK;
+                    };
+                    if (ground == DryGround.SURFACE_ONLY) {
+                        changed |= paintStructureGround(level, top, surfaceY, surface, targetBlock);
+                        continue; // No support edits or groundcover cleanup through a piece.
+                    }
                     if (material == FeatureEcologyMath.SurfaceMaterial.SAND) {
                         changed |= placeSupportedSand(level, top, allowImmersiveWeatheringSandySoil);
                     } else if (dryGravelShore) {
                         changed |= placeSupportedMineral(level, top, Blocks.GRAVEL.defaultBlockState(), Blocks.STONE.defaultBlockState());
                     } else {
-                        BlockState target = switch (material) {
-                            case COARSE_DIRT -> Blocks.COARSE_DIRT.defaultBlockState();
-                            case PODZOL -> Blocks.PODZOL.defaultBlockState();
-                            case GRAVEL -> Blocks.GRAVEL.defaultBlockState();
-                            case STONE -> Blocks.STONE.defaultBlockState();
-                            default -> Blocks.GRASS_BLOCK.defaultBlockState();
-                        };
+                        BlockState target = targetBlock.defaultBlockState();
                         boolean painted = replace(level, top, target);
                         changed |= painted;
                         // The legacy surface palette is unchanged. Only clear pre-existing dry
@@ -277,9 +287,14 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
 
     static List<StructureProtection> structurePieces(WorldGenLevel level, ChunkAccess owner,
                                                       int chunkX, int chunkZ) {
+        return structurePieces(level, owner, chunkX, chunkZ, false);
+    }
+
+    private static List<StructureProtection> structurePieces(WorldGenLevel level, ChunkAccess owner,
+                                                             int chunkX, int chunkZ, boolean dryPalette) {
         List<StructureProtection> boxes = new ArrayList<>();
         int minX=chunkX<<4, minZ=chunkZ<<4;
-        addStructurePieces(level, boxes, owner.getAllStarts().values(), minX, minZ);
+        addStructurePieces(level, boxes, owner.getAllStarts().values(), minX, minZ, dryPalette);
         for (var entry : owner.getAllReferences().entrySet()) {
             for (long packedReference : entry.getValue()) {
                 int referenceX = ChunkPos.getX(packedReference);
@@ -288,50 +303,97 @@ public final class EcoSurfaceFeature extends Feature<NoneFeatureConfiguration> {
                         ? owner : level.getChunk(referenceX, referenceZ, ChunkStatus.STRUCTURE_STARTS, false);
                 if (source == null) continue;
                 StructureStart start = source.getStartForStructure(entry.getKey());
-                if (start != null) addStructurePieces(level, boxes, List.of(start), minX, minZ);
+                if (start != null) addStructurePieces(level, boxes, List.of(start), minX, minZ, dryPalette);
             }
         }
         return boxes;
     }
 
     private static void addStructurePieces(WorldGenLevel level, List<StructureProtection> boxes,
-                                           Iterable<StructureStart> starts, int chunkMinX, int chunkMinZ) {
+                                           Iterable<StructureStart> starts, int chunkMinX, int chunkMinZ,
+                                           boolean dryPalette) {
         for (StructureStart start : starts) {
             if (start == null || !start.isValid()) continue;
             ResourceLocation id = level.registryAccess().registryOrThrow(Registries.STRUCTURE)
                     .getKey(start.getStructure());
             boolean selectivelyUnprotectWetlandBed = STRUCTORY_SWAMP_RUIN.equals(id);
+            var step = start.getStructure().step();
             for (StructurePiece piece : start.getPieces()) {
                 var bounds=piece.getBoundingBox();
                 if (bounds.maxX()<chunkMinX || bounds.minX()>chunkMinX+15
                         || bounds.maxZ()<chunkMinZ || bounds.minZ()>chunkMinZ+15) continue;
-                var templateWrites=selectivelyUnprotectWetlandBed
+                // Only the dry pass needs early masks. Unknown processors and
+                // projections return null and retain the entire placed envelope.
+                var templateWrites=selectivelyUnprotectWetlandBed || (dryPalette && !pending(step))
                         ? StructurePieceOccupancy.templateWritePositions(piece) : null;
-                boxes.add(new StructureProtection(piece, templateWrites));
+                boxes.add(new StructureProtection(bounds, templateWrites, step, selectivelyUnprotectWetlandBed));
             }
         }
     }
 
-    /** The prior conservative guard for every non-sediment surface write. */
+    enum DryGround { NORMAL, SURFACE_ONLY, PROTECTED }
+
+    private static boolean pending(GenerationStep.Decoration step) {
+        // Both eco_surface aliases run at LOCAL_MODIFICATIONS. Structures run
+        // before features within a step, so equality is already too late.
+        return step.ordinal() > GenerationStep.Decoration.LOCAL_MODIFICATIONS.ordinal();
+    }
+
+    /** Later pieces (including terrain-matching streets) have not written any
+     * blocks yet. Give their native placement the local soil, not a grass pad.
+     * Any already placed piece wins overlaps, independent of registry order. */
+    static DryGround dryGround(List<StructureProtection> boxes, BlockPos top) {
+        DryGround result = DryGround.NORMAL;
+        for (StructureProtection protection : boxes) {
+            var box = protection.bounds();
+            if (box.isInside(top)) {
+                if (!pending(protection.step()) && (protection.templateWrites() == null
+                        || protection.templateWrites().contains(top.asLong()))) return DryGround.PROTECTED;
+                result = DryGround.SURFACE_ONLY;
+            } else if (!pending(protection.step()) && box.intersects(top.getX(), top.getZ(), top.getX(), top.getZ())
+                    && top.getY() - 2 <= box.maxY() && top.getY() + 2 >= box.minY()) {
+                // A three-deep mineral profile or double-plant cleanup could
+                // reach an earlier structure even when the top lies outside.
+                result = DryGround.SURFACE_ONLY;
+            }
+        }
+        return result;
+    }
+
+    static boolean paintStructureGround(WorldGenLevel level, BlockPos top, int surfaceY,
+                                        BlockState surface, Block target) {
+        // WG heightmaps can predate neighbouring decoration. Check actual cover
+        // and support too; never clear a plant or stabilize a ledge here.
+        if (surfaceY != top.getY() || surface.is(target) || !isExposedSoil(surface, target == Blocks.SAND)
+                || !surface.getFluidState().isEmpty() || surface.hasBlockEntity()
+                || !level.getBlockState(top.above()).isAir()) return false;
+        BlockPos below = top.below();
+        if (!level.getBlockState(below).isFaceSturdy(level, below, Direction.UP)) return false;
+        return replace(level, top, target.defaultBlockState());
+    }
+
+    /** Retain the full envelope for vegetation, terrain shaping and ice. */
     static boolean intersectsStructureEnvelope(List<StructureProtection> boxes, BlockPos pos) {
         for (StructureProtection protection : boxes)
-            if (protection.piece().getBoundingBox().isInside(pos)) return true;
+            if (protection.bounds().isInside(pos)) return true;
         return false;
     }
 
     /** Narrow exception for natural wetland sediment inside an audited swamp ruin. */
     static boolean intersectsSedimentProtection(List<StructureProtection> boxes, BlockPos pos) {
         for (StructureProtection protection : boxes) {
-            if (!protection.piece().getBoundingBox().isInside(pos)) continue;
+            if (!protection.bounds().isInside(pos)) continue;
             // Structory's swamp ruin has broad empty template bounds over this
             // wetland.  Preserve its authored writes, but let normal sediment
             // treatment reach an otherwise untouched bed within those bounds.
-            if (protection.templateWrites()==null || protection.templateWrites().contains(pos.asLong())) return true;
+            if (!protection.selectiveWetland() || protection.templateWrites()==null
+                    || protection.templateWrites().contains(pos.asLong())) return true;
         }
         return false;
     }
 
-    record StructureProtection(StructurePiece piece, java.util.Set<Long> templateWrites) { }
+    record StructureProtection(BoundingBox bounds, java.util.Set<Long> templateWrites,
+                               GenerationStep.Decoration step, boolean selectiveWetland) { }
 
     private static boolean isEcologyBiomeId(ResourceLocation id) {
         return id.getNamespace().equals(TerrainDiffusionLifecycle.MOD_ID) && id.getPath().startsWith("ecology/");

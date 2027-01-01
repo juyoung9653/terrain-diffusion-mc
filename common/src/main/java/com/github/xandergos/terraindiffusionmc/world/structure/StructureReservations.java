@@ -31,6 +31,10 @@ public final class StructureReservations {
     // getPotentialStructureChunk() read the same effective spacing from Memo.
     // applyAdditionalChunkRestrictions() excludes disabled/replaced sets.
     private static final String MOOG_SPREAD="com.finndog.moogs_structures.world.structures.placements.AdvancedRandomSpread";
+    // 4.1.1 changes count and distance. The generator state still owns the actual ring positions.
+    private static final String MOOG_RINGS="com.finndog.moogs_structures.world.structures.placements.ConditionalConcentricRings";
+    private static final Map<String,String> MOOG_RING_BYTES=Map.of(
+            MOOG_RINGS.replace('.','/')+".class","4845652cd634e40ee8c6ca9d866a217f1fe22fa2c73697727a883bb951c0eaa4");
     private static final Map<String,String> MOOG_GRID_BYTES=Map.of(
             MOOG_SPREAD.replace('.','/')+".class","a7242f77c575fe969b86a47f37b850ea827d8fd00c1434e726157ebfb5b66308",
             MOOG_SPREAD.replace('.','/')+"$Memo.class","1bc7576ce686fd5594c3981a96af952e39966ff85aa9a2d5678dd2ce397b83c5");
@@ -41,9 +45,29 @@ public final class StructureReservations {
             JungleTempleStructure.class,OceanRuinStructure.class,ShipwreckStructure.class,
             SwampHutStructure.class,RuinedPortalStructure.class,OceanMonumentStructure.class,
             MineshaftStructure.class,WoodlandMansionStructure.class);
-    // Audited installed YUNG API 5.1.9 / Better Mineshafts 5.1.1. Root and assembly
-    // bytecode guards prevent silently extending this audit to another implementation.
+    // Only reviewed, seed-local assembly paths may reserve their actual footprint.
+    private static final String MOOG_GENERIC = "com.finndog.moogs_structures.world.structures.GenericJigsawStructure";
     private static final Map<String,Map<String,String>> MODDED_PREFLIGHT=Map.of(
+            MOOG_GENERIC,Map.of(
+                    "com/finndog/moogs_structures/world/structures/GenericJigsawStructure.class","b3848521d3b3fdeeb60510da5750bc33c0c942bc664b19442e915643e4cdc2a7",
+                    "com/finndog/moogs_structures/world/structures/pieces/PieceLimitedJigsawManager.class","be0acdb729081b7678fa9d4296ad16ea248247cab04efadbbc5e3a2df42ff2dc",
+                    "com/finndog/moogs_structures/world/structures/pieces/PieceLimitedJigsawManager$Assembler.class","82e015aebf64b0f865f501ee1ee530d11b1c56dd2bc19f0963fe34437bbdc66c",
+                    "com/finndog/moogs_structures/utils/GeneralUtils.class","884ef76b1a60cdf67195759974dd22de05fb75938486a964741f92ee4e48819c",
+                    "com/finndog/moogs_structures/misc/structurepiececounter/StructurePieceCountsManager.class","660b43364f0a4f651188f3ae7e9d69e3eb01f8ce1c1aa7d2c95077a8e2285b57",
+                    "com/finndog/moogs_structures/utils/BoxOctree.class","c7e7dd428fe95a4336a827d433656b01d6b48498c5f6b6aec519ab753ea6cb88",
+                    "com/finndog/moogs_structures/world/structures/pieces/VersionAwareSinglePoolElement.class","5f95921b2bad1899d05e5387aeb2fc6002da62b05a8f9d9f9361e822ed2f1663",
+                    "com/finndog/moogs_structures/world/structures/terrainadaptation/EnhancedTerrainAdaptation.class","31c74d224e2475d63b1cca7b09dddc87258f994086231166643e99d38e267552"),
+            // Better Dungeons 5.1.4 builds the tunnel tree locally from the context random.
+            "com.yungnickyoung.minecraft.betterdungeons.world.structure.spider_dungeon.SpiderDungeonStructure",Map.of(
+                    "com/yungnickyoung/minecraft/betterdungeons/world/structure/spider_dungeon/piece/SpiderDungeonBigTunnelPiece.class","762c8cd673e01f7040f0d947f6121b834f221eee42c478c4e20c5912574c8152",
+                    "com/yungnickyoung/minecraft/betterdungeons/world/structure/spider_dungeon/piece/SpiderDungeonEggRoomPiece.class","cd512043638c952388e06334545e2bd605af443fb02350abe765355e074d3f9e",
+                    "com/yungnickyoung/minecraft/betterdungeons/world/structure/spider_dungeon/piece/SpiderDungeonNestPiece.class","6382f85090d1f86ba659821044bbc2ec795f65f112899c9c174cb7d78fcbf9a8",
+                    "com/yungnickyoung/minecraft/betterdungeons/world/structure/spider_dungeon/piece/SpiderDungeonPiece.class","03ae6cf738134945d275a2e5c9cc9cb491ebdc5695840e21610bb992b9e519d5",
+                    "com/yungnickyoung/minecraft/betterdungeons/world/structure/spider_dungeon/piece/SpiderDungeonSmallTunnelPiece.class","cbc563504109e97c536a6527c8af586aeab0ba01e81412d455a5ec647719c6aa",
+                    "com/yungnickyoung/minecraft/betterdungeons/world/structure/spider_dungeon/SpiderDungeonStructure.class","6930ccd5802443b71d12dcdb6d7b7fe2ea17970c3eca545d81130fe6354828c9"),
+            // Better Archeology 1.3.9 checks the local height and assembles a seeded vanilla jigsaw.
+            "net.Pandarix.world.structure.ArcheologyStructures",Map.of(
+                    "net/Pandarix/world/structure/ArcheologyStructures.class","188f23dcda2f655ea36129d542ba6b7af9f7b5e48283e9c3630247098e618865"),
             "com.yungnickyoung.minecraft.yungsapi.world.structure.YungJigsawStructure",Map.of(
                     "com/yungnickyoung/minecraft/yungsapi/world/structure/YungJigsawStructure.class","debd4d27d15afdb45dbacdf001529766bb63298a75610e83b1ec303c02f1cccd",
                     "com/yungnickyoung/minecraft/yungsapi/world/structure/jigsaw/JigsawManager.class","76073a9f443070a47a98c23401c82afb9dae3e1f43b4e96ef80c3f2e8226a8fd",
@@ -57,6 +81,7 @@ public final class StructureReservations {
     public record Reservation(PlacementGeometry.Candidate candidate, Descriptor descriptor) {}
     @FunctionalInterface public interface Preflight {
         Descriptor assemble(Structure structure, ChunkPos owner);
+        default StructurePlacementAudit.Context audit() { return null; }
         default Descriptor assemble(Structure structure, ChunkPos owner, StructureHeightCache heights) {
             return assemble(structure,owner);
         }
@@ -67,7 +92,16 @@ public final class StructureReservations {
     private final PlacementGeometry.PreflightCache<Key,Optional<VillageChoice>> villageCells=new PlacementGeometry.PreflightCache<>(2048);
     private final PlacementGeometry.AcceptedIndex<Key,Descriptor> accepted=new PlacementGeometry.AcceptedIndex<>();
     private record SetPlan(String id, StructureSet set, int radius, int gap, double multiplier,
-                           Set<String> memberIds, boolean hasDesertVillage, PlacementGeometry.Gap unselectedGap) {
+                           Set<String> memberIds, boolean hasDesertVillage, PlacementGeometry.Gap unselectedGap,
+                           int minOriginDistance) {
+        boolean allowedOrigin(ChunkPos pos, long seed) {
+            if (!set.placement().applyAdditionalChunkRestrictions(pos.x,pos.z,seed)) return false;
+            if (minOriginDistance < 0) return true;
+            // Match AdvancedRandomSpread 4.1.1 exactly, including its int arithmetic
+            // and chunk corner. Never enter its recursive exclusion search here.
+            int x = pos.getMinBlockX(), z = pos.getMinBlockZ();
+            return x*x + z*z >= minOriginDistance*minOriginDistance;
+        }
         int searchGap(PlacementGeometry.Gap selected) {
             return selected.searchGap(gap,memberIds,hasDesertVillage);
         }
@@ -100,7 +134,10 @@ public final class StructureReservations {
                     || placement.getClass()==UnifiedVillagePlacement.class || VERIFIED_SPREAD_SUBCLASSES.contains(placement.getClass().getName())
                     || (MOOG_SPREAD.equals(placement.getClass().getName())
                         && verifiedModdedClasses.computeIfAbsent(placement.getClass(),StructureReservations::verifiedMoogGrid)));
-            if (!supportedSpread && placement.getClass() != ConcentricRingsStructurePlacement.class) {
+            boolean supportedRings=placement.getClass()==ConcentricRingsStructurePlacement.class
+                    || (placement instanceof ConcentricRingsStructurePlacement && MOOG_RINGS.equals(placement.getClass().getName())
+                        && verifiedModdedClasses.computeIfAbsent(placement.getClass(),StructureReservations::verifiedMoogGrid));
+            if (!supportedSpread && !supportedRings) {
                 LogUtils.getLogger().warn("TD structure reservation rejects unsupported placement {} for {}", placement.getClass().getName(), id);
                 continue;
             }
@@ -120,7 +157,8 @@ public final class StructureReservations {
             // A conservative mixed set has no known member. Never use a possible member's
             // extra distance to veto an unrelated start; the actual commit checks both IDs.
             var unselectedGap = memberIds.size()==1 ? config.gap(memberIds.iterator().next(),gap) : new PlacementGeometry.Gap(gap);
-            plans.add(new SetPlan(id, holder.value(), radius, gap, multiplier, Set.copyOf(memberIds), hasDesertVillage, unselectedGap));
+            plans.add(new SetPlan(id, holder.value(), radius, gap, multiplier, Set.copyOf(memberIds), hasDesertVillage,
+                    unselectedGap, minOriginDistance(placement)));
         }
         plans.sort(Comparator.comparing(SetPlan::id));
         sets = List.copyOf(plans);
@@ -140,19 +178,25 @@ public final class StructureReservations {
 
     /** Exact vanilla weighted draw/removal order, including fallback after local policy failure. */
     private Descriptor preflight(SetPlan set, ChunkPos owner, Preflight assembly) {
-        return preflights.get(new Key(set.id,owner.x,owner.z),() -> {
+        return StructurePlacementAudit.cached(preflights,new Key(set.id,owner.x,owner.z),assembly.audit(),() -> {
             try {
                 var placement=set.set.placement();
                 if (placement instanceof UnifiedVillagePlacement villages) {
                     VillageChoice choice=villageChoice(set,villages,owner,assembly);
+                    if (assembly.audit()!=null && choice!=null && !choice.owner().equals(owner)) {
+                        var audit=assembly.audit();
+                        audit.trace=audit.trace.alternate(String.valueOf(registry.getKey(choice.descriptor().structure())),choice.owner());
+                    }
                     return choice!=null && choice.owner().equals(owner) ? Optional.of(choice.descriptor()) : Optional.empty();
                 }
                 // The custom placement grid origins are audited, but their full biome/ring searches
                 // are deliberately not invoked from speculative worldgen. Preserve a conservative
                 // envelope for these and for unaudited structure implementations.
-                if (!auditedPlacement(placement,Collections.newSetFromMap(new IdentityHashMap<>())))
-                    return densityEligible(set,owner) ? Optional.of(conservative(set,owner)) : Optional.empty();
-                if (!placement.isStructureChunk(state,owner.x,owner.z)) return Optional.empty();
+                if (auditedPlacement(placement,Collections.newSetFromMap(new IdentityHashMap<>()))) {
+                    if (!placement.isStructureChunk(state,owner.x,owner.z)) return rejected(assembly,"policy_placement");
+                } else if (!vanillaCataclysmSite(set)) {
+                    return densityEligible(set,owner) ? Optional.of(conservative(set,owner)) : rejected(assembly,"policy_density");
+                }
                 List<StructureSet.StructureSelectionEntry> entries=new ArrayList<>(set.set.structures());
                 WorldgenRandom random=new WorldgenRandom(new LegacyRandomSource(0L));
                 random.setLargeFeatureSeed(state.getLevelSeed(),owner.x,owner.z);
@@ -173,12 +217,15 @@ public final class StructureReservations {
                     weight-=entry.weight();
                     Structure selected=entry.structure().value();
                     if (!auditedStructure(selected))
-                        return densityEligible(set,owner) ? Optional.of(conservative(set,owner)) : Optional.empty();
+                        return densityEligible(set,owner) ? Optional.of(conservative(set,owner)) : rejected(assembly,"policy_density");
                     Descriptor result=assembly.assemble(selected,owner);
                     if (result!=null) {
-                        double multiplier=config.resolve(String.valueOf(registry.getKey(selected))).spacingMultiplier();
-                        return PlacementGeometry.densityFraction(state.getLevelSeed(),set.id,owner.x,owner.z)
-                                < 1.0/(multiplier*multiplier) ? Optional.of(result) : Optional.empty();
+                        String selectedId=String.valueOf(registry.getKey(selected));
+                        double multiplier=config.resolve(selectedId).spacingMultiplier();
+                        if (PlacementGeometry.densityFraction(state.getLevelSeed(),set.id,owner.x,owner.z)
+                                < 1.0/(multiplier*multiplier)) return Optional.of(result);
+                        if (assembly.audit()!=null) assembly.audit().trace.policy(selectedId,owner,"policy_density");
+                        return Optional.empty();
                     }
                 }
                 return Optional.empty();
@@ -192,16 +239,21 @@ public final class StructureReservations {
                 // The maximum set density/gap and envelope are deliberately conservative.
                 if (preflightFailures.add(set.id)) LogUtils.getLogger().warn(
                         "TD speculative structure preflight failed for {}; retaining conservative reservation",set.id,failure);
-                if (set.set.placement() instanceof UnifiedVillagePlacement) return Optional.empty();
-                return densityEligible(set,owner) ? Optional.of(conservative(set,owner)) : Optional.empty();
+                if (set.set.placement() instanceof UnifiedVillagePlacement) return rejected(assembly,"preflight_error");
+                return densityEligible(set,owner) ? Optional.of(conservative(set,owner)) : rejected(assembly,"policy_density");
             }
         }).orElse(null);
+    }
+
+    private static Optional<Descriptor> rejected(Preflight assembly,String reason) {
+        if (assembly.audit()!=null) assembly.audit().trace.rejection=reason;
+        return Optional.empty();
     }
 
     /** Group quotas apply to viable local choices, never to a weighted native fallback. */
     private VillageChoice villageChoice(SetPlan set,UnifiedVillagePlacement placement,ChunkPos owner,Preflight assembly) {
         int cellX=placement.cellX(owner),cellZ=placement.cellZ(owner);
-        return villageCells.get(new Key(set.id,cellX,cellZ),() -> {
+        return StructurePlacementAudit.cached(villageCells,new Key(set.id,cellX,cellZ),assembly.audit(),() -> {
             // Only this synchronous choice shares raw heights. Cached descriptors and
             // concurrent/deferred attempts never retain or share this mutable cache.
             var heights=new StructureHeightCache();
@@ -266,11 +318,15 @@ public final class StructureReservations {
                     String.valueOf(registry.getKey(entry.structure().value())),hop.x,hop.z)));
             for (var entry:ordered) {
                 Structure structure=entry.structure().value();
-                if (!auditedStructure(structure)) continue;
+                if (!auditedStructure(structure)) {
+                    if (assembly.audit()!=null) assembly.audit().trace.policy(String.valueOf(registry.getKey(structure)),hop,"policy_unaudited_member");
+                    continue;
+                }
                 String id=String.valueOf(registry.getKey(structure));
                 if (!VillageDistributionGeometry.densityEligible(state.getLevelSeed(),id,hop.x,hop.z,
                         config.resolve(id).spacingMultiplier())) {
                     StructurePlacementRuntime.count(VillageDistributionGeometry.SET_ID,"member density rejected");
+                    if (assembly.audit()!=null) assembly.audit().trace.policy(id,hop,"policy_density");
                     continue;
                 }
                 StructurePlacementRuntime.count(VillageDistributionGeometry.SET_ID,"member preflights");
@@ -282,9 +338,24 @@ public final class StructureReservations {
         return null;
     }
 
+    // A raw origin is an upper bound on this custom grid. Its exclusion search
+    // remains native-only. Eliminate impossible reservations by checking the
+    // actual vanilla jigsaws at that origin without invoking the custom search.
+    private static boolean vanillaCataclysmSite(SetPlan plan) {
+        if (!plan.id.equals("cataclysm:abandoned_structures") && !plan.id.equals("cataclysm:desert_structures"))
+            return false;
+        for (var entry : plan.set.structures())
+            if (entry.structure().value().getClass()!=JigsawStructure.class) return false;
+        return true;
+    }
+
     private boolean auditedStructure(Structure structure) {
         Class<?> type=structure.getClass();
         if (PREFLIGHT_STRUCTURES.contains(type)) return true;
+        if (MOOG_GENERIC.equals(type.getName())) {
+            var key=registry.getKey(structure);
+            if (key==null || !key.getNamespace().equals("mmr")) return false;
+        }
         var expected=MODDED_PREFLIGHT.get(type.getName());
         if (expected==null) return false;
         return verifiedModdedClasses.computeIfAbsent(type,key -> {
@@ -296,7 +367,18 @@ public final class StructureReservations {
 
     // A new lambda before preflight renumbers td_family_order 1.0's lambda$preflight$2 target.
     private static boolean verifiedMoogGrid(Class<?> type) {
-        return matchesBytes(type,MOOG_GRID_BYTES);
+        return matchesBytes(type,MOOG_RINGS.equals(type.getName()) ? MOOG_RING_BYTES : MOOG_GRID_BYTES);
+    }
+    private static int minOriginDistance(StructurePlacement placement) {
+        if (!MOOG_SPREAD.equals(placement.getClass().getName())) return -1;
+        try {
+            Object value = placement.getClass().getMethod("minDistanceFromWorldOrigin").invoke(placement);
+            if (value instanceof Optional<?> distance && distance.orElse(null) instanceof Integer blocks)
+                return blocks;
+        } catch (ReflectiveOperationException | SecurityException unavailable) {
+            LogUtils.getLogger().warn("Moog origin restriction unavailable, retaining conservative reservations", unavailable);
+        }
+        return -1;
     }
 
     private static boolean matchesBytes(Class<?> type,Map<String,String> expected) {
@@ -339,9 +421,23 @@ public final class StructureReservations {
     }
 
     public Reservation winner(Structure structure,ChunkPos owner,StructureSet generatingSet,Preflight assembly) {
+        var audit=assembly.audit();
+        var visit=audit==null ? null : audit.visit;
+        if (visit!=null) visit.reason="policy_unsupported_set";
         for (SetPlan own:sets) {
-            if (own.set!=generatingSet || !rawOrigin(own.set.placement(),owner)) continue;
+            if (own.set!=generatingSet) continue;
+            if (!rawOrigin(own,owner)) {
+                if (visit!=null) visit.reason="policy_not_raw_origin";
+                continue;
+            }
             Descriptor selected=preflight(own,owner,assembly);
+            if (visit!=null) {
+                var trace=audit.trace;
+                if (selected==null) visit.selection(own.id,trace,trace.rejection,trace.selectedId,trace.selectedOwner,false);
+                else visit.selection(own.id,trace,selected.conservative() || selected.structure()==structure
+                                ? "selected" : "member_not_selected",
+                        selected.conservative() ? null : String.valueOf(registry.getKey(selected.structure())),owner,selected.conservative());
+            }
             // Never let native fallback replace a selected entry rejected by arbitration.
             if (selected==null || (!selected.conservative() && selected.structure()!=structure)) return null;
             var candidate=viable(own,owner,selected);
@@ -358,7 +454,14 @@ public final class StructureReservations {
                     if (!rival.envelope().conflicts(candidate.bounds(),gap)
                             && !conservative(other,origin).influence().conflicts(candidate.influence(),0)) continue;
                     Descriptor descriptor=preflight(other,origin,assembly);
-                    if (descriptor!=null && viable(other,origin,descriptor).defeats(candidate)) return null;
+                    if (descriptor!=null) {
+                        var competitor=viable(other,origin,descriptor);
+                        if (competitor.defeats(candidate)) {
+                            if (visit!=null) visit.defeated(candidate,competitor,descriptor.conservative() ? ""
+                                    : String.valueOf(registry.getKey(descriptor.structure())),descriptor.conservative());
+                            return null;
+                        }
+                    }
                 }
             }
             return new Reservation(candidate.candidate(),selected);
@@ -373,7 +476,7 @@ public final class StructureReservations {
         for (SetPlan own : sets) {
             if (generatingSet!=null && generatingSet!=own.set) continue;
             if (own.set.structures().stream().noneMatch(e -> e.structure().value() == structure)
-                    || !rawOrigin(own.set.placement(),pos)) continue;
+                    || !rawOrigin(own,pos)) continue;
             var candidate = candidate(own, pos);
             // Legacy terrain-free preview only; real STARTS use the descriptor overload above.
             double fraction = PlacementGeometry.densityFraction(state.getLevelSeed(),own.id,pos.x,pos.z);
@@ -395,8 +498,9 @@ public final class StructureReservations {
         return null;
     }
 
-    private boolean rawOrigin(StructurePlacement placement,ChunkPos pos) {
-        if (!placement.applyAdditionalChunkRestrictions(pos.x,pos.z,state.getLevelSeed())) return false;
+    private boolean rawOrigin(SetPlan plan,ChunkPos pos) {
+        if (!plan.allowedOrigin(pos,state.getLevelSeed())) return false;
+        var placement = plan.set.placement();
         if (placement instanceof RandomSpreadStructurePlacement spread) {
             return spread.getPotentialStructureChunk(state.getLevelSeed(),pos.x,pos.z).equals(pos);
         }
@@ -429,14 +533,14 @@ public final class StructureReservations {
                 for (int z = Math.floorDiv(center.z - range, spacing); z <= Math.floorDiv(center.z + range, spacing); z++) {
                     ChunkPos pos = spread.getPotentialStructureChunk(state.getLevelSeed(), x * spacing, z * spacing);
                     if (Math.abs((long)pos.x - center.x) <= range && Math.abs((long)pos.z - center.z) <= range
-                            && placement.applyAdditionalChunkRestrictions(pos.x,pos.z,state.getLevelSeed())) result.add(pos);
+                            && plan.allowedOrigin(pos,state.getLevelSeed())) result.add(pos);
                 }
             }
         } else if (placement instanceof ConcentricRingsStructurePlacement rings) {
             List<ChunkPos> positions = state.getRingPositionsFor(rings);
             if (positions != null) for (ChunkPos pos : positions) {
                 if (Math.abs((long)pos.x - center.x) <= range && Math.abs((long)pos.z - center.z) <= range
-                        && placement.applyAdditionalChunkRestrictions(pos.x,pos.z,state.getLevelSeed())) result.add(pos);
+                        && plan.allowedOrigin(pos,state.getLevelSeed())) result.add(pos);
             }
         }
         return result;

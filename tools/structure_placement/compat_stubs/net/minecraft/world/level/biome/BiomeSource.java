@@ -5,6 +5,12 @@ import net.minecraft.core.Holder;
 
 public class BiomeSource {
     public final boolean td;
+    public boolean natural = true;
+    public boolean naturalBiomes() { return natural; }
+    public java.util.Set<Holder<Biome>> outputs;
+    public java.util.Set<Holder<Biome>> locatePalette(BiomeSource active) {
+        return outputs == null ? java.util.Set.copyOf(biomes) : outputs;
+    }
     private final List<Holder<Biome>> biomes;
 
     public BiomeSource(boolean td, List<Holder<Biome>> biomes) {

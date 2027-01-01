@@ -2,8 +2,11 @@ package com.github.xandergos.terraindiffusionmc.world.structure;
 
 import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSources;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Predicate;
 import net.minecraft.core.Holder;
 import net.minecraft.core.registries.Registries;
@@ -39,6 +42,65 @@ public final class InstanceStructureCompatibility {
 
     private InstanceStructureCompatibility() { }
 
+    // One ecological destination per native habitat. Do not substitute ordinary
+    // desert for badlands, surface forests for caves, or shallow water for deep sea.
+    private static final Map<ResourceKey<Biome>, ResourceKey<Biome>> HABITATS = habitats();
+
+    private static Map<ResourceKey<Biome>, ResourceKey<Biome>> habitats() {
+        Map<ResourceKey<Biome>, ResourceKey<Biome>> result = new HashMap<>();
+        match(result, "desert", "desert");
+        match(result, "temperate_grassland", "plains", "sunflower_plains", "meadow");
+        match(result, "temperate_forest", "forest", "dark_forest", "old_growth_birch_forest");
+        match(result, "temperate_woodland", "birch_forest", "flower_forest", "cherry_grove");
+        match(result, "boreal_forest", "taiga", "old_growth_spruce_taiga", "old_growth_pine_taiga");
+        match(result, "montane_forest", "windswept_forest");
+        match(result, "dry_grassland", "savanna");
+        match(result, "dry_woodland", "savanna_plateau", "windswept_savanna");
+        match(result, "tropical_forest", "jungle", "bamboo_jungle");
+        match(result, "tropical_woodland", "sparse_jungle");
+        match(result, "snowy_boreal_forest", "snowy_taiga", "grove");
+        match(result, "snowy_tundra", "snowy_plains");
+        match(result, "alpine_tundra", "snowy_slopes", "jagged_peaks");
+        match(result, "glacial_highlands", "frozen_peaks", "ice_spikes");
+        match(result, "freshwater_swamp", "swamp");
+        match(result, "mangrove_swamp", "mangrove_swamp");
+        result.put(biome("minecraft", "lush_caves"), UNDERGROUND_JUNGLE);
+        result.put(biome("minecraft", "dripstone_caves"), DEEP_CAVES);
+        result.put(biome("terralith", "glacial_chasm"), biome("terrain-diffusion-mc", "ecology/glacial_highlands"));
+        return Map.copyOf(result);
+    }
+
+    private static void match(Map<ResourceKey<Biome>, ResourceKey<Biome>> result, String destination, String... origins) {
+        var target = biome("terrain-diffusion-mc", "ecology/" + destination);
+        for (String origin : origins) result.put(biome("minecraft", origin), target);
+    }
+
+    /** Resolve once per structure state, after native tags and TD village sets are final. */
+    public static Map<Structure, Set<Holder<Biome>>> assignments(BiomeSource source, List<Holder<StructureSet>> sets) {
+        var td = TerrainDiffusionBiomeSources.find(source);
+        if (td == null || !td.naturalBiomes()) return Map.of();
+        var outputs = td.locatePalette(source);
+        Map<Structure, Set<Holder<Biome>>> result = new HashMap<>();
+        for (var set : sets) for (var entry : set.value().structures()) {
+            var targets = destinations(entry.structure(), outputs);
+            if (!targets.isEmpty()) result.put(entry.structure().value(), targets);
+        }
+        return Map.copyOf(result);
+    }
+
+    private static Set<Holder<Biome>> destinations(Holder<Structure> entry, Set<Holder<Biome>> outputs) {
+        // A pack with any reachable habitat already owns the distribution. Empty
+        // tags (including intentionally disabled entries) cannot produce matches.
+        var nativeBiomes = entry.value().biomes();
+        if (BIOMES.containsKey(id(entry)) || outputs.stream().anyMatch(nativeBiomes::contains)) return Set.of();
+        Set<Holder<Biome>> targets = new HashSet<>();
+        for (var origin : nativeBiomes) {
+            var target = origin.unwrapKey().map(HABITATS::get).orElse(null);
+            if (target != null) for (var output : outputs) if (output.is(target)) targets.add(output);
+        }
+        return Set.copyOf(targets);
+    }
+
     private static ResourceKey<Biome> biome(String namespace, String path) {
         return ResourceKey.create(Registries.BIOME, ResourceLocation.fromNamespaceAndPath(namespace, path));
     }
@@ -59,17 +121,22 @@ public final class InstanceStructureCompatibility {
 
     /** Preserve a set when TD supplies an explicit replacement biome for a member. */
     public static boolean retainsSet(StructureSet set, BiomeSource source) {
-        return TerrainDiffusionBiomeSources.isTerrainDiffusion(source)
-                && set.structures().stream().anyMatch(structure -> applies(structure.structure(), source));
+        var td = TerrainDiffusionBiomeSources.find(source);
+        if (td == null) return false;
+        if (set.structures().stream().anyMatch(entry -> applies(entry.structure(), source))) return true;
+        if (!td.naturalBiomes()) return false;
+        var outputs = td.locatePalette(source);
+        return set.structures().stream().anyMatch(entry -> !destinations(entry.structure(), outputs).isEmpty());
     }
 
     /** Keep locate's placement map aligned with {@link #retainsSet}. */
     public static void addPlacements(BiomeSource source, List<Holder<StructureSet>> sets,
-                                     Map<Structure, List<StructurePlacement>> placements) {
+                                     Map<Structure, List<StructurePlacement>> placements,
+                                     Map<Structure, Set<Holder<Biome>>> assignments) {
         if (!TerrainDiffusionBiomeSources.isTerrainDiffusion(source)) return;
         for (Holder<StructureSet> holder : sets) {
             for (var entry : holder.value().structures()) {
-                if (!applies(entry.structure(), source)) continue;
+                if (!assignments.containsKey(entry.structure().value()) && !applies(entry.structure(), source)) continue;
                 List<StructurePlacement> values = placements.computeIfAbsent(entry.structure().value(),
                         ignored -> new ArrayList<>());
                 if (!values.contains(holder.value().placement())) values.add(holder.value().placement());
@@ -78,6 +145,13 @@ public final class InstanceStructureCompatibility {
     }
 
     /** Add only the mapped TD biome while preserving the structure's original predicate. */
+    public static Predicate<Holder<Biome>> validBiomes(BiomeSource source, String structureId,
+                                                       Predicate<Holder<Biome>> original, Set<Holder<Biome>> targets) {
+        if (targets.isEmpty() || !TerrainDiffusionBiomeSources.isTerrainDiffusion(source))
+            return validBiomes(source, structureId, original);
+        return targets::contains;
+    }
+
     public static Predicate<Holder<Biome>> validBiomes(BiomeSource source, String structureId,
                                                         Predicate<Holder<Biome>> original) {
         ResourceKey<Biome> target = BIOMES.get(structureId);

@@ -17,7 +17,8 @@ public final class StructurePieceOccupancy {
                              Map<Integer,Optional<List<PlacementGeometry.Rect>>> groundMasks,
                              List<SoilFloor> soilFloor) {}
     private static final Map<StructureTemplate,Templates> CACHE=Collections.synchronizedMap(new WeakHashMap<>());
-    private static final Map<Class<?>,Boolean> AUDITED=new java.util.concurrent.ConcurrentHashMap<>();
+    private enum Version { LEGACY_342, AREA_411, UNKNOWN }
+    private static final Map<Class<?>,Version> AUDITED=new java.util.concurrent.ConcurrentHashMap<>();
     private static final Map<net.minecraft.world.level.levelgen.structure.templatesystem.StructureProcessorList,Boolean>
             PROCESSORS=Collections.synchronizedMap(new IdentityHashMap<>());
     private static final String VERSIONED="com.finndog.moogs_structures.world.structures.pieces.VersionAwareSinglePoolElement";
@@ -25,6 +26,10 @@ public final class StructurePieceOccupancy {
     private static final Map<String,String> VERSIONED_BYTES=Map.of(
             "com/finndog/moogs_structures/world/structures/pieces/VersionAwareSinglePoolElement.class","d0d4fda99e1dede2996587300edca03849d66be6bdb2ff1667cf1575b4c4cca3",
             "com/finndog/moogs_structures/world/processors/HangingEntityAnchorProcessor.class","2b84dcdd9152371ac6a1d8e0bb9929c6f028ac6006b0c196a52d046fbdb3ee97",
+            "com/finndog/moogs_structures/world/processors/StructureEntityProcessor.class","7090d063c537ac20c013f19664155f3c7f5266e0a15bdd9a0e4dc4a3cfdd4cd8");
+    private static final Map<String,String> VERSIONED_411_BYTES=Map.of(
+            "com/finndog/moogs_structures/world/structures/pieces/VersionAwareSinglePoolElement.class","5f95921b2bad1899d05e5387aeb2fc6002da62b05a8f9d9f9361e822ed2f1663",
+            "com/finndog/moogs_structures/world/processors/HangingEntityAnchorProcessor.class","cbae017bc2b4c0b6e7cd7130eb2c795170daf918bfe2b5916b30e3df640413b6",
             "com/finndog/moogs_structures/world/processors/StructureEntityProcessor.class","7090d063c537ac20c013f19664155f3c7f5266e0a15bdd9a0e4dc4a3cfdd4cd8");
     private StructurePieceOccupancy() {}
     public static void clear() { CACHE.clear(); AUDITED.clear(); PROCESSORS.clear(); }
@@ -36,6 +41,12 @@ public final class StructurePieceOccupancy {
     public static boolean requiresTerrainSupport(StructurePiece piece) {
         if (!(piece instanceof PoolElementStructurePiece pool)) return true;
         return hasBlocks(pool.getElement(),((PoolElementPieceAccess)pool).terrainDiffusion$templates(),true);
+    }
+    /** Keep the original support rule when rebuilding a start saved before marker recognition. */
+    public static boolean requiresTerrainSupport(StructurePiece piece, boolean recognizeMarkers) {
+        if (recognizeMarkers && piece.getClass()==PoolElementStructurePiece.class
+                && airMarker((PoolElementStructurePiece)piece)!=null) return false;
+        return requiresTerrainSupport(piece);
     }
     /**
      * One immutable world-space write mask for a known rigid single-pool
@@ -96,6 +107,11 @@ public final class StructurePieceOccupancy {
                     || state.is(net.minecraft.world.level.block.Blocks.GRAVEL));
     }
     public static boolean buriedWellBottom(StructurePiece piece,List<StructurePiece> pieces) {
+        boolean buried=coveredShaft(piece,pieces);
+        if (buried) StructurePlacementRuntime.count("component geometry","buried well surface pad omitted");
+        return buried;
+    }
+    private static boolean coveredShaft(StructurePiece piece,List<StructurePiece> pieces) {
         if(piece.getClass()!=PoolElementStructurePiece.class) return false;
         var pool=(PoolElementStructurePiece)piece;
         if(pool.getElement().getClass()!=LegacySinglePoolElement.class
@@ -116,7 +132,6 @@ public final class StructurePieceOccupancy {
             if(!parentId.startsWith("minecraft:village/") && !parentId.startsWith("terrain-diffusion-mc:basic_village/")) continue;
             if(ComponentGeometry.buriedWell(id,StructureTerrain.rect(box),box.minY(),box.maxY(),
                     StructureTerrain.rect(parent.getBoundingBox()),parent.getBoundingBox().minY())) {
-                StructurePlacementRuntime.count("component geometry","buried well surface pad omitted");
                 return true;
             }
         }
@@ -170,7 +185,17 @@ public final class StructurePieceOccupancy {
             if (nativePath(first) || nativePath(second) || nativeFeature(first) || nativeFeature(second)) return false;
             var a=footprints.get(first);
             var b=footprints.get(second);
-            if (a==null || b==null) return true;
+            // Zombie village rules can change states but cannot move the parent down into its shaft.
+            if (a==null || b==null) {
+                if (a==null && b==null) return true;
+                var parent=a==null ? first : second;
+                var shaft=a==null ? second : first;
+                if (!coveredShaft(shaft,List.of(parent))) return true;
+                var town=(PoolElementStructurePiece)parent;
+                var well=(PoolElementStructurePiece)shaft;
+                return !ruleOnly(town) || town.getPosition().getY()!=town.getBoundingBox().minY()
+                        || well.getPosition().getY()!=well.getBoundingBox().minY();
+            }
             return a.conflicts(b);
         }
     }
@@ -195,6 +220,7 @@ public final class StructurePieceOccupancy {
         var pool=(PoolElementStructurePiece)piece;
         if (pool.getElement().getProjection()!=StructureTemplatePool.Projection.RIGID) return null;
         var local=template(pool.getElement(),((PoolElementPieceAccess)pool).terrainDiffusion$templates());
+        if (local==null) local=airMarker(pool);
         if (local==null) return null;
         int rotation=switch(pool.getRotation()) { case NONE -> 0; case CLOCKWISE_90 -> 1; case CLOCKWISE_180 -> 2; case COUNTERCLOCKWISE_90 -> 3; };
         return local.at(rotation,pool.getPosition().getX(),pool.getPosition().getY(),pool.getPosition().getZ());
@@ -218,7 +244,9 @@ public final class StructurePieceOccupancy {
         var single=(SinglePoolTemplateAccess)element;
         // Unknown transforms may move blocks or turn AIR into solids. Retain conservative envelopes.
         if (!preservesFootprint(single.terrainDiffusion$processors().value())) return null;
-        StructureTemplate template=single.terrainDiffusion$template(manager);
+        return inspectTemplate(single.terrainDiffusion$template(manager));
+    }
+    private static Templates inspectTemplate(StructureTemplate template) {
         Templates result;
         synchronized (CACHE) {
             result=CACHE.computeIfAbsent(template,key -> {
@@ -262,17 +290,38 @@ public final class StructurePieceOccupancy {
             });
         }
     }
+    // 4.1.1 may insert FollowFloorProcessor even with an empty processor list. Check each element.
+    private static ComponentGeometry.Footprint airMarker(PoolElementStructurePiece pool) {
+        var element=pool.getElement();
+        if (version(element.getClass())!=Version.AREA_411
+                || element.getProjection()!=StructureTemplatePool.Projection.RIGID) return null;
+        var access=(SinglePoolTemplateAccess)element;
+        var id=access.terrainDiffusion$templateIdentity().left().orElse(null);
+        if (id==null || !id.getNamespace().equals("mmv") || !id.getPath().startsWith("1_21_0/mobs/")
+                || !access.terrainDiffusion$processors().value().list().isEmpty()) return null;
+        try {
+            var area=element.getClass().getMethod("moogs_structures_getAdaptationArea").invoke(element);
+            if (!(area instanceof Optional<?> value) || value.isPresent()) return null;
+        } catch (ReflectiveOperationException | SecurityException unavailable) { return null; }
+        var manager=((PoolElementPieceAccess)pool).terrainDiffusion$templates();
+        var mask=inspectTemplate(access.terrainDiffusion$template(manager)).single();
+        return mask.hasWrites() && !mask.needsSupport() ? mask : null;
+    }
     private static boolean auditedSingle(Class<?> type) {
-        if (type==LegacySinglePoolElement.class || type==SinglePoolElement.class) return true;
-        if (!type.getName().equals(VERSIONED)) return false;
-        return AUDITED.computeIfAbsent(type,key -> {
-            try {
-                for (var entry:VERSIONED_BYTES.entrySet()) try (var input=key.getResourceAsStream("/"+entry.getKey())) {
-                    if (input==null || !HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
-                            .digest(input.readAllBytes())).equals(entry.getValue())) return false;
-                }
-                return true;
-            } catch (java.io.IOException | java.security.NoSuchAlgorithmException unavailable) { return false; }
-        });
+        return type==LegacySinglePoolElement.class || type==SinglePoolElement.class || version(type)==Version.LEGACY_342;
+    }
+    private static Version version(Class<?> type) {
+        if (!type.getName().equals(VERSIONED)) return Version.UNKNOWN;
+        return AUDITED.computeIfAbsent(type,key -> matches(key,VERSIONED_BYTES) ? Version.LEGACY_342
+                : matches(key,VERSIONED_411_BYTES) ? Version.AREA_411 : Version.UNKNOWN);
+    }
+    private static boolean matches(Class<?> type,Map<String,String> expected) {
+        try {
+            for (var entry:expected.entrySet()) try (var input=type.getResourceAsStream("/"+entry.getKey())) {
+                if (input==null || !HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                        .digest(input.readAllBytes())).equals(entry.getValue())) return false;
+            }
+            return true;
+        } catch (java.io.IOException | java.security.NoSuchAlgorithmException | SecurityException unavailable) { return false; }
     }
 }

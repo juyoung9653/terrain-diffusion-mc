@@ -36,6 +36,18 @@ public final class StructurePlacementConfig {
             "minecraft:ruined_portal_nether", "minecraft:ruined_portal_ocean",
             "minecraft:ruined_portal_swamp");
     private static final double RUINED_PORTAL_SPACING_MULTIPLIER = 2.0;
+    // Eight reference chunks plus the short side of the start chunk from its center.
+    private static final int LARGE_START_RADIUS = 8 * 16 + 7;
+    private static final Set<String> LARGE_START_IDS = Set.of(
+            "minecraft:ancient_city", "villages_unbound:village_jungle",
+            "terralith:fortified_desert_village", "mtr:stronghold",
+            "bettermineshafts:mineshaft_acacia", "bettermineshafts:mineshaft_desert",
+            "bettermineshafts:mineshaft_dripstone", "bettermineshafts:mineshaft_ice",
+            "bettermineshafts:mineshaft_jungle", "bettermineshafts:mineshaft_lush",
+            "bettermineshafts:mineshaft_mesa", "bettermineshafts:mineshaft_mushroom",
+            "bettermineshafts:mineshaft_oak", "bettermineshafts:mineshaft_overgrown",
+            "bettermineshafts:mineshaft_red_desert", "bettermineshafts:mineshaft_spruce",
+            "bettermineshafts:mineshaft_spruce_snowy");
 
     private StructurePlacementConfig() { }
 
@@ -320,6 +332,22 @@ public final class StructurePlacementConfig {
             Policy value = merge(parent, entry.getValue());
             validatePolicy(id, value);
             structures.put(id, value);
+        }
+        // Resolve only in the snapshot: saving an editable config must not promote
+        // a default to an explicit ID override. Frozen worlds already specify a
+        // global radius, and frozenDocument captures new worlds' resolved IDs.
+        if (effective.global.reservationRadiusBlocks == null) {
+            Override radius = new Override();
+            radius.reservationRadiusBlocks = LARGE_START_RADIUS;
+            for (String id : LARGE_START_IDS) {
+                String namespace = id.substring(0, id.indexOf(':'));
+                Override mod = effective.namespaces.get(namespace);
+                Override exact = effective.structures.get(id);
+                if ((mod != null && mod.reservationRadiusBlocks != null)
+                        || (exact != null && exact.reservationRadiusBlocks != null)) continue;
+                Policy inherited = structures.getOrDefault(id, namespaces.getOrDefault(namespace, global));
+                structures.put(id, merge(inherited, radius));
+            }
         }
         return new Snapshot(effective.enabled, global, namespaces, structures, villages, JSON.toJson(effective), distances);
     }

@@ -19,6 +19,7 @@ final class TemplateGroundChecks {
     }
 
     static String run() {
+        com.github.xandergos.terraindiffusionmc.world.ecology.StructureGroundChecks.run();
         var level=(ServerLevelAccessor)Proxy.newProxyInstance(TemplateGroundChecks.class.getClassLoader(),
                 new Class<?>[]{ServerLevelAccessor.class},(proxy,method,args)->switch(method.getName()) {
                     case "getHeight" -> {

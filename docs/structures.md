@@ -14,10 +14,17 @@
 Cataclysm의 점령된 마을은 기존 거리 규칙을 따릅니다. 새로 생성할 때는
 저장된 마을도 고려하며, 이미 생성된 마을은 이동하지 않습니다.
 
-TD 월드에서 구조물 템플릿의 흙이나 모래가 지표를 덮으면 그 자리에 있던
-자연 블록을 유지합니다. 단단한 지표 위 한 칸을 메울 때는 바로 아래의
-재질을 씁니다. 길 조각, 농지, 건축재나 장치가 있는 기둥, 지하 재료는
-보호합니다. 템플릿을 거치지 않고 모드가 직접 놓는 블록은 적용 대상에서 빠집니다.
+자연 바이옴 월드에서 마을과 대부분의 구조물은 땅의 재질을 정한 뒤에 놓입니다.
+이때 구조물 예정 범위 안에서도 위가 비고 아래가 단단한 자연 지면의 맨 윗칸은
+주변과 같은 규칙으로 칠합니다. 사막 길의 모퉁이에도 모래가 깔립니다.
+먼저 놓인 구조물은 위치를 확인할 수 있는 조각의 빈 곳만 허용합니다.
+위치가 불확실한 조각, 물, 식물, 기초는 보호합니다.
+
+다른 모드도 공통 구조물 템플릿을 쓰면 지표를 덮는 일반 흙이나 모래 대신
+그 자리에 있던 자연 블록을 남깁니다. 단단한 지표 바로 위 한 칸을 메울 때는
+아래 재질을 씁니다. 길 조각 자체와 농지, 건축재나 장치가 있는 기둥,
+지하 재료는 유지합니다. 모드가 템플릿을 거치지 않고 직접 놓는 블록은
+이 교체 규칙의 영향을 받지 않습니다. 이미 만들어진 청크는 다시 칠하지 않습니다.
 
 ### 거리와 설정 우선순위
 
@@ -179,6 +186,12 @@ does not opt a structure into terrain shaping or relax any distance rule.
 
 ## 지형과 기초
 
+새 월드에서는 고대 도시, Better Mineshafts의 폐광 13종, Moog’s 요새,
+Villages Unbound 정글 마을, Terralith 사막 요새 마을의 기본 배치 반경이
+135칸입니다. 시작 청크에서 사방 8청크 안에 들어가는 범위입니다.
+전역·모드·개별 반경을 직접 설정했다면 그 값을 우선합니다. 기존 월드에
+기록된 반경과 구조물 사이의 최소 거리, 경사 및 기초 검사는 그대로 둡니다.
+
 Defaults allow a maximum 112-block radius around the start chunk center, try up to nine
 local jigsaw origins within that chunk (maximum offset seven blocks), and permit
 at most three blocks of cutting and four blocks of filling. Existing worlds retain
@@ -191,7 +204,12 @@ native structures (up to 512); surface shaping must remain inside the existing
 eight-chunk generation dependency. For audited candidates the radius limits accepted
 extent and bounds the neighbor search; small buildings no longer occupy that entire
 radius. Conservative custom candidates still reserve the full envelope.
-New accepted starts store terrain policy 5. For audited rigid template contact
+새 구조물에는 지형 정책 6을 저장합니다. Moog’s Structure Lib 4.1.1에서
+확인된 MMV 주민 자리 중 고정된 빈 공간에만 기초를 요구하지 않습니다.
+벽을 지우는 공기 블록은 여전히 충돌로 판정합니다. 기존 정책 5의 기초
+계산은 그대로 재현합니다.
+
+For audited rigid template contact
 masks of at least 16 columns, a candidate is rejected if more than half of a
 piece's actual contacts need two or more blocks of cutting/filling. The existing
 local retry sequence then tries another layout/site. Small decorations, paths
@@ -229,6 +247,9 @@ trusting a processor-list resource ID would allow datapack overrides to bypass
 geometry checks. The original 4x3x4 well-bottom piece, when directly below and fully
 covered by a rigid village parent, is an underground shaft rather than another
 surface foundation. It retains voxel collision and external reservation checks.
+For the covered shaft under a zombie village, a state-only parent processor
+cannot move the parent into the shaft. Require aligned template origins and
+disjoint vertical ranges before accepting that pair.
 Both refinements apply only to new policy-two terrain plans; processed policy-one
 foundations keep their conservative boxes. `run_moss_tests.py` checks original
 vanilla rules and rejects AIR/input/NBT mutations.
@@ -251,11 +272,17 @@ Distance arbitration covers registered structures using standard random-spread o
 concentric-ring placement, plus the inspected Cataclysm random-spread and YUNG
 desert temple, jungle temple and stronghold subclasses. Raw reservations use their
 seed-based grid origins; native biome, ring and exclusion checks still gate actual
-generation. Preflight is limited to audited vanilla structure implementations and
-vanilla placement predicates whose exclusion targets are also audited. The inspected
+generation. Placement preflight normally requires vanilla predicates whose
+exclusion targets are also audited. The inspected
 YUNG API 5.1.9 jigsaw assembler and Better Mineshafts 5.1.1 assembler are admitted only
 when their audited class resources match the expected hashes; updates fall back to
-conservative handling. Strongholds and other custom generators retain conservative
+conservative handling. The same check covers Better Archeology 1.3.9,
+Better Dungeons 5.1.4 spider dungeons and MMR 1.2.1 with Moog’s Structure Lib
+4.1.1. Moog's distance from the world origin also applies to reservations.
+Two Cataclysm sets (abandoned and desert structures) can discard impossible
+vanilla jigsaw layouts without running a recursive placement search. Their
+native placement restrictions still apply at generation.
+Strongholds and other custom generators retain conservative
 handling; a vanilla jigsaw structure can still use another mod's templates.
 Do not invoke YUNG's biome-search predicates while
 enumerating competing reservations: that would cause distant terrain generation
@@ -310,6 +337,33 @@ surface-structure filter does not select it. Set its per-structure `surfaceMode`
 to `SURFACE` to use the existing bounded, rounded terrain adaptation in fresh
 starts. This does not change village distribution.
 
+### TD 자연 바이옴에 맞춘 구조물 배치
+
+월드를 열 때 구조물이 허용하는 바이옴과 이 월드가 실제로 만들 수 있는
+바이옴을 대조합니다. 설치된 모드의 태그를 모두 반영한 뒤 하나라도 겹치면
+그 구조물의 원래 조건을 씁니다. 겹치지 않는 구조물만
+`InstanceStructureCompatibility`의 대응표로 옮깁니다. 기존에 개별 지정한
+동굴과 맹그로브 유적 등의 규칙은 우선합니다.
+
+| 원래 서식지 예시 | TD 배치 대상 |
+| --- | --- |
+| 사막 | 사막 |
+| 정글, 대나무 정글 | 열대림 |
+| 듬성듬성한 정글 | 열대 소림 |
+| 늪, 맹그로브 늪 | 각각 담수 늪, 맹그로브 늪 |
+| 눈 덮인 평원 | 눈 덮인 툰드라 |
+| 얼어붙은 봉우리 | 빙하 고지대 |
+
+대응하는 지형이 없는 악지나 버섯 들판, 깊은 바다 전용 구조물은 그대로 둡니다.
+빈 태그를 채우거나 다른 차원의 구조물을 불러오지 않습니다. 배치 후보와
+실제 생성, 구조물 찾기가 같은 대응표를 씁니다. 모드가 직접 검사하는 지형
+조건과 TD의 최소 거리 및 기초 조건을 모두 통과해야 새로 생성됩니다.
+기존 청크의 블록은 바뀌지 않습니다.
+
+사진 검사와 함께 저장하는 `structure-biome-coverage.json`에서 구조물별로
+원래 일치한 바이옴, TD 적용 후 일치한 바이옴, 해당 월드의 배치 목록을
+확인할 수 있습니다. 이 목록은 생성 가능 조건이며 실제 생성 빈도는 아닙니다.
+
 ### 모드 마을과 던전의 연결 오류 (1.21.1)
 
 TD가 월드의 데이터팩을 읽을 때 알려진 연결 오류를 보정합니다. 원본 모드 파일은
@@ -325,8 +379,9 @@ TD가 월드의 데이터팩을 읽을 때 알려진 연결 오류를 보정합�
   채웁니다. 실제 파일이 없는 정글 집 14번, 사막 도구 대장장이 집, 천막과
   묘지 일부는 다른 팩이 파일을 제공하지 않을 때만 추첨에서 뺍니다.
 - TD 월드에서는 Moog's Structure Lib 4.1.1의 배치 코드가 확인되면
-  `AdvancedRandomSpread`를 쓰는 사원도 모드가 정한 간격과 활성화 설정으로
-  후보를 고릅니다. 바이옴·경사·다른 구조물과의 거리 검사는 유지합니다.
+  사원은 모드의 격자 규칙을 따르고, 요새는 모드가 정한 고리 위의 후보만
+  사용합니다. 후보가 없으면 추가 배치하지 않습니다.
+  바이옴·경사·다른 구조물과의 거리 검사는 유지합니다.
 
 Java 21과 로컬 게임 파일을 사용한 검사 명령입니다. `$mods`는 인스턴스의
 `mods` 폴더이며 Moog's 검사는 먼저 현재 브랜치의 common 클래스를 빌드해야 합니다.

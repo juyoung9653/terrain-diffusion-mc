@@ -1361,6 +1361,8 @@ def _process_settings(args, manifest, restart, diagnostic_sha256, cfg, collector
     return {'timeout_seconds': args.timeout, 'diagnostic_sha256': diagnostic_sha256,
         'collector': collector, 'instance_properties': instance_properties, 'java': str(launch.DEFAULT_JAVA),
         'side': args.side, 'chunk_x': args.chunk_x, 'chunk_z': args.chunk_z, 'prefetch': 8,
+        'structure_census': getattr(args,'structure_census',0),
+        'census_dimensions': getattr(args,'census_dimensions','overworld'),
         'regions': args.regions, 'shaders_disabled_for_diagnostic': manifest.get('shaders_disabled_for_diagnostic', False),
         'request_telemetry': args.request_telemetry,
         'streams_settle_seconds': args.streams_settle_seconds,
@@ -1404,6 +1406,12 @@ def _runtime(args, target, cfg, collector, instance_properties, restart, wetland
             'chunkprofile.prefetch=8', f'chunkprofile.settleSeconds={args.settle}',
             f'chunkprofile.streamsSettleSeconds={args.streams_settle_seconds}',
             f'chunkprofile.timeoutSeconds={args.phase_timeout}'])
+    if getattr(args,'structure_census',0):
+        runtime.property.append(f'chunkprofile.structureCensus={args.structure_census}')
+        if args.census_dimensions in ('other','all'):
+            runtime.property.append('chunkprofile.otherDimensions=true')
+        if args.census_dimensions == 'other':
+            runtime.property.append('chunkprofile.nativeOnly=true')
     if fastnoise_biome_audit:
         runtime.property.append('chunkprofile.fastnoiseBiomeAudit=true')
     if wetland_spatial_audit and not restart:
@@ -1688,6 +1696,12 @@ def _run_client(args, target, restart):
         except (RuntimeError, ValueError, OSError) as failure:
             result['wetland_analysis'] = {'status': 'failed', 'error': str(failure)}
             passed = False
+    if passed and getattr(args, 'structure_census', 0):
+        try:
+            result['savedStructureStarts'] = verify_structure_census(target, value, settings, manifest)
+        except (ValueError, KeyError, TypeError, OSError) as failure:
+            result['structure_census_error'] = str(failure)
+            passed = False
     result['passed'] = passed
     save(target / result_name, result)
     if not restart and passed and (fastnoise_biome_audit or biome_review is not None):
@@ -1696,6 +1710,49 @@ def _run_client(args, target, restart):
         _freeze_restart_inputs(target)
     if not passed:
         raise RuntimeError('Profile run did not pass; inspect retained logs and receipt')
+
+
+def verify_structure_census(target, receipt, process, manifest):
+    """Validate the measured window and persisted starts independently of timing profiles."""
+    modes = process.get('census_dimensions','overworld')
+    count = 0
+    if modes != 'other':
+        count = _verify_census_level(target, receipt, process, manifest, 'minecraft:overworld',
+                                     receipt['structureCensus'], 'structure-census.json', Path('.'))
+    if modes in ('all','other'):
+        for dimension, audit in receipt['otherStructureCensuses'].items():
+            if not re.fullmatch(r'[a-z0-9_.-]+:[a-z0-9_./-]+', dimension) or '..' in dimension:
+                raise ValueError('Unexpected census dimension')
+            folder = {'minecraft:the_nether': 'DIM-1', 'minecraft:the_end': 'DIM1'}.get(dimension)
+            if not folder:
+                folder = Path('dimensions', *dimension.split(':'))
+            name = 'structure-census-' + dimension.replace(':','-').replace('/','-') + '.json'
+            count += _verify_census_level(target, receipt, process, manifest, dimension, audit, name, folder)
+    return count
+
+
+def _verify_census_level(target, receipt, process, manifest, dimension, audit, name, folder):
+    from geology.render_saved import raw_chunk
+    data = json.loads((target / name).read_text(encoding='utf-8'))
+    size = process['structure_census']
+    x, z = process['chunk_x'], process['chunk_z']
+    bounds = [x, z, x + size - 1, z + size - 1]
+    if not (receipt['status'] == 'success' and receipt['timingIsolated'] is False
+            and data['coverage']['seed'] == manifest['seed'] and data['coverage']['status'] == 'ok'
+            and data['bounds'] == audit['bounds'] == bounds and 1 <= size <= 128
+            and data['ownersChecked'] == audit['ownersChecked'] == size * size
+            and audit['saveFlushed'] is True and data['saveFlushed'] is True
+            and data.get('dimension','minecraft:overworld') == dimension
+            and (data['events'] or dimension != 'minecraft:overworld')):
+        raise ValueError('Incomplete TD structure census')
+    for site in data['startsFull']:
+        cx, cz, name = site['x'], site['z'], site['id']
+        raw = raw_chunk(target / 'saves' / 'chunk-profile' / folder, cx, cz)
+        fields = helper().nbt_fields(raw) if raw else {}
+        if not (fields.get(('Status',), (None,))[-1] == 'minecraft:full'
+                and fields.get(('structures','starts',name,'id'), (None,))[-1] == name):
+            raise ValueError(f'Missing saved FULL start {site}')
+    return len(data['startsFull'])
 
 
 def main():
@@ -1756,6 +1813,9 @@ def main():
                    help='per-phase diagnostic timeout in seconds (30 through 1800; default 900)')
     p.add_argument('--regions', help='ordered chunk origin pairs, e.g. -15,-64;1024,1024')
     p.add_argument('--side',type=int,choices=range(1,17),default=8)
+    p.add_argument('--structure-census',type=int,default=0,
+                   help='measure all structure owner chunks in a square from --chunk-x/--chunk-z, size 1..128')
+    p.add_argument('--census-dimensions',choices=('overworld','other','all'),default='overworld')
     p.add_argument('--chunk-x',type=int,default=1024)
     p.add_argument('--chunk-z',type=int,default=1024)
     p.add_argument('--settle',type=int,choices=range(0,301),default=45)
@@ -1783,6 +1843,10 @@ def main():
         p.error('--timeout must be positive')
     if args.action == 'prepare' and args.keep_inputs:
         p.error('--keep-inputs belongs to run or restart')
+    if args.structure_census and (args.action != 'run' or not 1 <= args.structure_census <= 128):
+        p.error('--structure-census requires a fresh run and size 1..128')
+    if not args.structure_census and args.census_dimensions != 'overworld':
+        p.error('--census-dimensions requires --structure-census')
     if args.generation_trace_only and (args.action != 'run' or not args.generation_trace_sites):
         p.error('--generation-trace-only requires run with --generation-trace-sites')
     if args.action != 'run' and args.generation_trace_sites is not None:

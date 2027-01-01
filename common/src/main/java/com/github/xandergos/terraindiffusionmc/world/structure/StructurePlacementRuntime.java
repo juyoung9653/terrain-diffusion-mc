@@ -20,7 +20,7 @@ import java.util.concurrent.atomic.LongAdder;
 import java.util.function.Predicate;
 
 public final class StructurePlacementRuntime {
-    public static final int CURRENT_TERRAIN_POLICY = 5;
+    public static final int CURRENT_TERRAIN_POLICY = 6;
     private static final Map<ChunkGeneratorStructureState, StructureReservations> PLANNERS = Collections.synchronizedMap(new WeakHashMap<>());
     private static final Map<StructureStart, StructureTerrain.Plan> PLANS = Collections.synchronizedMap(new WeakHashMap<>());
     private static final Set<String> DIAGNOSTICS = ConcurrentHashMap.newKeySet();
@@ -79,50 +79,114 @@ public final class StructurePlacementRuntime {
             BiomeSource biomes, RandomState random, StructureTemplateManager templates, long seed, ChunkPos owner,
             int references, LevelHeightAccessor height, Predicate<Holder<Biome>> validBiome, ChunkGeneratorStructureState state,
             StructureSet generatingSet) {
-        if (!TerrainDiffusionBiomeSources.isTerrainDiffusion(biomes)) return structure.generate(access,generator,biomes,random,templates,seed,owner,references,height,validBiome);
+        if (!TerrainDiffusionBiomeSources.isTerrainDiffusion(biomes)) {
+            if (!StructurePlacementAudit.nativeVisit(state))
+                return structure.generate(access,generator,biomes,random,templates,seed,owner,references,height,validBiome);
+            String nativeId=String.valueOf(access.registryOrThrow(Registries.STRUCTURE).getKey(structure));
+            var observation=StructurePlacementAudit.record(nativeId,owner,false);
+            try {
+                return generateNative(structure,access,generator,biomes,random,templates,seed,owner,references,height,validBiome,observation);
+            } finally {
+                if (observation!=null) observation.complete();
+            }
+        }
         var registry = access.registryOrThrow(Registries.STRUCTURE);
         String id = String.valueOf(registry.getKey(structure));
+        var visit = StructurePlacementAudit.start(id,owner,false);
+        try {
+            return generateTD(structure,access,generator,biomes,random,templates,seed,owner,references,height,validBiome,
+                    state,generatingSet,registry,id,visit);
+        } catch (RuntimeException failure) {
+            if (visit != null) visit.interrupted(failure);
+            throw failure;
+        } finally {
+            if (visit != null) visit.complete();
+        }
+    }
+
+    private static StructureStart generateNative(Structure structure, RegistryAccess access, ChunkGenerator generator,
+            BiomeSource biomes, RandomState random, StructureTemplateManager templates, long seed, ChunkPos owner,
+            int references, LevelHeightAccessor height, Predicate<Holder<Biome>> validBiome, StructurePlacementAudit.Run visit) {
+        if (visit != null) validBiome = visit.attempt(0,validBiome);
+        var start = structure.generate(access,generator,biomes,random,templates,seed,owner,references,height,validBiome);
+        if (visit != null) {
+            if (start.isValid()) { visit.endAttempt(true); visit.reason = "success"; }
+            else visit.invalid();
+        }
+        return start;
+    }
+
+    private static StructureStart generateTD(Structure structure, RegistryAccess access, ChunkGenerator generator,
+            BiomeSource biomes, RandomState random, StructureTemplateManager templates, long seed, ChunkPos owner,
+            int references, LevelHeightAccessor height, Predicate<Holder<Biome>> validBiome, ChunkGeneratorStructureState state,
+            StructureSet generatingSet, Registry<Structure> registry, String id, StructurePlacementAudit.Run visit) {
         validBiome = LushCaveRuinsCompatibility.validBiomes(biomes, id, validBiome);
-        validBiome = InstanceStructureCompatibility.validBiomes(biomes, id, validBiome);
+        validBiome = InstanceStructureCompatibility.validBiomes(biomes, id, validBiome,
+                ScaledStructureState.destinations(state, structure));
         // This underground jigsaw owns its layout, projected depth and trial-chamber exclusion.
         // The generic planner's bounded surface reservations and retries must not reshape it.
         if (LushCaveRuinsCompatibility.STRUCTURE_ID.equals(id))
-            return structure.generate(access,generator,biomes,random,templates,seed,owner,references,height,validBiome);
+            return generateNative(structure,access,generator,biomes,random,templates,seed,owner,references,height,validBiome,visit);
         var config = StructurePlacementConfig.snapshotFor(registry);
-        if (!config.enabled()) return structure.generate(access,generator,biomes,random,templates,seed,owner,references,height,validBiome);
-        if (state == null || generatingSet==null) { diagnostic(id,"missing structure state/set context; rejected"); return StructureStart.INVALID_START; }
+        if (!config.enabled()) return generateNative(structure,access,generator,biomes,random,templates,seed,owner,references,height,validBiome,visit);
+        if (state == null || generatingSet==null) {
+            if (visit != null) visit.reason = "policy_missing_context";
+            diagnostic(id,"missing structure state/set context; rejected"); return StructureStart.INVALID_START;
+        }
         StructureReservations planner;
         synchronized (PLANNERS) { planner = PLANNERS.computeIfAbsent(state,s -> new StructureReservations(s,registry,config)); }
         // Preflight sees only immutable height limits, never a neighbor ChunkAccess.
         LevelHeightAccessor limits=LevelHeightAccessor.create(height.getMinBuildHeight(),height.getHeight());
         var reservation = planner.winner(structure,owner,generatingSet,new StructureReservations.Preflight() {
+            private final StructurePlacementAudit.Context audit = StructurePlacementAudit.context(visit);
+            @Override public StructurePlacementAudit.Context audit() { return audit; }
             @Override public StructureReservations.Descriptor assemble(Structure selected,ChunkPos pos) {
                 return assemble(selected,pos,null);
             }
             @Override public StructureReservations.Descriptor assemble(Structure selected,ChunkPos pos,StructureHeightCache heights) {
+                String selectedId = String.valueOf(registry.getKey(selected));
+                var run = audit == null ? null : StructurePlacementAudit.start(selectedId,pos,true);
+                try {
+                    return check(selected,pos,heights,selectedId,run);
+                } catch (RuntimeException failure) {
+                    if (run != null) run.interrupted(failure);
+                    throw failure;
+                } finally {
+                    if (run != null) {
+                        run.complete();
+                        if (!run.reason.equals("viable")) audit.trace.failed(run);
+                    }
+                }
+            }
+            private StructureReservations.Descriptor check(Structure selected,ChunkPos pos,StructureHeightCache heights,
+                    String selectedId,StructurePlacementAudit.Run run) {
                 Assembly assembled=StructurePlacementRuntime.assemble(selected,access,generator,biomes,random,templates,seed,pos,0,limits,
-                        selected.biomes()::contains,config.resolve(String.valueOf(registry.getKey(selected))),true,heights);
+                        selected.biomes()::contains,config.resolve(selectedId),true,heights,state,run);
                 if (assembled==null) return null;
                 var footprint=descriptor(assembled);
-                if (SavedStructureIndex.conflicts(registry,footprint.bounds(),footprint.gap(),String.valueOf(registry.getKey(selected)))
+                if (SavedStructureIndex.conflicts(registry,footprint.bounds(),footprint.gap(),selectedId)
                         || SavedStructureIndex.overlaps(registry,footprint.influence())) {
-                    count(String.valueOf(registry.getKey(selected)),"preflight saved footprint conflict");
+                    if (run != null) run.reason = "collision_saved";
+                    count(selectedId,"preflight saved footprint conflict");
                     return null;
                 }
                 return footprint;
             }
         });
         if (reservation == null) { count(id,"reservation rejected"); return StructureStart.INVALID_START; }
+        if (visit != null) visit.reason = "policy_no_attempt";
         Assembly assembled=assemble(structure,access,generator,biomes,random,templates,seed,owner,references,
-                height,validBiome,config.resolve(id),false,null);
+                height,validBiome,config.resolve(id),false,null,state,visit);
         if (assembled==null) return StructureStart.INVALID_START;
         var actual=descriptor(assembled);
         if (!reservation.descriptor().conservative() && !reservation.descriptor().equals(actual)) {
+            if (visit != null) visit.reason = "policy_reproduction_mismatch";
             diagnostic(id,"preflight reproduction mismatch; rejected");
             return StructureStart.INVALID_START;
         }
         if (SavedStructureIndex.conflicts(registry,actual.bounds(),reservation.candidate().gap(),id)
                 || SavedStructureIndex.overlaps(registry,actual.influence())) {
+            if (visit != null) visit.reason = "collision_saved";
             diagnostic(id,"saved structure footprint conflicts with accepted bounds; rejected");
             return StructureStart.INVALID_START;
         }
@@ -133,6 +197,7 @@ public final class StructurePlacementRuntime {
         // actual geometry atomically; an unsuccessful later chunk write leaves a conservative
         // session reservation until lifecycle clear, rather than risking a conflicting start.
         if (!planner.accept(owner,actual)) {
+            if (visit != null) visit.reason = "collision_session_or_replay";
             diagnostic(id,"accepted session footprint conflict or changed owner replay; rejected");
             return StructureStart.INVALID_START;
         }
@@ -141,6 +206,7 @@ public final class StructurePlacementRuntime {
             count(VillageDistributionGeometry.SET_ID,"accepted "+VillageDistributionGeometry.group(id,villagePlacement.epicLoaded())
                     .name().toLowerCase(java.util.Locale.ROOT));
         if (assembled.attempt()>0) count(id,"alternate accepted");
+        if (visit != null) visit.reason = "success";
         return start;
     }
 
@@ -151,10 +217,12 @@ public final class StructurePlacementRuntime {
     private static Assembly assemble(Structure structure, RegistryAccess access, ChunkGenerator generator,
             BiomeSource biomes, RandomState random, StructureTemplateManager templates, long seed, ChunkPos owner,
             int references, LevelHeightAccessor height, Predicate<Holder<Biome>> validBiome,
-            StructurePlacementConfig.Policy policy, boolean preflight, StructureHeightCache sharedHeights) {
+            StructurePlacementConfig.Policy policy, boolean preflight, StructureHeightCache sharedHeights,
+            ChunkGeneratorStructureState state, StructurePlacementAudit.Run audit) {
         String id=String.valueOf(access.registryOrThrow(Registries.STRUCTURE).getKey(structure));
         validBiome = LushCaveRuinsCompatibility.validBiomes(biomes, id, validBiome);
-        validBiome = InstanceStructureCompatibility.validBiomes(biomes, id, validBiome);
+        validBiome = InstanceStructureCompatibility.validBiomes(biomes, id, validBiome,
+                ScaledStructureState.destinations(state, structure));
         int radius=policy.reservationRadiusBlocks();
         var footprintEnvelope=new PlacementGeometry.Rect(owner.getMiddleBlockX()-radius,owner.getMiddleBlockZ()-radius,
                 owner.getMiddleBlockX()+radius,owner.getMiddleBlockZ()+radius);
@@ -171,14 +239,18 @@ public final class StructurePlacementRuntime {
                 ATTEMPT.set(attempt);
                 long layoutSeed=structure.getClass()==net.minecraft.world.level.levelgen.structure.structures.JigsawStructure.class
                         ? PlacementGeometry.layoutSeed(seed,id,owner.x,owner.z,attemptIndex) : seed;
-                start = structure.generate(access,generator,biomes,random,templates,layoutSeed,owner,references,height,validBiome);
+                start = structure.generate(access,generator,biomes,random,templates,layoutSeed,owner,references,height,
+                        audit == null ? validBiome : audit.attempt(attemptIndex,validBiome));
             } finally { if (previous == null) ATTEMPT.remove(); else ATTEMPT.set(previous); }
             if (attempt.used) count(id,"standard jigsaw assembly hook observed");
             else if (structure instanceof net.minecraft.world.level.levelgen.structure.structures.JigsawStructure) {
                 diagnostic(id,"standard jigsaw hook not reached; alternate assembly unavailable");
             }
             if (attempt.foreignOrigin) diagnostic(id,"foreign jigsaw origin preserved; alternate assembly unavailable");
-            if (!start.isValid()) count(id,"native generation returned invalid start");
+            if (!start.isValid()) {
+                if (audit != null) audit.invalid();
+                count(id,"native generation returned invalid start");
+            }
             if (start.isValid()) {
                 ((PolicyStructureStart)(Object)start).terrainDiffusion$policyVersion(CURRENT_TERRAIN_POLICY);
                 StructureTerrain.Plan acceptedPlan=null;
@@ -186,7 +258,10 @@ public final class StructurePlacementRuntime {
                 boolean shaped=StructureTerrain.shapes(start,policy,access);
                 boolean accepted = footprintEnvelope.contains(StructureTerrain.rect(start.getBoundingBox()))
                         && (!shaped || terrainDependency.contains(StructureTerrain.rect(start.getBoundingBox())));
-                if (!accepted) diagnostic(id,"footprint exceeds bounded reservation; rejected");
+                if (!accepted) {
+                    if (audit != null) audit.reason = "size_footprint";
+                    diagnostic(id,"footprint exceeds bounded reservation; rejected");
+                }
                 if (accepted && StructureSiteCompatibility.appliesTo(id)) {
                     var box = start.getBoundingBox();
                     var bounds = new StructureSiteCompatibility.Bounds(box.minX(), box.minY(), box.minZ(),
@@ -208,6 +283,7 @@ public final class StructurePlacementRuntime {
                                 return new StructureSiteCompatibility.Heights(raw.oceanFloor(),raw.worldSurface());
                             });
                     if (!site.accepted()) {
+                        if (audit != null) audit.reason = "terrain_site:" + site.reason();
                         accepted = false;
                         count(id,"ocean site rejected");
                         diagnostic(id,"ocean site rejected: "+site.reason());
@@ -217,6 +293,7 @@ public final class StructurePlacementRuntime {
                 for (StructurePiece piece:pieces) {
                     if (!footprintEnvelope.contains(StructureTerrain.rect(piece.getBoundingBox()))
                             || (shaped && !terrainDependency.contains(StructureTerrain.rect(piece.getBoundingBox())))) {
+                        if (accepted && audit != null) audit.reason = "size_component";
                         accepted=false; diagnostic(id,"component footprint exceeds bounded reservation; rejected"); break;
                     }
                 }
@@ -239,10 +316,12 @@ public final class StructurePlacementRuntime {
                                     id,owner,stackedBuildings,describe(pieces.get(i)),pieces.get(i).getBoundingBox(),
                                     describe(pieces.get(j)),pieces.get(j).getBoundingBox());
                         }
+                        if (audit != null) audit.reason = "collision_component";
                         accepted=false; diagnostic(id,"intersecting component envelopes; rejected"); break;
                     }
                 }
                 if (accepted && shaped) {
+                    if (audit != null) audit.reason = "terrain_unspecified";
                     StructureTerrain.Plan plan;
                     var bounds=new StructureTerrain.GradeBounds(footprintEnvelope,terrainDependency);
                     try {
@@ -252,6 +331,7 @@ public final class StructurePlacementRuntime {
                         plan = provider.withRequestOrigin(LocalTerrainProvider.RequestOrigin.STRUCTURE, () ->
                                 provider.withSamplingBinding(() -> StructureTerrain.plan(start,policy,generator,random,height,
                                         sampledHeights,sharedHeights,bounds,(reason,detail) -> {
+                                    if (audit != null) audit.reason = "terrain:" + reason;
                                     count(id,"terrain rejected: "+reason);
                                     if (DIAGNOSTICS.add(id+":terrain:"+reason)) {
                                         LogUtils.getLogger().info("TD terrain rejection {} owner={} reason={} {}",id,owner,reason,detail);
@@ -264,6 +344,7 @@ public final class StructurePlacementRuntime {
                     }
                     if (plan == null) { accepted=false; diagnostic(id,"terrain support, slope or sample budget rejected candidate"); }
                     else if (!bounds.fits()) {
+                        if (audit != null) audit.reason = "size_terrain_blend";
                         accepted=false; diagnostic(id,"terrain blend exceeds bounded reservation; rejected");
                     } else {
                         acceptedPlan=plan;
@@ -271,6 +352,7 @@ public final class StructurePlacementRuntime {
                     }
                 }
                 if (accepted) {
+                    if (audit != null) audit.endAttempt(true);
                     if (preflight) count(id,"preflight viable");
                     if (!shaped) diagnostic(id,"native terrain preserved; no generic surface adapter");
                     return new Assembly(start,attemptIndex,acceptedPlan,grade,policy.minGapBlocks(),
@@ -278,6 +360,7 @@ public final class StructurePlacementRuntime {
                                     || StructureSurfaceMetadata.projectsToGround(structure,access));
                 }
             }
+            if (audit != null) audit.endAttempt(false);
             if (!attempt.used || attempt.foreignOrigin || policy.maxCandidateOffsetBlocks()==0) break;
         }
         return null;

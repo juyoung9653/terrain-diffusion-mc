@@ -26,6 +26,7 @@ import net.minecraft.world.level.levelgen.structure.placement.StructurePlacement
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import java.util.function.Predicate;
 
@@ -36,6 +37,13 @@ public class ChunkGeneratorStructureStateMixin implements com.github.xandergos.t
     @Shadow @Final private Map<Structure, List<StructurePlacement>> placementsForStructure;
     @org.spongepowered.asm.mixin.Unique
     private Map<StructureSet, StructurePlacement> terrainDiffusion$scaled = Map.of();
+    @org.spongepowered.asm.mixin.Unique
+    private Map<Structure, Set<Holder<Biome>>> terrainDiffusion$habitats = Map.of();
+
+    @Override
+    public Map<Structure, Set<Holder<Biome>>> terrainDiffusion$structureBiomes() {
+        return terrainDiffusion$habitats;
+    }
     @org.spongepowered.asm.mixin.Unique
     private com.github.xandergos.terraindiffusionmc.world.structure.SettlementRiverPlan terrainDiffusion$rivers =
             com.github.xandergos.terraindiffusionmc.world.structure.SettlementRiverPlan.EMPTY;
@@ -91,13 +99,15 @@ public class ChunkGeneratorStructureStateMixin implements com.github.xandergos.t
     @Inject(method="generatePositions", at=@At("TAIL"), require=1)
     private void terrainDiffusion$lushRuinsPlacements(CallbackInfo ci) {
         LushCaveRuinsCompatibility.addPlacements(biomeSource, possibleStructureSets, placementsForStructure);
-        InstanceStructureCompatibility.addPlacements(biomeSource, possibleStructureSets, placementsForStructure);
+        InstanceStructureCompatibility.addPlacements(biomeSource, possibleStructureSets, placementsForStructure,
+                terrainDiffusion$habitats);
         terrainDiffusion$includeHistoricalPlacements();
     }
 
     @Inject(method="<init>",at=@At("RETURN"))
     private void terrainDiffusion$unifiedVillages(CallbackInfo ci) {
         possibleStructureSets=UnifiedVillageSets.rewrite(biomeSource,possibleStructureSets);
+        terrainDiffusion$habitats=InstanceStructureCompatibility.assignments(biomeSource,possibleStructureSets);
     }
 
     // The invocation lives in an async synthetic lambda. Match its unique callsite

@@ -716,6 +716,7 @@ def run(args, module, restart):
             args._lane_path = recipe['lane_path']
     manifest = read(old / 'input-manifest.json')
     if (not restart and not args.biome_review_plan and not args.fastnoise_biome_audit
+            and not getattr(args, 'structure_census', 0)
             and not args.wetland_terrain_review and not args.generation_trace_sites
             and not args.streams_ground_marine_audit
             and (not args.wetland_spatial_audit or manifest.get('streams_setup'))):

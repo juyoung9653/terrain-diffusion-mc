@@ -75,7 +75,8 @@ public final class StructureTerrain {
         boolean rounded = terrainVersion >= 2;
         List<PlacementGeometry.Rect> paths = new ArrayList<>();
         for (StructurePiece piece : start.getPieces()) {
-            if (rounded ? !StructurePieceOccupancy.requiresTerrainSupport(piece) : !StructurePieceOccupancy.hasLegacyTerrainSupport(piece)) continue;
+            if (rounded ? !StructurePieceOccupancy.requiresTerrainSupport(piece,terrainVersion>=6)
+                    : !StructurePieceOccupancy.hasLegacyTerrainSupport(piece)) continue;
             if (rounded && StructurePieceOccupancy.buriedWellBottom(piece,start.getPieces())) continue;
             BoundingBox box = piece.getBoundingBox();
             if (piece instanceof PoolElementStructurePiece pool) {
@@ -98,14 +99,14 @@ public final class StructureTerrain {
         // Neighbour and duplicate lookups otherwise collide on Long.hashCode(x,z) = x ^ z.
         var index = new Long2ObjectOpenHashMap<Column>();
         int radius = policy.blendRadiusBlocks();
-        var blend = terrainVersion == 5 && radius >= 0 && radius <= 32
+        var blend = terrainVersion >= 5 && radius >= 0 && radius <= 32
                 ? new PlacementGeometry.BlendLookup(radius) : null;
         Map<Integer, List<Pad>> rows = new HashMap<>();
         List<PlacementGeometry.Rect> samplingAreas=new ArrayList<>();
         // Policy 5's contour can reach radius+2; retain two untouched validation cells beyond it.
         for (Pad pad:pads) samplingAreas.add(pad.rect.inflate(policy.blendRadiusBlocks()+(terrainVersion>=5 ? 4 : 2)));
         for (var path:paths) samplingAreas.add(path.inflate(2));
-        var sampler = terrainVersion == 5 ? StructureColumnSampler.open(generator, random, height) : null;
+        var sampler = terrainVersion >= 5 ? StructureColumnSampler.open(generator, random, height) : null;
         for (var area:samplingAreas) {
             long areaSize = ((long)area.maxX() - area.minX() + 1) * ((long)area.maxZ() - area.minZ() + 1);
             if (areaSize > policy.maxTerrainSamples()) return reject(rejected,"sample budget","single area="+areaSize);

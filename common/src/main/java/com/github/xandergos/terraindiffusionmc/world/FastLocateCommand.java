@@ -7,6 +7,7 @@ import com.github.xandergos.terraindiffusionmc.pipeline.LocalTerrainProvider;
 import com.github.xandergos.terraindiffusionmc.pipeline.LocalTerrainProvider.HeightmapData;
 import com.github.xandergos.terraindiffusionmc.pipeline.WorldPipeline.CoarseOverview;
 import com.github.xandergos.terraindiffusionmc.world.structure.InstanceStructureCompatibility;
+import com.github.xandergos.terraindiffusionmc.world.structure.ScaledStructureState;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
@@ -171,7 +172,9 @@ public final class FastLocateCommand {
                         }
                     }
                     if (supported) {
-                        holder.value().biomes().forEach(biomes::add);
+                        var destinations = ScaledStructureState.destinations(state, holder.value());
+                        if (destinations.isEmpty()) holder.value().biomes().forEach(biomes::add);
+                        else biomes.addAll(destinations);
                         InstanceStructureCompatibility.addEligibleBiomes(biomeSource,
                                 String.valueOf(registry.getKey(holder.value())), biomes);
                     }

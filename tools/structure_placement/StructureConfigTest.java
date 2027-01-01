@@ -23,6 +23,35 @@ public final class StructureConfigTest {
         Override structure = new Override(); structure.minGapBlocks = 240;
         d.structures.put("test:village", structure);
         var snapshot = StructurePlacementConfig.validate(d);
+        for (String id : new String[]{"minecraft:ancient_city", "villages_unbound:village_jungle",
+                "terralith:fortified_desert_village", "mtr:stronghold"})
+            check(snapshot.resolve(id).reservationRadiusBlocks() == 135 && snapshot.resolve(id).minGapBlocks() == 120,
+                    "large start inherits gap but gets reference-safe radius: " + id);
+        for (String variant : "acacia desert dripstone ice jungle lush mesa mushroom oak overgrown red_desert spruce spruce_snowy".split(" "))
+            check(snapshot.resolve("bettermineshafts:mineshaft_" + variant).reservationRadiusBlocks() == 135,
+                    "installed mineshaft radius: " + variant);
+        for (String id : new String[]{"minecraft:village_plains", "minecraft:stronghold",
+                "bettermineshafts:mineshaft_custom", "other:mineshaft_mushroom"})
+            check(snapshot.resolve(id).reservationRadiusBlocks() == 112, "unchanged unrelated radius: " + id);
+        String mine = "bettermineshafts:mineshaft_mushroom";
+        Document radii = snapshot.document();
+        Override mineMod = new Override(); mineMod.minGapBlocks = 210;
+        Override mineId = new Override(); mineId.maxCutBlocks = 2;
+        radii.namespaces.put("bettermineshafts", mineMod);
+        radii.structures.put(mine, mineId);
+        var partialMine = StructurePlacementConfig.validate(radii).resolve(mine);
+        check(partialMine.reservationRadiusBlocks() == 135 && partialMine.minGapBlocks() == 210
+                && partialMine.maxCutBlocks() == 2, "partial scopes keep all non-radius settings");
+        radii.global.reservationRadiusBlocks = 112;
+        check(StructurePlacementConfig.validate(radii).resolve(mine).reservationRadiusBlocks() == 112,
+                "explicit old global radius wins even at the historical default");
+        radii.global.reservationRadiusBlocks = null;
+        mineMod.reservationRadiusBlocks = 125;
+        check(StructurePlacementConfig.validate(radii).resolve(mine).reservationRadiusBlocks() == 125,
+                "explicit namespace radius wins");
+        mineId.reservationRadiusBlocks = 117;
+        check(StructurePlacementConfig.validate(radii).resolve(mine).reservationRadiusBlocks() == 117,
+                "explicit structure radius wins");
         check(snapshot.global().maxCutBlocks() == 3 && snapshot.global().maxFillBlocks() == 4,
                 "new worlds allow the bounded three-cut/four-fill default");
         Override legacyTerrain = new Override();
@@ -95,6 +124,17 @@ public final class StructureConfigTest {
         Path distances=root.resolve("config/terrain-diffusion-structure-distances.json");
         String defaults=Files.readString(distances);
         var initialRules=StructurePlacementConfig.snapshotFor(registry);
+        check(initialRules.resolve(mine).reservationRadiusBlocks() == 135, "new world pins large start radius");
+        Path legacyWorld = root.resolve("old-radius-world");
+        Path legacyPin = legacyWorld.resolve("data/td-structure-placement.json");
+        Files.createDirectories(legacyPin.getParent());
+        Files.writeString(legacyPin, "{\"global\":{\"reservationRadiusBlocks\":112}}");
+        Object legacyRegistry = new Object();
+        StructurePlacementConfig.bindWorld(legacyRegistry, legacyWorld);
+        var oldMine = StructurePlacementConfig.snapshotFor(legacyRegistry).resolve(mine);
+        check(oldMine.reservationRadiusBlocks() == 112 && oldMine.minGapBlocks() == 120,
+                "current synthetic ID refreshes distances without overriding pinned global radius");
+        StructurePlacementConfig.unbindWorld(legacyRegistry);
         String desert="minecraft:village_desert", otherDesert="mmv:desert_village";
         check(defaults.contains("sameIdGapBlocks") && defaults.contains("desertVillageGapBlocks")
                 && initialRules.gap(desert).against(initialRules.gap(otherDesert))==1000,"generated distance defaults");
@@ -148,6 +188,8 @@ public final class StructureConfigTest {
         StructurePlacementConfig.save(d);
         Object updatedRegistry = new Object(); StructurePlacementConfig.bindWorld(updatedRegistry, world);
         var updated = StructurePlacementConfig.snapshotFor(updatedRegistry);
+        check(updated.resolve(mine).reservationRadiusBlocks() == 135 && updated.resolve(mine).minGapBlocks() == 300,
+                "large start radius survives distance refresh");
         check(updated.resolve("new_mod:other").minGapBlocks() == 400 && updated.resolve("new_mod:house").minGapBlocks() == 500, "new scope distance overrides");
         check(updated.global().spacingMultiplier() == 2.0, "density updates on reload");
         check(updated.villages().enabled() && updated.villages().targetMeanNearestNeighborBlocks()==640

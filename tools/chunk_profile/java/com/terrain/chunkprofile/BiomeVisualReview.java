@@ -80,6 +80,9 @@ public final class BiomeVisualReview {
         Files.createDirectories(reviewRoot);
         ServerLevel level = server.overworld();
         if (level.getSeed() != plan.seed) throw new IllegalStateException("biome review seed differs from plan");
+        // Snapshot the live generator before the census, even if selection later skips screenshots.
+        var coverage = server.submit(() -> StructureBiomeCoverage.snapshot(level)).get(30, TimeUnit.SECONDS);
+        atomic(output.resolveSibling(StructureBiomeCoverage.FILE_NAME), coverage, new Gson());
         CaptureLighting lighting = server.submit(() -> CaptureLighting.freeze(level)).get(30, TimeUnit.SECONDS);
         try {
         long reviewStarted = System.nanoTime();
@@ -165,6 +168,7 @@ public final class BiomeVisualReview {
         result.put("diagnosticJarSha256", diagnosticJarSha256);
         result.put("captureLighting", lighting.captureMap());
         result.put("reviewRoot", reviewRoot.toAbsolutePath().toString());
+        result.put("structureBiomeCoveragePath", reviewRoot.resolveSibling(StructureBiomeCoverage.FILE_NAME).toAbsolutePath().toString());
         result.put("wetlandTerrainTrace", wetlandTerrainTrace);
         result.put("planPath", planPath.toAbsolutePath().toString());
         result.put("columnsPath", columnsPath.toAbsolutePath().toString());
@@ -1076,7 +1080,13 @@ public final class BiomeVisualReview {
     static List<ChunkPos> rootRequestTickets(int x, int z) { List<ChunkPos> out=new ArrayList<>();int cx=x>>4,cz=z>>4;for(int dz=-2;dz<=2;dz++)for(int dx=-2;dx<=2;dx++)out.add(new ChunkPos(cx+dx,cz+dz));return out; }
     private static String safe(String input) { return input.replaceAll("[^A-Za-z0-9._-]", "_"); }
     private static String blockId(BlockState state) { return net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString(); }
-    private static void atomic(Path path, Object value) throws IOException { Path temp = path.resolveSibling(path.getFileName() + ".tmp"); Files.writeString(temp, JSON.toJson(value)); Files.move(temp, path, java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE); }
+    private static void atomic(Path path, Object value) throws IOException { atomic(path, value, JSON); }
+
+    private static void atomic(Path path, Object value, Gson json) throws IOException {
+        Path temp = path.resolveSibling(path.getFileName() + ".tmp");
+        Files.writeString(temp, json.toJson(value));
+        Files.move(temp, path, java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+    }
 
     private record Window(String id, int minX, int maxX, int minZ, int maxZ) { }
     private record Explicit(String id, int x, int z, FixedCamera fixedCamera) { }

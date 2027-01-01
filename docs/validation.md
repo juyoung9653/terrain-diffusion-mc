@@ -210,6 +210,30 @@ never stop unrelated Java/game processes or edit compiled sources during a run.
 
 ## Density measurements
 
+설치 모드 전체를 비교할 때는 두 개의 새 클라이언트 검사 월드에서 같은 시드,
+초기 강 데이터, 모드와 설정을 사용합니다. `tools/chunk_profile/run.py run`에
+`--structure-census 64 --chunk-x 80 --chunk-z -8 --census-dimensions all`을
+추가하면 각 차원에서 64×64청크를 조사합니다. 시작 청크를 모두 검사한 다음
+구조물이 선택된 청크는 끝까지 생성합니다. 종료 후 저장된 시작 정보와
+대조합니다. 사진을 함께 찍을 수 있습니다.
+
+`tools/structure_placement/structure_census_report.py`에 전후 월드 폴더를
+순서대로 넘깁니다. `--before-other`, `--after-other`에는 나머지 차원을
+조사한 폴더를 지정합니다. 같은 월드에서 함께 검사한 경우 같은 폴더를
+지정합니다. `--inventory`에는 설치된 모드의 구조물 목록, `--output`에는
+결과 엑셀 파일 경로를 지정합니다.
+
+차원과 구조물 ID, 시작 청크가 같으면 한 위치로 셉니다. 사전 조립과 실제
+조립의 재시도는 별도 열에 표시합니다. 묶음 미선택과 밀도 제외는 후보에서
+뺍니다. 실제 후보 간 경쟁, 예상 범위만으로 막힌 경우, 바이옴 불일치와
+조립 거부를 구분합니다. 후보가 없는 구조물의 실패율은 빈칸으로 둡니다.
+
+검사 원본의 `verify-biome-sites.txt`에 구조물 ID와 검사 중앙의 지표 바이옴에서
+기대하는 결과를 한 줄씩 씁니다. 예를 들어 TD 사막이라면
+`desert_ruins:big_desert_ruin allow`, `minecraft:village_snowy deny`처럼 씁니다.
+`biomeSites`에는 원래 허용 여부, TD 허용 여부, 찾기 규칙 수와 같은 시드의
+조립 결과가 남습니다. 실제 생성 수는 별도로 저장된 구조물에서 확인합니다.
+
 The separate `tools/structure_placement/density.init.gradle` census enumerates every
 native candidate owner in a fixed area, not just TD winners, and records actual starts
 and pairwise gap checks in `world/density-audit.json`. Use fresh worlds with identical

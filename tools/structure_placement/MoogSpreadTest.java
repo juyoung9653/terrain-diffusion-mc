@@ -1,4 +1,5 @@
 import com.finndog.moogs_structures.world.structures.placements.AdvancedRandomSpread;
+import com.finndog.moogs_structures.world.structures.placements.ConditionalConcentricRings;
 import com.github.xandergos.terraindiffusionmc.config.StructurePlacementConfig;
 import com.github.xandergos.terraindiffusionmc.world.structure.StructureReservations;
 import com.google.gson.JsonParser;
@@ -37,13 +38,16 @@ public final class MoogSpreadTest {
         net.minecraft.SharedConstants.tryDetectVersion();
         net.minecraft.server.Bootstrap.bootStrap();
         var id = ResourceLocation.parse("mtr:badlands_temple");
-        AdvancedRandomSpread placement, rival;
+        AdvancedRandomSpread placement, rival, distant;
         try (var pack = new ZipFile(args[0])) {
             var file = pack.getEntry("data/mtr/worldgen/structure_set/badlands_temple.json");
             var data = JsonParser.parseReader(new InputStreamReader(pack.getInputStream(file))).getAsJsonObject();
             assert data.getAsJsonObject("placement").get("type").getAsString().equals("moogs_structures:advanced_random_spread");
             placement = AdvancedRandomSpread.CODEC.codec().parse(JsonOps.INSTANCE, data.get("placement")).getOrThrow();
             rival = AdvancedRandomSpread.CODEC.codec().parse(JsonOps.INSTANCE, data.get("placement")).getOrThrow();
+            data.getAsJsonObject("placement").addProperty("min_distance_from_world_origin",1000);
+            distant = AdvancedRandomSpread.CODEC.codec().parse(JsonOps.INSTANCE, data.get("placement")).getOrThrow();
+            assert distant.minDistanceFromWorldOrigin().orElseThrow()==1000;
         }
         placement.setOwningSetId(id);
         assert placement.spacing() == 53 && placement.separation() == 13;
@@ -61,6 +65,17 @@ public final class MoogSpreadTest {
         var unknown = new StructureSet(holder, new RandomSpreadStructurePlacement(53, 13, RandomSpreadType.LINEAR, 269752772) {});
         var unknownRef = sets.register(ResourceKey.create(Registries.STRUCTURE_SET, ResourceLocation.parse("test:unknown")),
                 unknown, RegistrationInfo.BUILT_IN);
+        var ringId = ResourceLocation.parse("mtr:stronghold");
+        var rings = new ConditionalConcentricRings(net.minecraft.core.Vec3i.ZERO,
+                net.minecraft.world.level.levelgen.structure.placement.StructurePlacement.FrequencyReductionMethod.DEFAULT,
+                1f, 170159968, java.util.Optional.empty(), 48, 3, HolderSet.direct(), "mtr", "stronghold",
+                128, 26, java.util.Optional.of("mtr:stronghold"), java.util.Optional.of(36));
+        var ringSet = new StructureSet(holder, rings);
+        var ringRef = sets.register(ResourceKey.create(Registries.STRUCTURE_SET, ringId), ringSet, RegistrationInfo.BUILT_IN);
+        var farId = ResourceLocation.parse("test:distant");
+        distant.setOwningSetId(farId);
+        var farSet = new StructureSet(holder,distant);
+        var farRef = sets.register(ResourceKey.create(Registries.STRUCTURE_SET, farId), farSet, RegistrationInfo.BUILT_IN);
         sets.freeze();
         var constructor = ChunkGeneratorStructureState.class.getDeclaredConstructor(
                 RandomState.class, BiomeSource.class, long.class, long.class, List.class);
@@ -68,7 +83,33 @@ public final class MoogSpreadTest {
         long seed = 42;
         var state = constructor.newInstance(null, null, seed, seed, List.of(ref, unknownRef));
         var config = StructurePlacementConfig.validate(new StructurePlacementConfig.Document());
+        // Supply a completed native ring, without a biome search or any chunk generation.
+        var ringState = constructor.newInstance(null, null, seed, seed, List.of(ringRef));
+        var generated = ChunkGeneratorStructureState.class.getDeclaredField("hasGeneratedPositions");
+        generated.setAccessible(true);
+        generated.setBoolean(ringState, true);
+        var positions = ChunkGeneratorStructureState.class.getDeclaredField("ringPositions");
+        positions.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        var loaded = (java.util.Map<Object, java.util.concurrent.CompletableFuture<List<ChunkPos>>>) positions.get(ringState);
+        var ringPos = new ChunkPos(-97, 64);
+        loaded.put(rings, java.util.concurrent.CompletableFuture.completedFuture(List.of(ringPos)));
+        var ringPlanner = new StructureReservations(ringState, structures, config);
+        assert ringPlanner.winner(temple, ringPos, ringSet, NO_ASSEMBLY) != null;
+        assert ringPlanner.winner(temple, new ChunkPos(-96, 64), ringSet, NO_ASSEMBLY) == null;
+        assert ringPlanner.nearbyWinners(ringPos, 1).size() == 1;
+        loaded.put(rings, java.util.concurrent.CompletableFuture.completedFuture(List.of()));
+        assert ringPlanner.winner(temple, ringPos, ringSet, NO_ASSEMBLY) == null;
         var planner = new StructureReservations(state, structures, config);
+        var farState = constructor.newInstance(null,null,seed,seed,List.of(farRef));
+        var farPlanner = new StructureReservations(farState,structures,config);
+        for (int region : List.of(0,-3)) {
+            var candidate = distant.getPotentialStructureChunk(seed,region*distant.spacing(),0);
+            boolean eligible = distant.isStructureChunk(farState,candidate.x,candidate.z);
+            assert eligible == (region!=0);
+            assert (farPlanner.winner(temple,candidate,farSet,NO_ASSEMBLY)!=null) == eligible;
+            assert !farPlanner.nearbyWinners(candidate,0).isEmpty() == eligible;
+        }
         var pos = placement.getPotentialStructureChunk(seed, -1, 1);
         assert pos.x < 0 && pos.z >= 0 && placement.isStructureChunk(state, pos.x, pos.z);
         assert planner.winner(temple, pos, unknown, NO_ASSEMBLY) == null;

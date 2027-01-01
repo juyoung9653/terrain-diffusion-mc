@@ -59,11 +59,16 @@ public final class ChunkProfileClient {
     private final boolean biomeVisualReview = Boolean.getBoolean("chunkprofile.biomeVisualReview");
     private final String biomeReviewPlan = System.getProperty("chunkprofile.biomeReviewPlan", "");
     private final boolean generationTraceOnly = Boolean.getBoolean("chunkprofile.generationTraceOnly");
-    private final boolean correctnessAudit = fastnoiseBiomeAudit || wetlandSpatialAudit || wetlandTerrainReview || biomeVisualReview || generationTraceOnly;
+    private final int censusSize = Integer.getInteger("chunkprofile.structureCensus",0);
+    private final boolean otherDimensions = Boolean.getBoolean("chunkprofile.otherDimensions");
+    private final boolean nativeOnly = Boolean.getBoolean("chunkprofile.nativeOnly");
+    private final boolean correctnessAudit = fastnoiseBiomeAudit || wetlandSpatialAudit || wetlandTerrainReview
+            || biomeVisualReview || generationTraceOnly || censusSize > 0;
     private final boolean verifyRestart = Boolean.getBoolean("chunkprofile.verifyRestart");
     private final Map<String,String> priorBiomeFingerprints = new LinkedHashMap<>();
     private final int firstX = integer("chunkprofile.chunkX", 1024, -1875000, 1875000);
     private final int firstZ = integer("chunkprofile.chunkZ", 1024, -1875000, 1875000);
+    private final StructureCensus census = censusSize == 0 ? null : new StructureCensus(firstX,firstZ,censusSize,!nativeOnly);
     private final int side = integer("chunkprofile.side", 8, 1, 16);
     private final int prefetch = integer("chunkprofile.prefetch", 8, 1, 32);
     private final List<Region> regions = parseRegions(System.getProperty("chunkprofile.regions", ""));
@@ -253,6 +258,19 @@ public final class ChunkProfileClient {
                 if (!"passed".equals(review.get("status")))
                     throw new IllegalStateException("Wetland terrain review did not complete every fixed site");
             }
+            if (census != null && "success".equals(root.get("status"))) {
+                if (!nativeOnly) root.put("structureCensus", censusLevel(server,server.overworld(),"structure-census.json"));
+                if (otherDimensions) {
+                    Map<String,Object> dimensions = new java.util.TreeMap<>();
+                    for (var level : server.getAllLevels()) {
+                        if (level == server.overworld()) continue;
+                        String id = level.dimension().location().toString();
+                        String file = "structure-census-"+id.replace(':','-').replace('/','-')+".json";
+                        dimensions.put(id,censusLevel(server,level,file));
+                    }
+                    root.put("otherStructureCensuses", dimensions);
+                }
+            }
             if (biomeVisualReview && "success".equals(root.get("status"))) {
                 if (biomeReviewPlan.isBlank()) throw new IllegalStateException("Biome visual review needs chunkprofile.biomeReviewPlan");
                 atomic(progress, Map.of("status", "biome_visual_review"));
@@ -275,6 +293,20 @@ public final class ChunkProfileClient {
             }
             try { atomic(output,root); atomic(progress,Map.of("status",root.get("status"),"completedPhases",phases.size(),"totalPhases",requested.size())); } catch(IOException e){LOG.error("Chunk profile root receipt write failed",e);} finished=true; Minecraft.getInstance().execute(() -> Minecraft.getInstance().stop());
         }
+    }
+
+    private Map<String,Object> censusLevel(MinecraftServer server, net.minecraft.server.level.ServerLevel level,
+                                           String file) throws Exception {
+        var results = census.run(server,level,rows -> {
+            try {
+                atomic(progress,Map.of("status","structure_census","dimension",level.dimension().location().toString(),
+                        "rows",rows,"size",censusSize));
+            } catch (IOException e) { throw new java.io.UncheckedIOException(e); }
+        });
+        Path trace = output.resolveSibling(file);
+        atomic(trace,results);
+        return Map.of("path",trace.toString(),"file",file,"ownersChecked",results.get("ownersChecked"),
+                "saveFlushed",results.get("saveFlushed"),"bounds",results.get("bounds"));
     }
 
     @SuppressWarnings("unchecked")
