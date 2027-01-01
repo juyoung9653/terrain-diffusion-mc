@@ -15,11 +15,17 @@ public final class StructurePieceOccupancy {
     public record SoilFloor(int x,int z,Set<net.minecraft.world.level.block.state.BlockState> states) {}
     private record Templates(ComponentGeometry.Footprint legacy,ComponentGeometry.Footprint single,
                              Map<Integer,Optional<List<PlacementGeometry.Rect>>> groundMasks,
-                             List<SoilFloor> soilFloor) {}
+                             List<SoilFloor> soilFloor, GroundLayout layout) {}
+    record GroundLayout(int width, BitSet exterior, List<PlacementGeometry.Rect> pads) {
+        boolean outside(BlockPos pos) {
+            return pos.getX()>=0 && pos.getX()<width && pos.getZ()>=0 && exterior.get(pos.getZ()*width+pos.getX());
+        }
+    }
     private static final Map<StructureTemplate,Templates> CACHE=Collections.synchronizedMap(new WeakHashMap<>());
     private enum Version { LEGACY_342, AREA_411, UNKNOWN }
     private static final Map<Class<?>,Version> AUDITED=new java.util.concurrent.ConcurrentHashMap<>();
-    private static final Map<net.minecraft.world.level.levelgen.structure.templatesystem.StructureProcessorList,Boolean>
+    private enum GeometryRule { MOSS, CALCITE, UNKNOWN }
+    private static final Map<net.minecraft.world.level.levelgen.structure.templatesystem.StructureProcessorList,GeometryRule>
             PROCESSORS=Collections.synchronizedMap(new IdentityHashMap<>());
     private static final String VERSIONED="com.finndog.moogs_structures.world.structures.pieces.VersionAwareSinglePoolElement";
     // Moog's Structure Lib 3.4.2 resolves the inherited template once; its extra processor changes entities only.
@@ -137,13 +143,50 @@ public final class StructurePieceOccupancy {
         }
         return false;
     }
+    // Only a known single template, at its actual ground plane. BlockIgnore(STRUCTURE_BLOCK)
+    // cannot transform or move any other block. Other processors keep the previous rules.
+    static boolean road(PoolElementStructurePiece pool) {
+        if (!(pool.getElement() instanceof SinglePoolElement)) return true;
+        return ((SinglePoolTemplateAccess)pool.getElement()).terrainDiffusion$templateIdentity().left()
+                .map(id -> TemplateGroundRules.road(id.getPath())).orElse(true);
+    }
+    static GroundLayout layout(PoolElementStructurePiece pool) {
+        if (pool.getClass()!=PoolElementStructurePiece.class || pool.getGroundLevelDelta()!=1
+                || pool.getPosition().getY()!=pool.getBoundingBox().minY()
+                || pool.getElement().getProjection()!=StructureTemplatePool.Projection.RIGID
+                || (pool.getElement().getClass()!=SinglePoolElement.class
+                && pool.getElement().getClass()!=LegacySinglePoolElement.class)) return null;
+        var single=(SinglePoolTemplateAccess)pool.getElement();
+        var id=single.terrainDiffusion$templateIdentity().left().orElse(null);
+        if (id==null || TemplateGroundRules.road(id.getPath()) || ChapelTerrainProcessor.handles(id)) return null;
+        for (var processor:single.terrainDiffusion$processors().value().list()) {
+            if (processor.getClass()!=net.minecraft.world.level.levelgen.structure.templatesystem.BlockIgnoreProcessor.class)
+                return null;
+            var encoded=net.minecraft.world.level.levelgen.structure.templatesystem.StructureProcessorType.SINGLE_CODEC
+                    .encodeStart(com.mojang.serialization.JsonOps.INSTANCE,processor).result().orElse(null);
+            if (encoded==null || !encoded.isJsonObject()) return null;
+            var blocks=encoded.getAsJsonObject().get("blocks");
+            if (blocks==null || !blocks.isJsonArray() || blocks.getAsJsonArray().size()!=1
+                    || !blocks.getAsJsonArray().get(0).isJsonObject()
+                    || !new com.google.gson.JsonPrimitive("minecraft:structure_block").equals(
+                    blocks.getAsJsonArray().get(0).getAsJsonObject().get("Name"))) return null;
+        }
+        var manager=((PoolElementPieceAccess)pool).terrainDiffusion$templates();
+        return inspectTemplate(single.terrainDiffusion$template(manager)).layout();
+    }
+
     /** Policy-two contact footprint. Null requests the original conservative whole-box pad. */
     public static List<PlacementGeometry.Rect> groundMask(PoolElementStructurePiece pool) {
+        return groundMask(pool,false);
+    }
+    static List<PlacementGeometry.Rect> groundMask(PoolElementStructurePiece pool,boolean separate) {
+        var layout=separate ? layout(pool) : null;
+        if (layout!=null) return transform(pool,layout.pads());
         if (pool.getClass()!=PoolElementStructurePiece.class
                 || pool.getElement().getProjection()!=StructureTemplatePool.Projection.RIGID) return null;
         int band=pool.getGroundLevelDelta();
         if (band<0 || band>16) return null;
-        var data=templateData(pool.getElement(),((PoolElementPieceAccess)pool).terrainDiffusion$templates());
+        var data=templateData(pool.getElement(),((PoolElementPieceAccess)pool).terrainDiffusion$templates(),separate);
         if (data==null) return null;
         List<PlacementGeometry.Rect> local;
         synchronized (data.groundMasks()) {
@@ -151,6 +194,9 @@ public final class StructurePieceOccupancy {
                     ComponentGeometry.groundMask(data.legacy().solid(),key))).orElse(null);
         }
         if (local==null) return null;
+        return transform(pool,local);
+    }
+    private static List<PlacementGeometry.Rect> transform(PoolElementStructurePiece pool,List<PlacementGeometry.Rect> local) {
         int rotation=switch(pool.getRotation()) { case NONE -> 0; case CLOCKWISE_90 -> 1; case CLOCKWISE_180 -> 2; case COUNTERCLOCKWISE_90 -> 3; };
         return local.stream().map(rect -> ComponentGeometry.transform(rect,rotation,pool.getPosition().getX(),pool.getPosition().getZ())).toList();
     }
@@ -219,7 +265,7 @@ public final class StructurePieceOccupancy {
         if (piece.getClass()!=PoolElementStructurePiece.class) return null;
         var pool=(PoolElementStructurePiece)piece;
         if (pool.getElement().getProjection()!=StructureTemplatePool.Projection.RIGID) return null;
-        var local=template(pool.getElement(),((PoolElementPieceAccess)pool).terrainDiffusion$templates());
+        var local=template(pool.getElement(),((PoolElementPieceAccess)pool).terrainDiffusion$templates(),true);
         if (local==null) local=airMarker(pool);
         if (local==null) return null;
         int rotation=switch(pool.getRotation()) { case NONE -> 0; case CLOCKWISE_90 -> 1; case CLOCKWISE_180 -> 2; case COUNTERCLOCKWISE_90 -> 3; };
@@ -236,14 +282,25 @@ public final class StructurePieceOccupancy {
         return footprint==null || (support ? footprint.needsSupport() : footprint.hasWrites());
     }
     private static ComponentGeometry.Footprint template(StructurePoolElement element,StructureTemplateManager manager) {
-        Templates result=templateData(element,manager);
+        return template(element,manager,false);
+    }
+    private static ComponentGeometry.Footprint template(StructurePoolElement element,StructureTemplateManager manager,boolean calcite) {
+        Templates result=templateData(element,manager,calcite);
         return result==null ? null : element.getClass()==LegacySinglePoolElement.class ? result.legacy() : result.single();
     }
     private static Templates templateData(StructurePoolElement element,StructureTemplateManager manager) {
+        return templateData(element,manager,false);
+    }
+    // Calcite recognition affects only new assembly checks and policy 7+ ground masks.
+    private static Templates templateData(StructurePoolElement element,StructureTemplateManager manager,boolean calcite) {
         if (!auditedSingle(element.getClass())) return null;
         var single=(SinglePoolTemplateAccess)element;
         // Unknown transforms may move blocks or turn AIR into solids. Retain conservative envelopes.
-        if (!preservesFootprint(single.terrainDiffusion$processors().value())) return null;
+        var list=single.terrainDiffusion$processors().value();
+        if (!list.list().isEmpty()) {
+            var rule=geometryRule(list);
+            if (rule!=GeometryRule.MOSS && !(calcite && rule==GeometryRule.CALCITE)) return null;
+        }
         return inspectTemplate(single.terrainDiffusion$template(manager));
     }
     private static Templates inspectTemplate(StructureTemplate template) {
@@ -254,11 +311,21 @@ public final class StructurePieceOccupancy {
                 var singleSolid=new HashSet<PlacementGeometry.Voxel>();
                 var singleAir=new HashSet<PlacementGeometry.Voxel>();
                 var soilFloor=new TreeMap<Long,Set<net.minecraft.world.level.block.state.BlockState>>();
+                int width=key.getSize().getX(),depth=key.getSize().getZ();
+                boolean bounded=width>0 && depth>0 && (long)width*depth<=65536;
+                BitSet plain=new BitSet(),blocked=new BitSet();
                 // Union all palettes. AIR in a Single (including MMV's wrapper) can destroy a wall.
                 for (var palette:((StructureTemplatePaletteAccess)key).terrainDiffusion$palettes()) for (var block:palette.blocks()) {
                     String state=BuiltInRegistries.BLOCK.getKey(block.state().getBlock()).toString();
                     String replacement=block.nbt()==null ? null : block.nbt().getString("final_state");
                     var voxel=new PlacementGeometry.Voxel(block.pos().getX(),block.pos().getY(),block.pos().getZ());
+                    if (bounded && (!block.state().isAir() || block.nbt()!=null)) {
+                        int index=voxel.z()*width+voxel.x();
+                        if (voxel.x()<0 || voxel.z()<0 || voxel.x()>=width || voxel.z()>=depth) bounded=false;
+                        else if (voxel.y()==0 && block.nbt()==null && TemplateGroundProcessor.plainSoil(block.state()))
+                            plain.set(index);
+                        else blocked.set(index);
+                    }
                     if (voxel.y()==0 && soil(block.state()))
                         soilFloor.computeIfAbsent(StructureTerrain.key(voxel.x(),voxel.z()),ignored -> new HashSet<>())
                                 .add(block.state());
@@ -271,22 +338,37 @@ public final class StructurePieceOccupancy {
                 }
                 var floors=soilFloor.entrySet().stream().map(entry -> new SoilFloor(
                         (int)(entry.getKey()>>32),(int)(long)entry.getKey(),Set.copyOf(entry.getValue()))).toList();
-                return new Templates(new ComponentGeometry.Footprint(legacySolid,Set.of()),new ComponentGeometry.Footprint(singleSolid,singleAir),new HashMap<>(),floors);
+                GroundLayout layout=null;
+                plain.andNot(blocked);
+                if (bounded && !plain.isEmpty() && !blocked.isEmpty() && legacySolid.size()<=65536) {
+                    var exterior=ComponentGeometry.exterior(width,depth,plain);
+                    if (!exterior.isEmpty()) {
+                        var contacts=new HashSet<PlacementGeometry.Voxel>();
+                        for (var v:legacySolid) if (v.y()<=1 && !exterior.get(v.z()*width+v.x())) contacts.add(v);
+                        var pads=ComponentGeometry.groundMask(new PlacementGeometry.Occupied(contacts),1);
+                        if (pads!=null) layout=new GroundLayout(width,exterior,pads);
+                    }
+                }
+                return new Templates(new ComponentGeometry.Footprint(legacySolid,Set.of()),new ComponentGeometry.Footprint(singleSolid,singleAir),new HashMap<>(),floors,layout);
             });
         }
         return result;
     }
-    private static boolean preservesFootprint(net.minecraft.world.level.levelgen.structure.templatesystem.StructureProcessorList list) {
-        if(list.list().isEmpty()) return true;
+    private static GeometryRule geometryRule(net.minecraft.world.level.levelgen.structure.templatesystem.StructureProcessorList list) {
         synchronized(PROCESSORS) {
             return PROCESSORS.computeIfAbsent(list,key -> {
                 if(key.list().size()!=1 || key.list().getFirst().getClass()!=
-                        net.minecraft.world.level.levelgen.structure.templatesystem.RuleProcessor.class) return false;
-                boolean accepted=net.minecraft.world.level.levelgen.structure.templatesystem.StructureProcessorType.SINGLE_CODEC
-                        .encodeStart(com.mojang.serialization.JsonOps.INSTANCE,key.list().getFirst()).result()
-                        .map(MossProcessorGeometry::preservesFootprint).orElse(false);
-                if(accepted) StructurePlacementRuntime.count("component geometry","moss-preserving processor list audited");
-                return accepted;
+                        net.minecraft.world.level.levelgen.structure.templatesystem.RuleProcessor.class) return GeometryRule.UNKNOWN;
+                var encoded=net.minecraft.world.level.levelgen.structure.templatesystem.StructureProcessorType.SINGLE_CODEC
+                        .encodeStart(com.mojang.serialization.JsonOps.INSTANCE,key.list().getFirst()).result().orElse(null);
+                if (encoded==null) return GeometryRule.UNKNOWN;
+                if (MossProcessorGeometry.preservesFootprint(encoded)) {
+                    StructurePlacementRuntime.count("component geometry","moss-preserving processor list audited");
+                    return GeometryRule.MOSS;
+                }
+                if (!MossProcessorGeometry.calciteGround(encoded)) return GeometryRule.UNKNOWN;
+                StructurePlacementRuntime.count("component geometry","calcite ground processor list audited");
+                return GeometryRule.CALCITE;
             });
         }
     }

@@ -23,7 +23,73 @@ public final class InstanceStructureCompatibilityTest {
     private static BiomeSource source(boolean td, Holder<Biome>... biomes) { return new BiomeSource(td, List.of(biomes)); }
     private static void ok(boolean value, String message) { if (!value) throw new AssertionError(message); }
 
+    private static void mapping(BiomeSource active, String id, List<Holder<Biome>> nativeBiomes, Set<Holder<Biome>> expected) {
+        var structure = new Structure(nativeBiomes);
+        var key = id == null ? null : ResourceKey.<Structure>create("structure", ResourceLocation.parse(id));
+        var site = set(new Holder<>(structure, key), new RandomSpreadStructurePlacement());
+        var assignments = InstanceStructureCompatibility.assignments(active, List.of(new Holder<>(site, null)));
+        ok(assignments.getOrDefault(structure, Set.of()).equals(expected), id + " TD habitat");
+        ok(InstanceStructureCompatibility.retainsSet(site, active) == !expected.isEmpty(), id + " set retention");
+    }
+
+    private static void installedSites() {
+        String td = "terrain-diffusion-mc:ecology/";
+        var steppe = biome(td+"steppe");
+        var wooded = biome(td+"dry_woodland");
+        var rain = biome(td+"temperate_rainforest");
+        var grass = biome(td+"dry_grassland");
+        var swamp = biome(td+"freshwater_swamp");
+        var forest = biome(td+"temperate_forest");
+        var ocean = biome("minecraft:ocean");
+        var cold = biome("minecraft:cold_ocean");
+        var frozen = biome("minecraft:frozen_ocean");
+        var ice = biome(td+"glacial_highlands");
+        var river = biome(td+"riparian_forest");
+        var reed = biome(td+"reed_marsh");
+        var desert = biome(td+"desert");
+        var spring = biome(td+"temperate_woodland");
+        var autumn = biome(td+"boreal_forest");
+        var winter = biome(td+"snowy_boreal_forest");
+        var active = source(true,steppe,wooded,rain,grass,swamp,forest,ocean,cold,frozen,ice,river,reed,
+                desert,spring,autumn,winter,biome("minecraft:warm_ocean"));
+        var badlands = List.of(biome("minecraft:badlands"));
+        mapping(active,"test:badlands",badlands,Set.of());
+        mapping(active,null,List.of(biome("minecraft:desert")),Set.of());
+        mapping(active,"morevillagers:village_badlands",badlands,Set.of(steppe));
+        mapping(active,"towns_and_towers:village_badlands",List.of(),Set.of());
+        mapping(active,"towns_and_towers:village_wooded_badlands",List.of(biome("minecraft:wooded_badlands")),Set.of(wooded));
+        mapping(active,"villages_unbound:village_mushroom_fields",List.of(biome("minecraft:mushroom_fields")),Set.of(rain));
+        mapping(active,"villages_unbound:village_nether",List.of(biome("minecraft:nether_wastes")),Set.of());
+        String exclusive = "towns_and_towers:exclusives/";
+        for (String prefix : List.of(exclusive+"village_", exclusive+"pillager_outpost_")) {
+            mapping(active,prefix+"iberian",List.of(),Set.of(grass));
+            mapping(active,prefix+"nilotic",List.of(),Set.of(swamp));
+            mapping(active,prefix+"rustic",List.of(),Set.of(forest));
+            mapping(active,prefix+"rustic",List.of(wooded),Set.of());
+            mapping(active,prefix+"classic",List.of(),Set.of());
+        }
+        mapping(active,exclusive+"village_piglin",List.of(),Set.of(wooded));
+        mapping(active,exclusive+"pillager_outpost_piglin",List.of(),Set.of());
+        mapping(active,exclusive+"village_wandering_trader_camp",List.of(biome("terralith:desert_oasis")),Set.of(desert));
+        mapping(active,"farmers_structures:sushis",List.of(biome("minecraft:river")),Set.of(river,reed));
+        var originalSea = biome("minecraft:deep_ocean");
+        for (String id : List.of("hopo:underwater/underwater_city","cataclysm:sunken_city",
+                "towns_and_towers:pillager_outpost_ocean","towns_and_towers:village_ocean")) {
+            mapping(active,id,List.of(originalSea),Set.of(ocean,cold));
+            mapping(active,id,List.of(originalSea,frozen),Set.of());
+            mapping(source(true,frozen),id,List.of(originalSea),Set.of());
+            mapping(source(true,cold),id,List.of(originalSea),Set.of(cold));
+        }
+        mapping(active,"terralith:spire",List.of(biome("minecraft:frozen_river")),Set.of(frozen,ice));
+        Map.of("spring",spring,"summer",forest,"autumn",autumn,"winter",winter).forEach((season, target) ->
+                mapping(active,"terralith:mage_tower_"+season,List.of(biome("terralith:skylands_"+season)),Set.of(target)));
+        mapping(source(false,steppe),"morevillagers:village_badlands",badlands,Set.of());
+        active.natural = false;
+        mapping(active,exclusive+"village_piglin",List.of(),Set.of());
+    }
+
     public static void main(String[] ignored) {
+        installedSites();
         Holder<Biome> jungle=biome("terralith:cave/underground_jungle");
         Holder<Biome> deep=biome("terralith:cave/deep_caves");
         Holder<Biome> fungal=biome("terralith:cave/fungal_caves");

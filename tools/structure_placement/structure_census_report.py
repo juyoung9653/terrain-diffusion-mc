@@ -31,6 +31,8 @@ LABEL = {
     "size_component": "조각 크기 제한", "size_footprint": "건축 면적 제한", "size_terrain_blend": "지형 정리 범위 제한",
     "terrain:sample budget": "지형 검사 면적 제한", "terrain:incompatible foundation levels": "기초 높이 불일치",
     "terrain:cut/fill budget": "깎기·메우기 한도", "terrain:water or empty support": "물 또는 빈 바닥",
+    "terrain:cut budget": "깎기 한도", "terrain:fill budget": "메우기 한도",
+    "terrain:missing tower support": "계절 탑 기초 확인 불가",
     "terrain:non-natural support": "자연 지반 아님", "terrain:foundation earthwork coverage": "기초 공사 면적 제한",
     "terrain:slope": "경사 제한", "terrain_unspecified": "지형 조건·세부 사유 미상",
     "competitor_overlap": "경쟁·건축 범위 겹침", "competitor_distance": "경쟁·최소 거리",
@@ -39,6 +41,8 @@ LABEL = {
     "selected": "선택", "conservative": "예상 범위 사용",
 }
 SITE_LABELS = {
+    "ice base outside support": "얼음탑 기초 높이 불일치",
+    "river pier outside water": "강가 잔교 수심 불일치",
     "sample budget": "해저 검사 면적 제한", "missing height sample": "높이 정보 누락",
     "shallow floor": "수심 부족", "no water column": "물 없음",
     "water surface away from sea level": "수면 높이 불일치",

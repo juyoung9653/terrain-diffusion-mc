@@ -37,6 +37,20 @@ public final class MossProcessorGeometryTest {
                 check(!MossProcessorGeometry.preservesFootprint(bad),"invalid probability admitted");
             }
         }
+        var ground=JsonParser.parseString("""
+                {"processor_type":"minecraft:rule","rules":[{
+                  "input_predicate":{"block":"minecraft:grass_block","probability":1.0,"predicate_type":"minecraft:random_block_match"},
+                  "location_predicate":{"predicate_type":"minecraft:block_match","block":"minecraft:calcite"},
+                  "output_state":{"Name":"minecraft:calcite"}}]}
+                """);
+        check(MossProcessorGeometry.calciteGround(ground),"mage ground rejected");
+        check(!MossProcessorGeometry.preservesFootprint(ground),"old support policy changed");
+        var rule=ground.getAsJsonObject().getAsJsonArray("rules").get(0).getAsJsonObject();
+        rule.getAsJsonObject("output_state").addProperty("Name","minecraft:air");
+        check(!MossProcessorGeometry.calciteGround(ground),"air replacement admitted");
+        rule.getAsJsonObject("output_state").addProperty("Name","minecraft:calcite");
+        rule.getAsJsonObject("input_predicate").addProperty("block","minecraft:air");
+        check(!MossProcessorGeometry.calciteGround(ground),"solid placement into air admitted");
         check(!MossProcessorGeometry.preservesFootprint(JsonNull.INSTANCE),"null admitted");
         check(!MossProcessorGeometry.preservesFootprint(new JsonObject()),"missing fields admitted");
         System.out.println("MossProcessorGeometryTest: "+checks+" assertions passed against original Minecraft processor resources");

@@ -9,6 +9,7 @@ import com.github.xandergos.terraindiffusionmc.world.ecology.GreeneriesSoilPolic
 import com.github.xandergos.terraindiffusionmc.world.ecology.NaturalEcology;
 import com.github.xandergos.terraindiffusionmc.world.ecology.FeatureEcologyMath;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceLocation;
@@ -16,6 +17,7 @@ import net.minecraft.server.level.WorldGenRegion;
 import net.minecraft.tags.TagKey;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.WorldGenLevel;
+import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
@@ -39,8 +41,11 @@ public final class GreeneriesPlacementGuard {
 
     public static boolean allowsHabitat(WorldGenLevel level, BlockPos pos, BlockState plant) {
         // ServerLevel also implements WorldGenLevel (bonemeal and gameplay feature calls).
-        if (!(level instanceof WorldGenRegion)) return true;
-        var biome = level.getBiome(pos).unwrapKey().orElse(null);
+        if (!(level instanceof WorldGenRegion region)) return true;
+        // A village's FeaturePoolElement can scatter a patch past the FEATURES
+        // write radius. The game would discard this write even on valid soil.
+        if (region.getCenter().getChessboardDistance(pos.getX() >> 4, pos.getZ() >> 4) > 1) return false;
+        var biome = placementBiome(level, pos).unwrapKey().orElse(null);
         if (biome == null || !biome.location().getNamespace().equals(TerrainDiffusionLifecycle.MOD_ID)) return true;
         String path = biome.location().getPath();
         if (!path.startsWith("ecology/")) return true;
@@ -55,6 +60,21 @@ public final class GreeneriesPlacementGuard {
         if (allowed) return true;
         var source = TerrainDiffusionBiomeSources.find(level.getLevel().getChunkSource().getGenerator().getBiomeSource());
         return source == null || !source.naturalBiomes();
+    }
+
+    public static Holder<Biome> placementBiome(WorldGenLevel level, BlockPos pos) {
+        if (!(level instanceof WorldGenRegion region)) return level.getBiome(pos);
+        var center = region.getCenter();
+        // BiomeManager selects a quart sample from (coordinate - 2) or
+        // (coordinate + 2). At the outer edge only STRUCTURE_STARTS is available
+        // in the next chunk. WorldGenRegion throws even for getChunk(..., false).
+        int x = pos.getX() - center.getMinBlockX();
+        int z = pos.getZ() - center.getMinBlockZ();
+        if (x >= -14 && x < 30 && z >= -14 && z < 30) return region.getBiome(pos);
+        return region.getBiomeManager().withDifferentSource((qx, qy, qz) ->
+                center.getChessboardDistance(qx >> 2, qz >> 2) <= 1
+                        ? region.getNoiseBiome(qx, qy, qz)
+                        : region.getUncachedNoiseBiome(qx, qy, qz)).getBiome(pos);
     }
 
     private static GroundcoverKind groundcover(BlockState plant, ResourceLocation id) {
@@ -103,7 +123,7 @@ public final class GreeneriesPlacementGuard {
 
     /** The only three ecology biomes to which the native Grass patch modifier is restored. */
     private static boolean isAffectedWetlandOrRiparianBiome(WorldGenLevel level, BlockPos pos) {
-        return level.getBiome(pos).unwrapKey().map(key -> key.location()).map(location ->
+        return placementBiome(level, pos).unwrapKey().map(key -> key.location()).map(location ->
                 location.equals(id(TerrainDiffusionLifecycle.MOD_ID, "ecology/freshwater_swamp"))
                         || location.equals(id(TerrainDiffusionLifecycle.MOD_ID, "ecology/mangrove_swamp"))
                         || location.equals(id(TerrainDiffusionLifecycle.MOD_ID, "ecology/riparian_forest")))
@@ -124,7 +144,7 @@ public final class GreeneriesPlacementGuard {
     }
 
     private static boolean isEcologyBiome(WorldGenLevel level, BlockPos pos) {
-        return level.getBiome(pos).unwrapKey()
+        return placementBiome(level, pos).unwrapKey()
                 .map(key -> key.location())
                 .filter(location -> location.getNamespace().equals(TerrainDiffusionLifecycle.MOD_ID))
                 .filter(location -> location.getPath().startsWith("ecology/"))

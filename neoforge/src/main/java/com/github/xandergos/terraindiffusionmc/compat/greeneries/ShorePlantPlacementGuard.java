@@ -33,7 +33,7 @@ public final class ShorePlantPlacementGuard {
         TerrainDiffusionBiomeSource source = TerrainDiffusionBiomeSources.find(
                 level.getLevel().getChunkSource().getGenerator().getBiomeSource());
         if (source == null || !source.naturalBiomes()) return true;
-        var biome = level.getBiome(pos);
+        var biome = GreeneriesPlacementGuard.placementBiome(level, pos);
         boolean freshwater = biome.is(BiomeTags.IS_RIVER) || biome.is(SWAMPS)
                 || biome.is(Biomes.SWAMP) || biome.is(Biomes.MANGROVE_SWAMP);
         boolean marine = biome.is(BiomeTags.IS_OCEAN) || biome.is(BiomeTags.IS_BEACH)

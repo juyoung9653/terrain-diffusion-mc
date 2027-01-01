@@ -10,6 +10,45 @@ import java.util.TreeSet;
 /** Solid support and destructive AIR writes are different component contracts. */
 public final class ComponentGeometry {
     private ComponentGeometry() {}
+
+    /** Only open ground connected to the outside. Keep enclosed courtyards and interior floors. */
+    public static java.util.BitSet exterior(int width,int depth,java.util.BitSet plain) {
+        var result=new java.util.BitSet();
+        if (width<=0 || depth<=0 || (long)width*depth>65536) return result;
+        var queue=new java.util.ArrayDeque<Integer>();
+        for (int i=plain.nextSetBit(0);i>=0 && i<width*depth;i=plain.nextSetBit(i+1)) {
+            if (i%width==0 || i%width==width-1 || i<width || i>=width*(depth-1)) {
+                result.set(i);
+                queue.add(i);
+            }
+        }
+        while (!queue.isEmpty()) {
+            int i=queue.removeFirst();
+            if (i%width!=0) visit(i-1,plain,result,queue);
+            if (i%width!=width-1) visit(i+1,plain,result,queue);
+            if (i>=width) visit(i-width,plain,result,queue);
+            if (i<width*(depth-1)) visit(i+width,plain,result,queue);
+        }
+        return result;
+    }
+
+    private static void visit(int index,java.util.BitSet plain,java.util.BitSet result,java.util.ArrayDeque<Integer> queue) {
+        if (plain.get(index) && !result.get(index)) {
+            result.set(index);
+            queue.add(index);
+        }
+    }
+
+    /** The median minimizes total earthwork. Prefer the native grade on ties. */
+    public static int bestGrade(int grade,int[] heights,int maxCut,int maxFill) {
+        if (heights.length==0) return grade;
+        java.util.Arrays.sort(heights);
+        int low=Math.max(grade-maxCut,heights[heights.length-1]-maxCut);
+        int high=Math.min(grade+maxFill,heights[0]+maxFill);
+        if (low>high) return grade;
+        int median=Math.clamp(grade,heights[(heights.length-1)/2],heights[heights.length/2]);
+        return Math.clamp(median,low,high);
+    }
     public enum Write { NONE, AIR, SOLID }
 
     /** The native 4x3x4 well shaft attaches below another village piece, not at surface grade. */

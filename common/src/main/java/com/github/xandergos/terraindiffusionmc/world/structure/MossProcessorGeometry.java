@@ -14,9 +14,23 @@ public final class MossProcessorGeometry {
             """);
     private static final JsonElement ALWAYS=JsonParser.parseString("{\"predicate_type\":\"minecraft:always_true\"}");
     private static final JsonElement PASSTHROUGH=JsonParser.parseString("{\"type\":\"minecraft:passthrough\"}");
+    private static final JsonElement CALCITE=JsonParser.parseString("""
+            {"processor_type":"minecraft:rule","rules":[{
+              "input_predicate":{"block":"minecraft:grass_block","predicate_type":"minecraft:random_block_match"},
+              "location_predicate":{"predicate_type":"minecraft:block_match","block":"minecraft:calcite"},
+              "output_state":{"Name":"minecraft:calcite"}}]}
+            """);
     private MossProcessorGeometry() {}
 
     public static boolean preservesFootprint(JsonElement encoded) {
+        return matches(encoded, EXPECTED);
+    }
+
+    public static boolean calciteGround(JsonElement encoded) {
+        return matches(encoded, CALCITE);
+    }
+
+    private static boolean matches(JsonElement encoded, JsonElement expected) {
         try {
             JsonObject copy=encoded.deepCopy().getAsJsonObject();
             var rules=copy.getAsJsonArray("rules");
@@ -30,7 +44,7 @@ public final class MossProcessorGeometry {
             input.remove("probability");
             if(ALWAYS.equals(rule.get("position_predicate"))) rule.remove("position_predicate");
             if(PASSTHROUGH.equals(rule.get("block_entity_modifier"))) rule.remove("block_entity_modifier");
-            return EXPECTED.equals(copy);
+            return expected.equals(copy);
         } catch(RuntimeException malformed) {
             return false;
         }

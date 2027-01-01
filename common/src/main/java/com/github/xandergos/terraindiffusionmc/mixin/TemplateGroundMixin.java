@@ -18,6 +18,6 @@ public abstract class TemplateGroundMixin {
         if (!(level instanceof WorldGenRegion) || settings.getBoundingBox() == null
                 || !TerrainDiffusionBiomeSources.isTerrainDiffusion(level.getLevel().getChunkSource().getGenerator().getBiomeSource())
                 || settings.getProcessors().contains(TemplateGroundProcessor.ROAD)) return settings;
-        return settings.copy().addProcessor(TemplateGroundProcessor.INSTANCE);
+        return settings.copy().addProcessor(TemplateGroundProcessor.forTemplate((StructureTemplate)(Object)this));
     }
 }

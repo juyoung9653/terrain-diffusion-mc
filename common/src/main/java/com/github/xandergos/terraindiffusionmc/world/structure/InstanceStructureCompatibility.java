@@ -42,8 +42,7 @@ public final class InstanceStructureCompatibility {
 
     private InstanceStructureCompatibility() { }
 
-    // One ecological destination per native habitat. Do not substitute ordinary
-    // desert for badlands, surface forests for caves, or shallow water for deep sea.
+    // General habitat conversions never broaden all badlands, mushroom or deep-sea tags.
     private static final Map<ResourceKey<Biome>, ResourceKey<Biome>> HABITATS = habitats();
 
     private static Map<ResourceKey<Biome>, ResourceKey<Biome>> habitats() {
@@ -71,8 +70,61 @@ public final class InstanceStructureCompatibility {
     }
 
     private static void match(Map<ResourceKey<Biome>, ResourceKey<Biome>> result, String destination, String... origins) {
-        var target = biome("terrain-diffusion-mc", "ecology/" + destination);
+        var target = ecology(destination);
         for (String origin : origins) result.put(biome("minecraft", origin), target);
+    }
+
+    private static ResourceKey<Biome> ecology(String path) {
+        return biome("terrain-diffusion-mc", "ecology/" + path);
+    }
+
+    /** Only these seven installed tags consist entirely of absent optional biome providers. */
+    private static Set<ResourceKey<Biome>> installedHabitats(String id, boolean empty) {
+        var optional = switch (id) {
+            case "towns_and_towers:exclusives/village_iberian",
+                 "towns_and_towers:exclusives/pillager_outpost_iberian" -> ecology("dry_grassland");
+            case "towns_and_towers:exclusives/village_nilotic",
+                 "towns_and_towers:exclusives/pillager_outpost_nilotic" -> ecology("freshwater_swamp");
+            case "towns_and_towers:exclusives/village_rustic",
+                 "towns_and_towers:exclusives/pillager_outpost_rustic" -> ecology("temperate_forest");
+            case "towns_and_towers:exclusives/village_piglin" -> ecology("dry_woodland");
+            default -> null;
+        };
+        if (optional != null) return Set.of(optional);
+        if (empty) return Set.of();
+        return switch (id) {
+            case "betterarcheology:archeologist_camp_redsand", "betterarcheology:mesa_ruins",
+                 "bettermineshafts:mineshaft_mesa", "bettermineshafts:mineshaft_red_desert",
+                 "illagerinvasion:firecaller_hut", "minecraft:mineshaft_mesa",
+                 "mmr:mesa_mineshaft", "mmr:mesa_mineshaft_underground", "morevillagers:village_badlands",
+                 "mtr:badlands_temple", "terralith:rubble_mesa", "towns_and_towers:village_badlands",
+                 "towns_and_towers:pillager_outpost_badlands" -> Set.of(ecology("steppe"));
+            case "minecraft:abandoned_camp_wooded_badlands", "towns_and_towers:village_wooded_badlands",
+                 "towns_and_towers:pillager_outpost_wooded_badlands", "towns_and_towers:exclusives/village_mediterranean",
+                 "towns_and_towers:exclusives/pillager_outpost_mediterranean" -> Set.of(ecology("dry_woodland"));
+            case "towns_and_towers:village_mushroom_fields", "towns_and_towers:pillager_outpost_mushroom_fields",
+                 "villages_unbound:village_mushroom_fields", "terralith:mage_complex" -> Set.of(ecology("temperate_rainforest"));
+            case "mmr:deep_dark_mineshaft_underground" -> Set.of(DEEP_CAVES);
+            case "minecraft:abandoned_camp_dappled_forest", "terralith:mage_tower",
+                 "terralith:mage_tower_spring" -> Set.of(ecology("temperate_woodland"));
+            case "minecraft:abandoned_camp_pale_garden", "terralith:mage_tower_summer" -> Set.of(ecology("temperate_forest"));
+            case "terralith:mage_tower_autumn" -> Set.of(ecology("boreal_forest"));
+            case "terralith:mage_tower_winter", "terralith:igloo" -> Set.of(ecology("snowy_boreal_forest"));
+            case "terralith:valley_lodge" -> Set.of(ecology("boreal_woodland"));
+            case "towns_and_towers:exclusives/village_classic",
+                 "towns_and_towers:exclusives/pillager_outpost_classic" -> Set.of(ecology("temperate_grassland"));
+            case "towns_and_towers:exclusives/village_swedish",
+                 "towns_and_towers:exclusives/pillager_outpost_swedish" -> Set.of(ecology("boreal_forest"));
+            case "towns_and_towers:exclusives/village_tudor",
+                 "towns_and_towers:exclusives/pillager_outpost_tudor" -> Set.of(ecology("cold_grassland"));
+            case "towns_and_towers:exclusives/village_wandering_trader_camp",
+                 "towns_and_towers:exclusives/pillager_outpost_oriental" -> Set.of(ecology("desert"));
+            case "farmers_structures:sushis" -> Set.of(ecology("riparian_forest"), ecology("reed_marsh"));
+            case "hopo:underwater/underwater_city", "cataclysm:sunken_city", "towns_and_towers:village_ocean",
+                 "towns_and_towers:pillager_outpost_ocean" -> Set.of(biome("minecraft", "ocean"), biome("minecraft", "cold_ocean"));
+            case "terralith:spire" -> Set.of(biome("minecraft", "frozen_ocean"), ecology("glacial_highlands"));
+            default -> Set.of();
+        };
     }
 
     /** Resolve once per structure state, after native tags and TD village sets are final. */
@@ -89,11 +141,16 @@ public final class InstanceStructureCompatibility {
     }
 
     private static Set<Holder<Biome>> destinations(Holder<Structure> entry, Set<Holder<Biome>> outputs) {
-        // A pack with any reachable habitat already owns the distribution. Empty
-        // tags (including intentionally disabled entries) cannot produce matches.
+        // A pack with any reachable habitat already owns the distribution.
         var nativeBiomes = entry.value().biomes();
-        if (BIOMES.containsKey(id(entry)) || outputs.stream().anyMatch(nativeBiomes::contains)) return Set.of();
+        String id = id(entry);
+        if (id.isEmpty() || BIOMES.containsKey(id) || outputs.stream().anyMatch(nativeBiomes::contains)) return Set.of();
         Set<Holder<Biome>> targets = new HashSet<>();
+        var installed = installedHabitats(id, nativeBiomes.size() == 0);
+        if (!installed.isEmpty()) {
+            for (var output : outputs) if (output.unwrapKey().filter(installed::contains).isPresent()) targets.add(output);
+            return Set.copyOf(targets);
+        }
         for (var origin : nativeBiomes) {
             var target = origin.unwrapKey().map(HABITATS::get).orElse(null);
             if (target != null) for (var output : outputs) if (output.is(target)) targets.add(output);

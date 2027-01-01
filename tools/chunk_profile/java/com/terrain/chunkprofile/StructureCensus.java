@@ -83,6 +83,12 @@ final class StructureCensus {
         result.put("ownersChecked",size*size);
         result.put("startsFull",confirmed);
         result.put("events",events);
+        // Whole-session activity includes warmup and nearby starts outside this square.
+        // Never count these implementation counters as site outcomes or saved structures.
+        if (level==server.overworld()) {
+            var runtime=Class.forName(TRACE.replace("StructurePlacementAudit","StructurePlacementRuntime"));
+            result.put("sessionDiagnostics",runtime.getMethod("diagnostics").invoke(null));
+        }
         result.put("saveFlushed",true);
         return result;
     }

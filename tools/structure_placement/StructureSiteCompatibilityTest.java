@@ -37,6 +37,17 @@ public final class StructureSiteCompatibilityTest {
         AtomicInteger skippedCalls=new AtomicInteger();
         var other=StructureSiteCompatibility.check("minecraft:monument",bounds,2,columns,63,(x,z)->{skippedCalls.incrementAndGet();return null;});
         check(other.accepted() && !other.applicable() && skippedCalls.get()==0,"vanilla monument remains outside YUNG-specific guard");
+        for (var id:java.util.List.of("cataclysm:sunken_city","hopo:underwater/underwater_city",
+                "towns_and_towers:village_ocean","towns_and_towers:pillager_outpost_ocean")) {
+            check(StructureSiteCompatibility.check(id,bounds,3,columns,63,(x,z)->
+                    new StructureSiteCompatibility.Heights(43,63)).accepted(),"deep site "+id);
+            check(!StructureSiteCompatibility.check(id,bounds,3,columns,63,(x,z)->
+                    new StructureSiteCompatibility.Heights(x==100 ? 44:42,63)).accepted(),"shoal "+id);
+        }
+        check(!StructureSiteCompatibility.check("farmers_structures:sushis",bounds,3,columns,63,(x,z)->
+                new StructureSiteCompatibility.Heights(63,63)).accepted(),"dry bank");
+        check(!StructureSiteCompatibility.check("terralith:spire",bounds,3,columns,63,(x,z)->
+                new StructureSiteCompatibility.Heights(30,63)).accepted(),"floating ice base");
         AtomicInteger budgetCalls=new AtomicInteger();
         var budget=StructureSiteCompatibility.check(MONUMENT,bounds,2,columns-1,63,(x,z)->{budgetCalls.incrementAndGet();return new StructureSiteCompatibility.Heights(42,63);});
         check(!budget.accepted() && budget.sampledColumns()==0 && budgetCalls.get()==0 && budget.reason().contains("sample budget"),

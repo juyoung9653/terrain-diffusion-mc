@@ -1,6 +1,6 @@
 package com.github.xandergos.terraindiffusionmc.world.structure;
 
-/** Pure, bounded deep-water admission check for the known Better Ocean Monuments coast clear. */
+/** Bounded site checks for structures with special native height requirements. */
 public final class StructureSiteCompatibility {
     private static final String BETTER_OCEAN_MONUMENT = "betteroceanmonuments:ocean_monument";
     private StructureSiteCompatibility() { }
@@ -18,23 +18,57 @@ public final class StructureSiteCompatibility {
 
     public static boolean appliesTo(String structureId) { return BETTER_OCEAN_MONUMENT.equals(structureId); }
 
+    public static int towerHeight(String id) {
+        return switch(id) {
+            case "terralith:mage_tower_autumn" -> 243;
+            case "terralith:mage_tower_spring" -> 224;
+            case "terralith:mage_tower_summer" -> 194;
+            case "terralith:mage_tower_winter" -> 264;
+            default -> 0;
+        };
+    }
+
+    public static boolean needsWaterCheck(String id) {
+        return switch(id) {
+            case "hopo:underwater/underwater_city","cataclysm:sunken_city","towns_and_towers:village_ocean",
+                    "towns_and_towers:pillager_outpost_ocean","farmers_structures:sushis","terralith:spire" -> true;
+            default -> false;
+        };
+    }
+
     /**
      * Every footprint column must be deep water: its floor may not exceed the
      * lowest structure Y plus allowed cut, and its surface stays at sea level.
      */
     public static Result check(String structureId, Bounds bounds, int maxCutBlocks,
                                int maxTerrainSamples, int seaLevel, HeightLookup heights) {
-        if (!appliesTo(structureId)) return new Result(true, false, 0, "not Better Ocean Monuments");
+        if (!appliesTo(structureId) && !needsWaterCheck(structureId)) return new Result(true,false,0,"not applicable");
         if (maxCutBlocks < 0 || maxTerrainSamples < 0) throw new IllegalArgumentException("Negative site compatibility budget");
         long columns = bounds.columnCount();
         if (columns > maxTerrainSamples) return new Result(false, true, 0, "sample budget " + columns + ">" + maxTerrainSamples);
-        int floorLimit = Math.addExact(bounds.minY(), maxCutBlocks);
+        boolean river=structureId.equals("farmers_structures:sushis");
+        boolean ice=structureId.equals("terralith:spire");
+        // TD reports the same ocean biome at a shallow shore and out at sea.
+        int floorLimit=appliesTo(structureId) ? Math.addExact(bounds.minY(),maxCutBlocks) : seaLevel-20;
         int sampled = 0;
         for (long rawX = bounds.minX(); rawX <= bounds.maxX(); rawX++) for (long rawZ = bounds.minZ(); rawZ <= bounds.maxZ(); rawZ++) {
             int x = (int)rawX, z = (int)rawZ;
             Heights column = heights.at(x, z);
             sampled++;
             if (column == null) return new Result(false, true, sampled, "missing height sample at " + x + "," + z);
+            if (ice) {
+                // The lower two ice layers must reach solid ground, without burying the upper spire.
+                if (column.oceanFloor()<bounds.minY() || column.worldSurface()>seaLevel+8)
+                    return new Result(false,true,sampled,"ice base outside support at "+x+","+z);
+                continue;
+            }
+            if (river) {
+                // The pier has 17-block legs below its deck. Do not strand it on a dry riverbank.
+                if (column.oceanFloor()<bounds.minY() || column.oceanFloor()>=column.worldSurface()
+                        || Math.abs((long)column.worldSurface()-seaLevel)>1)
+                    return new Result(false,true,sampled,"river pier outside water at "+x+","+z);
+                continue;
+            }
             if (column.oceanFloor() > floorLimit)
                 return new Result(false, true, sampled, "shallow floor at " + x + "," + z + " floor=" + column.oceanFloor() + " limit=" + floorLimit);
             if (column.oceanFloor() >= column.worldSurface())

@@ -29,6 +29,11 @@ public final class StructureTerrain {
     public static boolean shapes(StructureStart start, Policy policy, RegistryAccess access) {
         if (policy.surfaceMode().name().equals("PRESERVE")) return false;
         if (policy.surfaceMode().name().equals("SURFACE")) return true;
+        if (((PolicyStructureStart)(Object)start).terrainDiffusion$policyVersion()>=7
+                && start.getStructure().step()==GenerationStep.Decoration.FLUID_SPRINGS
+                && StructureSiteCompatibility.towerHeight(String.valueOf(access.registryOrThrow(
+                        net.minecraft.core.registries.Registries.STRUCTURE).getKey(start.getStructure())))!=0)
+            return start.getPieces().stream().allMatch(p -> p.getClass()==PoolElementStructurePiece.class);
         // A surface decoration step alone does not imply a surface building: mods also
         // put underground and airborne jigsaws there. Only explicit ground projection
         // with zero offset is automatic; uncertain/custom providers preserve semantics.
@@ -86,7 +91,21 @@ public final class StructureTerrain {
                     continue;
                 }
                 int grade=box.minY()+pool.getGroundLevelDelta()-1;
-                var mask=rounded ? StructurePieceOccupancy.groundMask(pool) : null;
+                var mask=rounded ? StructurePieceOccupancy.groundMask(pool,terrainVersion>=7) : null;
+                // Only during assembly. Saved positions are already final. Never move a
+                // road, a connector, a compound building or a piece touching another box.
+                if (terrainVersion>=7 && bounds!=null && bounds.adjust && mask!=null
+                        && pool.getJunctions().isEmpty() && pool.getGroundLevelDelta()==1
+                        && pool.getPosition().getY()==box.minY() && !StructurePieceOccupancy.road(pool)
+                        && bounds.dependency.contains(rect(box)) && bounds.footprint.contains(rect(box))
+                        && start.getPieces().stream().noneMatch(p -> p!=pool && rect(box).conflicts(rect(p.getBoundingBox()),2))) {
+                    int best=fit(mask,grade,generator,random,height,policy,sampledHeights,sharedHeights);
+                    int shift=best-grade;
+                    if (shift!=0 && box.minY()+shift>=height.getMinBuildHeight() && box.maxY()+shift<height.getMaxBuildHeight()) {
+                        bounds.shifts.put(pool,shift);
+                        grade=best;
+                    }
+                }
                 if (mask==null) pads.add(new Pad(rect(box),grade,piece));
                 else {
                     auditedFoundations.add(piece);
@@ -114,23 +133,7 @@ public final class StructureTerrain {
                 long key = key(x, z);
                 if (index.containsKey(key)) continue;
                 if (columns.size() >= policy.maxTerrainSamples()) return reject(rejected,"sample budget","combined columns="+columns.size());
-                int[] sample=sampledHeights.get(key);
-                if (sample==null) {
-                    StructureHeightCache.Heights raw=sharedHeights==null ? null : sharedHeights.get(key);
-                    if (raw==null) {
-                        if (sampler!=null) raw=sampler.heights(x,z);
-                        if (raw==null) {
-                            if (sharedHeights!=null) sharedHeights.recordHeightCall();
-                            int oceanFloor=generator.getFirstOccupiedHeight(x,z,Heightmap.Types.OCEAN_FLOOR_WG,height,random);
-                            if (sharedHeights!=null) sharedHeights.recordHeightCall();
-                            int worldSurface=generator.getFirstOccupiedHeight(x,z,Heightmap.Types.WORLD_SURFACE_WG,height,random);
-                            raw=new StructureHeightCache.Heights(oceanFloor,worldSurface);
-                        }
-                        if (sharedHeights!=null) sharedHeights.put(key,raw);
-                    }
-                    sample=new int[] {raw.oceanFloor(),raw.worldSurface(),0};
-                    sampledHeights.put(key,sample);
-                }
+                int[] sample=sample(x,z,generator,random,height,sampler,sampledHeights,sharedHeights);
                 int original = sample[0];
                 int surface = sample[1];
                 int nearest = Integer.MAX_VALUE;
@@ -164,7 +167,7 @@ public final class StructureTerrain {
                 boolean pathColumn=false;
                 for (var path:paths) if (path.distance(x,z)==0) { pathColumn=true; break; }
                 if (!PlacementGeometry.boundedEarthwork(original, target, policy.maxCutBlocks(), policy.maxFillBlocks())) {
-                    return reject(rejected,"cut/fill budget",x+","+z+" original="+original+" target="+target);
+                    return reject(rejected,target>original ? "fill budget" : "cut budget",x+","+z+" original="+original+" target="+target);
                 }
                 if (nearest==0 || original!=target || pathColumn) {
                     // Fluids in the unchanged outer rim are allowed, but foundations and
@@ -216,9 +219,50 @@ public final class StructureTerrain {
         return finishPlan(columns,index,bounds,rejected);
     }
 
+    private static int[] sample(int x,int z,ChunkGenerator generator,RandomState random,LevelHeightAccessor height,
+                                StructureColumnSampler sampler,Map<Long,int[]> sampledHeights,StructureHeightCache sharedHeights) {
+        long key=key(x,z);
+        int[] sample=sampledHeights.get(key);
+        if (sample==null) {
+            StructureHeightCache.Heights raw=sharedHeights==null ? null : sharedHeights.get(key);
+            if (raw==null) {
+                if (sampler!=null) raw=sampler.heights(x,z);
+                if (raw==null) {
+                    if (sharedHeights!=null) sharedHeights.recordHeightCall();
+                    int oceanFloor=generator.getFirstOccupiedHeight(x,z,Heightmap.Types.OCEAN_FLOOR_WG,height,random);
+                    if (sharedHeights!=null) sharedHeights.recordHeightCall();
+                    int worldSurface=generator.getFirstOccupiedHeight(x,z,Heightmap.Types.WORLD_SURFACE_WG,height,random);
+                    raw=new StructureHeightCache.Heights(oceanFloor,worldSurface);
+                }
+                if (sharedHeights!=null) sharedHeights.put(key,raw);
+            }
+            sample=new int[] {raw.oceanFloor(),raw.worldSurface(),0};
+            sampledHeights.put(key,sample);
+        }
+        return sample;
+    }
+
+    private static int fit(List<PlacementGeometry.Rect> mask,int grade,ChunkGenerator generator,RandomState random,
+                           LevelHeightAccessor height,Policy policy,Map<Long,int[]> samples,StructureHeightCache shared) {
+        int count=0;
+        for (var rect:mask) count+=(rect.maxX()-rect.minX()+1)*(rect.maxZ()-rect.minZ()+1);
+        if (count<4 || count>policy.maxTerrainSamples()) return grade;
+        var sampler=StructureColumnSampler.open(generator,random,height);
+        int[] values=new int[count];
+        int i=0;
+        for (var rect:mask) for (int x=rect.minX();x<=rect.maxX();x++) for (int z=rect.minZ();z<=rect.maxZ();z++) {
+            int[] sample=sample(x,z,generator,random,height,sampler,samples,shared);
+            if (sample[0]!=sample[1]) return grade;
+            values[i++]=sample[0];
+        }
+        return ComponentGeometry.bestGrade(grade,values,policy.maxCutBlocks(),policy.maxFillBlocks());
+    }
+
     // Assembly only. Remember the envelope, not the columns, and defer rejection until all
     // slope checks pass so the first failure and its diagnostic stay in the original order.
     static final class GradeBounds {
+        final Map<PoolElementStructurePiece,Integer> shifts=new IdentityHashMap<>();
+        boolean adjust=true;
         private final PlacementGeometry.Rect footprint, dependency;
         private int minX=Integer.MAX_VALUE, minZ=Integer.MAX_VALUE, maxX=Integer.MIN_VALUE, maxZ=Integer.MIN_VALUE;
         private boolean fits=true;

@@ -27,7 +27,45 @@ public final class TemplateGroundProcessor extends StructureProcessor {
     public static final TemplateGroundProcessor INSTANCE = new TemplateGroundProcessor();
     // SinglePoolElement knows the resource name; the generic StructureTemplate call does not.
     public static final TemplateGroundProcessor ROAD = new TemplateGroundProcessor();
-    private TemplateGroundProcessor() {}
+    static boolean plainSoil(net.minecraft.world.level.block.state.BlockState state) {
+        return SOILS.contains(state.getBlock());
+    }
+    private static final ThreadLocal<net.minecraft.world.level.levelgen.structure.PoolElementStructurePiece> ACTIVE =
+            new ThreadLocal<>();
+    private final StructurePieceOccupancy.GroundLayout layout;
+    private TemplateGroundProcessor() { this(null); }
+    private TemplateGroundProcessor(StructurePieceOccupancy.GroundLayout layout) { this.layout=layout; }
+
+    public static void withPiece(net.minecraft.world.level.levelgen.structure.PoolElementStructurePiece piece,
+                                 Runnable place) {
+        var previous=ACTIVE.get();
+        try {
+            ACTIVE.set(piece);
+            place.run();
+        } finally {
+            if (previous==null) ACTIVE.remove(); else ACTIVE.set(previous);
+        }
+    }
+
+    public static TemplateGroundProcessor forTemplate(net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate template) {
+        var piece=ACTIVE.get();
+        if (piece==null) return INSTANCE;
+        var layout=StructurePieceOccupancy.layout(piece);
+        if (layout==null) return INSTANCE;
+        var element=(com.github.xandergos.terraindiffusionmc.mixin.SinglePoolTemplateAccess)piece.getElement();
+        var manager=((com.github.xandergos.terraindiffusionmc.mixin.PoolElementPieceAccess)piece).terrainDiffusion$templates();
+        return element.terrainDiffusion$template(manager)==template ? new TemplateGroundProcessor(layout) : INSTANCE;
+    }
+
+    @Override
+    public StructureBlockInfo processBlock(net.minecraft.world.level.LevelReader level,BlockPos offset,BlockPos pivot,
+            StructureBlockInfo local,StructureBlockInfo placed,StructurePlaceSettings settings) {
+        // Leave both the outside soil AND the air above it alone. Otherwise the template
+        // cuts a flat strip back into the hill during FEATURES, after the terrain pass.
+        if (layout!=null && layout.outside(local.pos()) && local.nbt()==null && placed.nbt()==null
+                && local.state()==placed.state() && (local.state().isAir() || plainSoil(local.state()))) return null;
+        return placed;
+    }
 
     @Override
     public List<StructureBlockInfo> finalizeProcessing(ServerLevelAccessor level, BlockPos offset, BlockPos pivot,

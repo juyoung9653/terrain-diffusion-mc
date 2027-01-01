@@ -99,6 +99,16 @@ public final class ComponentGeometryTest {
     public static void main(String[] args) throws Exception {
         assemblyFootprints();
         wellShaft();
+        var ground=new java.util.BitSet();
+        ground.set(0,25);
+        for (int wall : new int[]{7,11,13,17}) ground.clear(wall);
+        var exterior=ComponentGeometry.exterior(5,5,ground);
+        check(exterior.cardinality()==20 && !exterior.get(12),"outside landscaping only, keep enclosed floor");
+        check(ComponentGeometry.exterior(65536,2,ground).isEmpty(),"oversized templates fail closed");
+        check(ComponentGeometry.bestGrade(77,new int[]{74,75,75,76,78},3,4)==75,"lower independent house");
+        check(ComponentGeometry.bestGrade(73,new int[]{74,75,76},3,4)==75,"raise independent house");
+        check(ComponentGeometry.bestGrade(76,new int[]{75,77},3,4)==76,"keep original grade on ties");
+        check(ComponentGeometry.bestGrade(76,new int[]{70,80},3,4)==76,"no unsafe compromise");
         supportMasks(args[0]);
         for (String id:new String[]{"minecraft:village/savanna/streets/straight_04",
                 "terrain-diffusion-mc:basic_village/desert/streets/straight_01",

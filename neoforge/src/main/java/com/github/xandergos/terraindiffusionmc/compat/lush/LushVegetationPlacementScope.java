@@ -61,7 +61,7 @@ public final class LushVegetationPlacementScope {
     }
 
     private static boolean isEcologyBiome(WorldGenLevel level, BlockPos origin) {
-        return level.getBiome(origin).unwrapKey()
+        return GreeneriesPlacementGuard.placementBiome(level, origin).unwrapKey()
                 .map(key -> key.location())
                 .filter(location -> location.getNamespace().equals(TerrainDiffusionLifecycle.MOD_ID))
                 .filter(location -> location.getPath().startsWith("ecology/"))

@@ -20,7 +20,7 @@ import java.util.concurrent.atomic.LongAdder;
 import java.util.function.Predicate;
 
 public final class StructurePlacementRuntime {
-    public static final int CURRENT_TERRAIN_POLICY = 6;
+    public static final int CURRENT_TERRAIN_POLICY = 7;
     private static final Map<ChunkGeneratorStructureState, StructureReservations> PLANNERS = Collections.synchronizedMap(new WeakHashMap<>());
     private static final Map<StructureStart, StructureTerrain.Plan> PLANS = Collections.synchronizedMap(new WeakHashMap<>());
     private static final Set<String> DIAGNOSTICS = ConcurrentHashMap.newKeySet();
@@ -29,6 +29,8 @@ public final class StructurePlacementRuntime {
     private static final int[][] OFFSETS = {{0,0},{1,0},{-1,0},{0,1},{0,-1},{1,1},{1,-1},{-1,1},{-1,-1}};
     private static final class Attempt {
         final int x,z; final ChunkPos owner; boolean used, foreignOrigin;
+        int towerHeight,ground;
+        boolean projected;
         Attempt(int x,int z,ChunkPos owner) { this.x=x; this.z=z; this.owner=owner; }
     }
     private StructurePlacementRuntime() {}
@@ -44,6 +46,10 @@ public final class StructurePlacementRuntime {
             return pos;
         }
         attempt.used = true;
+        if (attempt.towerHeight!=0 && pos.getY()==attempt.towerHeight) {
+            pos=pos.atY(attempt.ground);
+            attempt.projected=true;
+        }
         // The unmodified first attempt preserves mod-specific initial origin semantics.
         if (attempt.x==0 && attempt.z==0) return pos;
         return new BlockPos(PlacementGeometry.localOffset(pos.getX(),attempt.x,minX), pos.getY(),
@@ -128,7 +134,11 @@ public final class StructurePlacementRuntime {
         if (LushCaveRuinsCompatibility.STRUCTURE_ID.equals(id))
             return generateNative(structure,access,generator,biomes,random,templates,seed,owner,references,height,validBiome,visit);
         var config = StructurePlacementConfig.snapshotFor(registry);
-        if (!config.enabled()) return generateNative(structure,access,generator,biomes,random,templates,seed,owner,references,height,validBiome,visit);
+        if (!config.enabled()) {
+            if (StructureSiteCompatibility.towerHeight(id)!=0 || StructureSiteCompatibility.needsWaterCheck(id))
+                validBiome=structure.biomes()::contains;
+            return generateNative(structure,access,generator,biomes,random,templates,seed,owner,references,height,validBiome,visit);
+        }
         if (state == null || generatingSet==null) {
             if (visit != null) visit.reason = "policy_missing_context";
             diagnostic(id,"missing structure state/set context; rejected"); return StructureStart.INVALID_START;
@@ -221,8 +231,9 @@ public final class StructurePlacementRuntime {
             ChunkGeneratorStructureState state, StructurePlacementAudit.Run audit) {
         String id=String.valueOf(access.registryOrThrow(Registries.STRUCTURE).getKey(structure));
         validBiome = LushCaveRuinsCompatibility.validBiomes(biomes, id, validBiome);
-        validBiome = InstanceStructureCompatibility.validBiomes(biomes, id, validBiome,
-                ScaledStructureState.destinations(state, structure));
+        var targets=ScaledStructureState.destinations(state,structure);
+        validBiome = InstanceStructureCompatibility.validBiomes(biomes,id,validBiome,targets);
+        int tower=targets.isEmpty() ? 0 : StructureSiteCompatibility.towerHeight(id);
         int radius=policy.reservationRadiusBlocks();
         var footprintEnvelope=new PlacementGeometry.Rect(owner.getMiddleBlockX()-radius,owner.getMiddleBlockZ()-radius,
                 owner.getMiddleBlockX()+radius,owner.getMiddleBlockZ()+radius);
@@ -233,6 +244,11 @@ public final class StructurePlacementRuntime {
             count(id,preflight ? "preflight candidate attempts" : "candidate attempts");
             if (attemptIndex>0) count(id,"alternate attempts");
             Attempt attempt = new Attempt(OFFSETS[attemptIndex][0]*policy.maxCandidateOffsetBlocks(), OFFSETS[attemptIndex][1]*policy.maxCandidateOffsetBlocks(),owner);
+            if (tower!=0) {
+                attempt.towerHeight=tower;
+                attempt.ground=generator.getFirstOccupiedHeight(owner.getMiddleBlockX(),owner.getMiddleBlockZ(),
+                        net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE_WG,height,random);
+            }
             Attempt previous = ATTEMPT.get();
             StructureStart start;
             try {
@@ -262,7 +278,13 @@ public final class StructurePlacementRuntime {
                     if (audit != null) audit.reason = "size_footprint";
                     diagnostic(id,"footprint exceeds bounded reservation; rejected");
                 }
-                if (accepted && StructureSiteCompatibility.appliesTo(id)) {
+                if (accepted && tower!=0 && (!attempt.projected || !shaped
+                        || start.getBoundingBox().maxY()>=height.getMaxBuildHeight())) {
+                    if (audit!=null) audit.reason="terrain:missing tower support";
+                    accepted=false;
+                }
+                if (accepted && (StructureSiteCompatibility.appliesTo(id)
+                        || (!targets.isEmpty() && StructureSiteCompatibility.needsWaterCheck(id)))) {
                     var box = start.getBoundingBox();
                     var bounds = new StructureSiteCompatibility.Bounds(box.minX(), box.minY(), box.minZ(),
                             box.maxX(), box.maxY(), box.maxZ());
@@ -324,19 +346,32 @@ public final class StructurePlacementRuntime {
                     if (audit != null) audit.reason = "terrain_unspecified";
                     StructureTerrain.Plan plan;
                     var bounds=new StructureTerrain.GradeBounds(footprintEnvelope,terrainDependency);
+                    var trial=bounds;
                     try {
                         // Native height/base-column scans revisit one tile for many Y values.
                         // Reuse that tile only during planning; keep native material checks intact.
                         var provider=LocalTerrainProvider.getInstance();
                         plan = provider.withRequestOrigin(LocalTerrainProvider.RequestOrigin.STRUCTURE, () ->
                                 provider.withSamplingBinding(() -> StructureTerrain.plan(start,policy,generator,random,height,
-                                        sampledHeights,sharedHeights,bounds,(reason,detail) -> {
+                                        sampledHeights,sharedHeights,trial,(reason,detail) -> {
                                     if (audit != null) audit.reason = "terrain:" + reason;
                                     count(id,"terrain rejected: "+reason);
                                     if (DIAGNOSTICS.add(id+":terrain:"+reason)) {
                                         LogUtils.getLogger().info("TD terrain rejection {} owner={} reason={} {}",id,owner,reason,detail);
                                     }
                                 })));
+                        if ((plan==null || !bounds.fits()) && !bounds.shifts.isEmpty()) {
+                            // A lower-earthwork choice may make the join steeper. Try the native
+                            // heights before abandoning an otherwise valid layout.
+                            var unchanged=new StructureTerrain.GradeBounds(footprintEnvelope,terrainDependency);
+                            unchanged.adjust=false;
+                            bounds=unchanged;
+                            plan=provider.withRequestOrigin(LocalTerrainProvider.RequestOrigin.STRUCTURE, () ->
+                                    provider.withSamplingBinding(() -> StructureTerrain.plan(start,policy,generator,random,height,
+                                            sampledHeights,sharedHeights,unchanged,(reason,detail) -> {
+                                                if (audit!=null) audit.reason="terrain:"+reason;
+                                            })));
+                        }
                     } catch (RuntimeException failure) {
                         throw failure;
                     } catch (Exception failure) {
@@ -349,6 +384,18 @@ public final class StructurePlacementRuntime {
                     } else {
                         acceptedPlan=plan;
                         grade=bounds.envelope();
+                        if (!bounds.shifts.isEmpty()) {
+                            bounds.shifts.forEach((piece,dy)->piece.move(0,dy,0));
+                            // StructureStart caches its initial box. Rebuild only after all
+                            // independent shifts pass, so save, placement and locate agree.
+                            var adjusted=new StructureStart(structure,owner,references,
+                                    new net.minecraft.world.level.levelgen.structure.pieces.PiecesContainer(pieces));
+                            ((PolicyStructureStart)(Object)adjusted).terrainDiffusion$policyVersion(CURRENT_TERRAIN_POLICY);
+                            if (audit!=null) audit.endAttempt(true);
+                            if (preflight) count(id,"preflight viable");
+                            add(id,preflight ? "preflight shifted pieces" : "shifted pieces",bounds.shifts.size());
+                            return new Assembly(adjusted,attemptIndex,acceptedPlan,grade,policy.minGapBlocks(),true);
+                        }
                     }
                 }
                 if (accepted) {
