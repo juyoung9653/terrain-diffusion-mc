@@ -115,10 +115,19 @@ public final class ComponentGeometryTest {
                 "minecraft:village/plains/zombie/streets/straight_03",
                 "terrain-diffusion-mc:basic_village/taiga/zombie/streets/straight_03",
                 "minecraft:village/desert/zombie/terminators/terminator_01",
+                "kaisyn:village/birch_forest_romanian/streets/corner_01",
+                "kaisyn:village/swamp_boat/terminators/terminator_03",
+                "kaisyn:village/exclusives/classic/streets/straight_01",
+                "kaisyn:village/exclusives/mediterranean/terminators/avenue/end",
                 "mmv:1_21_0/swamp/terminators/terminator_01"})
             check(ComponentGeometry.villagePath(id),"audited native village road family");
         for (String id:new String[]{"custom:village/plains/streets/house","minecraft:village/plains/houses/house_1",
                 "minecraft:village/plains/zombie/houses/plains_small_house_5",
+                "kaisyn:village/birch_forest_romanian/houses/birch_forest_large_house_1",
+                "kaisyn:village/birch_forest_romanian/streets/deeper/house",
+                "kaisyn:village/exclusives/classic/houses/house_01",
+                "kaisyn:village/exclusives/classic/streets/avenue/end",
+                "kaisyn:village/", "kaisyn:village//streets/corner_01",
                 "minecraft:village/plains/other/streets/straight_03",
                 "minecraft:village/plains/zombie/streets/deeper/straight_03",
                 "mmv:1_21_0/swamp/houses/tower","minecraft:other/streets/straight","mmv:1_21_5/swamp/streets/new"})

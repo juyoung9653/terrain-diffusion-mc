@@ -18,6 +18,13 @@ public final class StructureSiteCompatibility {
 
     public static boolean appliesTo(String structureId) { return BETTER_OCEAN_MONUMENT.equals(structureId); }
 
+    /** Extra decoration phases used by ground jigsaws. Keep pre-8 starts on their saved plan. */
+    public static boolean extraGroundStep(int version, String id, String step, String adjustment) {
+        return version>=8 && (step.equals("FLUID_SPRINGS") || step.equals("RAW_GENERATION"))
+                && (adjustment.equals("BEARD_THIN") || adjustment.equals("BEARD_BOX"))
+                && !appliesTo(id) && !needsWaterCheck(id);
+    }
+
     public static int towerHeight(String id) {
         return switch(id) {
             case "terralith:mage_tower_autumn" -> 243;

@@ -260,12 +260,46 @@ public final class BiomeVisualReview {
     }
 
     private static List<Column> scanPlanWindows(MinecraftServer server, ServerLevel level, Plan plan) throws Exception {
+        // In a cubic TD world a FULL column ticket alone can still expose only air.
+        // Scope observer movement to player photos and restore the player even on a failed scan.
+        boolean cubic = plan.playerPhotos && level.dimensionTypeRegistration().unwrapKey()
+                .map(key -> key.location().getNamespace().equals("bettercubiclod")).orElse(false);
+        if (!cubic) return scanPlanWindows(server, level, plan, null);
+        CaptureObserver observer = server.submit(() -> CaptureObserver.enter(server)).get(30, TimeUnit.SECONDS);
+        try {
+            return scanPlanWindows(server, level, plan, observer.player);
+        } finally {
+            server.submit(observer::restore).get(60, TimeUnit.SECONDS);
+        }
+    }
+
+    private static void loadCubicSurface(MinecraftServer server, ServerLevel level, ServerPlayer observer,
+                                         Window window) throws Exception {
+        int x = Math.floorDiv(window.minX + window.maxX, 2);
+        int z = Math.floorDiv(window.minZ + window.maxZ, 2);
+        server.submit(() -> {
+            var chunks = level.getChunkSource();
+            int y = chunks.getGenerator().getFirstOccupiedHeight(x, z, Heightmap.Types.WORLD_SURFACE_WG,
+                    level, chunks.randomState());
+            observer.teleportTo(level, x + .5, y + 24D, z + .5, 180F, 55F);
+        }).get(60, TimeUnit.SECONDS);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(120);
+        while (!server.submit(() -> level.getHeight(Heightmap.Types.WORLD_SURFACE, x, z) > level.getMinBuildHeight())
+                .get(30, TimeUnit.SECONDS)) {
+            if (System.nanoTime() > deadline) throw new IllegalStateException("Cubic surface unavailable at " + x + "," + z);
+            Thread.sleep(100);
+        }
+    }
+
+    private static List<Column> scanPlanWindows(MinecraftServer server, ServerLevel level, Plan plan,
+                                                 ServerPlayer observer) throws Exception {
         List<Column> result = new ArrayList<>();
         for (Window window : plan.windows) {
             List<ChunkPos> chunks = new ArrayList<>();
             for (int z = (window.minZ >> 4) - 1; z <= (window.maxZ >> 4) + 1; z++) for (int x = (window.minX >> 4) - 1; x <= (window.maxX >> 4) + 1; x++) chunks.add(new ChunkPos(x, z));
             try {
                 loadFullBatches(server, level, chunks, System.nanoTime() + TimeUnit.SECONDS.toNanos(WINDOW_LOAD_TIMEOUT_SECONDS));
+                if (observer != null) loadCubicSurface(server, level, observer, window);
                 long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
                 while (!server.submit(() -> chunks.stream().allMatch(pos -> level.shouldTickBlocksAt(pos.toLong()))).get(30, TimeUnit.SECONDS)) {
                     if (System.nanoTime() > deadline) throw new IllegalStateException("review window did not become tick eligible");

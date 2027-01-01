@@ -1,7 +1,9 @@
 package com.github.xandergos.terraindiffusionmc.diagnostic;
 
 import com.github.xandergos.terraindiffusionmc.config.StructurePlacementConfig;
+import com.github.xandergos.terraindiffusionmc.world.structure.PolicyStructureStart;
 import com.github.xandergos.terraindiffusionmc.world.structure.StructureSiteCompatibility;
+import com.github.xandergos.terraindiffusionmc.world.structure.StructureTerrain;
 import java.nio.file.Files;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -9,12 +11,13 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructurePlaceSettings;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate;
 
-/** Uses the shipped monument start template; it neither locates nor generates terrain. */
+/** Checks the shipped monument template and native jigsaw assemblies without placing them. */
 final class StructureSiteChecks {
     private static final String ID = "betteroceanmonuments:ocean_monument";
     private static final ResourceLocation START_TEMPLATE = ResourceLocation.parse("betteroceanmonuments:start");
@@ -22,7 +25,7 @@ final class StructureSiteChecks {
 
     private StructureSiteChecks() { }
 
-    static Map<String, Object> verify(ServerLevel level) {
+    static Map<String, Object> verify(ServerLevel level, ChunkPos owner) {
         if (!Files.exists(level.getServer().getServerDirectory().resolve(MARKER)))
             return Map.of("status", "skipped", "reason", "missing " + MARKER);
         var registry = level.registryAccess().registryOrThrow(Registries.STRUCTURE);
@@ -55,6 +58,41 @@ final class StructureSiteChecks {
                     "deep", deep.reason(), "shallowEdge", shallow.reason()));
         }
         return Map.of("status", "passed", "id", ID, "template", START_TEMPLATE.toString(),
-                "sampleSource", "controlled deep water with one shallow final footprint cell", "rotations", rotations);
+                "sampleSource", "controlled deep water with one shallow final footprint cell", "rotations", rotations,
+                "automaticGround", automaticGround(level,owner));
+    }
+
+    // Compare both policies on identical, unplaced pieces. This tests eligibility, not site viability.
+    private static Map<String,Object> automaticGround(ServerLevel level, ChunkPos owner) {
+        var registry=level.registryAccess().registryOrThrow(Registries.STRUCTURE);
+        var chunks=level.getChunkSource();
+        var generator=chunks.getGenerator();
+        var rows=new LinkedHashMap<String,Object>();
+        for (String id:java.util.List.of("towns_and_towers:village_birch_forest",
+                "towns_and_towers:pillager_outpost_forest","structory:firetower","structory:abandoned_chapel",
+                "structory:taiga_ruin_underground","structory:boat","towns_and_towers:village_ocean",
+                "minecraft:village_plains")) {
+            var structure=registry.get(ResourceLocation.parse(id));
+            if (structure==null) continue;
+            var start=structure.generate(level.registryAccess(),generator,generator.getBiomeSource(),
+                    chunks.randomState(),level.getServer().getStructureManager(),level.getSeed(),owner,0,level,b -> true);
+            if (!start.isValid()) throw new AssertionError("Missing native assembly for "+id);
+            var saved=(PolicyStructureStart)(Object)start;
+            var policy=StructurePlacementConfig.defaults();
+            saved.terrainDiffusion$policyVersion(7);
+            boolean old=StructureTerrain.shapes(start,policy,level.registryAccess());
+            saved.terrainDiffusion$policyVersion(8);
+            boolean current=StructureTerrain.shapes(start,policy,level.registryAccess());
+            boolean control=id.equals("minecraft:village_plains");
+            boolean added=switch (id) {
+                case "towns_and_towers:village_birch_forest","towns_and_towers:pillager_outpost_forest",
+                        "structory:firetower","structory:abandoned_chapel" -> true;
+                default -> false;
+            };
+            if (old!=control || current!=(control || added))
+                throw new AssertionError("Unexpected AUTO ground policy for "+id+": "+old+" -> "+current);
+            rows.put(id,Map.of("pieces",start.getPieces().size(),"step",structure.step().name(),"v7",old,"v8",current));
+        }
+        return rows;
     }
 }

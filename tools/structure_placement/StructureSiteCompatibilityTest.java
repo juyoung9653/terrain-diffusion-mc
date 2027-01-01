@@ -10,6 +10,18 @@ public final class StructureSiteCompatibilityTest {
         return new StructureSiteCompatibility.Bounds(100, 40, 200, 214, 103, 325); // 115 by 126 observed envelope
     }
     public static void main(String[] args) {
+        String birch="towns_and_towers:village_birch_forest";
+        for (int version=0;version<=7;version++)
+            check(!StructureSiteCompatibility.extraGroundStep(version,birch,"FLUID_SPRINGS","BEARD_THIN"),"saved "+version);
+        check(StructureSiteCompatibility.extraGroundStep(8,birch,"FLUID_SPRINGS","BEARD_THIN"),"birch village");
+        check(StructureSiteCompatibility.extraGroundStep(8,"structory:firetower","RAW_GENERATION","BEARD_THIN"),"firetower");
+        check(StructureSiteCompatibility.extraGroundStep(8,"other:house","RAW_GENERATION","BEARD_BOX"),"another mod");
+        for (String step:new String[]{"UNDERGROUND_STRUCTURES","UNDERGROUND_DECORATION","STRONGHOLDS"})
+            check(!StructureSiteCompatibility.extraGroundStep(8,birch,step,"BEARD_THIN"),"preserve "+step);
+        for (String adjustment:new String[]{"NONE","BURY","ENCAPSULATE"})
+            check(!StructureSiteCompatibility.extraGroundStep(8,birch,"RAW_GENERATION",adjustment),"preserve "+adjustment);
+        for (String id:new String[]{"towns_and_towers:village_ocean","hopo:underwater/underwater_city",MONUMENT})
+            check(!StructureSiteCompatibility.extraGroundStep(8,id,"FLUID_SPRINGS","BEARD_BOX"),"aquatic "+id);
         for (String path:new String[]{"village/desert/streets/straight_01","jungle/terminators/end","custom/sand_path_2"})
             check(TemplateGroundRules.road(path),"protect road: "+path);
         check(!TemplateGroundRules.road("village/plains/houses/broad_house"),"road partial token");

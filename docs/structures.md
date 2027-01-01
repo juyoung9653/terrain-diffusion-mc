@@ -353,10 +353,19 @@ flatness/overlap filters to villages. Its global placement multiplier still appl
 1.4 turns a 34-chunk spacing into 47 chunks. This makes villages sparser but does
 not explain missing TD entries in the allowed-biome tags.
 
-Towns and Towers' `village_beach` generates at `FLUID_SPRINGS`, so the automatic
-surface-structure filter does not select it. Set its per-structure `surfaceMode`
-to `SURFACE` to use the existing bounded, rounded terrain adaptation in fresh
-starts. This does not change village distribution.
+### 다른 단계에서 생성되는 지상 건물
+
+지형 보정 규칙 8부터 새 구조물은 원본 모드의 생성 순서를 유지하면서
+Towns and Towers의 마을·전초기지(`FLUID_SPRINGS`)와 Structory의 지상
+유적(`RAW_GENERATION`)도 자동으로 검사합니다. 두 단계에서 표준 직소
+구조물이 지표 높이에 추가 높이 없이 놓이고, 지면을 잇는 설정이
+`beard_thin` 또는 `beard_box`인 경우에 적용합니다. 물이 필요한 구조물은
+제외합니다. 마을 길과 길 끝은 건물과 맞닿을 수 있지만 지면 검사는 받습니다.
+
+이미 저장된 시작점에는 당시 규칙을 씁니다. 개별 `PRESERVE`와 `SURFACE`
+설정은 자동 판정보다 우선합니다. 기존 해변 마을 설정은 유지해도 됩니다.
+깎기·메우기 한도를 넘는 비탈에서는 다른 배치를 시도하고 적합한 자리가
+없으면 그 후보를 건너뜁니다. 기존 청크의 건물은 다시 만들지 않습니다.
 
 ### TD 자연 바이옴에 맞춘 구조물 배치
 

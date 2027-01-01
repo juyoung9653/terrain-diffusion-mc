@@ -20,7 +20,7 @@ import java.util.concurrent.atomic.LongAdder;
 import java.util.function.Predicate;
 
 public final class StructurePlacementRuntime {
-    public static final int CURRENT_TERRAIN_POLICY = 7;
+    public static final int CURRENT_TERRAIN_POLICY = 8;
     private static final Map<ChunkGeneratorStructureState, StructureReservations> PLANNERS = Collections.synchronizedMap(new WeakHashMap<>());
     private static final Map<StructureStart, StructureTerrain.Plan> PLANS = Collections.synchronizedMap(new WeakHashMap<>());
     private static final Set<String> DIAGNOSTICS = ConcurrentHashMap.newKeySet();

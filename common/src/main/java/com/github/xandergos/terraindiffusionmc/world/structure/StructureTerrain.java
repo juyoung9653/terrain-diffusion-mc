@@ -11,6 +11,7 @@ import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.GenerationStep;
 import net.minecraft.world.level.levelgen.structure.*;
 import net.minecraft.world.level.levelgen.structure.pools.StructureTemplatePool;
+import net.minecraft.world.level.levelgen.structure.structures.JigsawStructure;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
@@ -29,18 +30,25 @@ public final class StructureTerrain {
     public static boolean shapes(StructureStart start, Policy policy, RegistryAccess access) {
         if (policy.surfaceMode().name().equals("PRESERVE")) return false;
         if (policy.surfaceMode().name().equals("SURFACE")) return true;
-        if (((PolicyStructureStart)(Object)start).terrainDiffusion$policyVersion()>=7
-                && start.getStructure().step()==GenerationStep.Decoration.FLUID_SPRINGS
-                && StructureSiteCompatibility.towerHeight(String.valueOf(access.registryOrThrow(
-                        net.minecraft.core.registries.Registries.STRUCTURE).getKey(start.getStructure())))!=0)
-            return start.getPieces().stream().allMatch(p -> p.getClass()==PoolElementStructurePiece.class);
-        // A surface decoration step alone does not imply a surface building: mods also
-        // put underground and airborne jigsaws there. Only explicit ground projection
-        // with zero offset is automatic; uncertain/custom providers preserve semantics.
-        if (!StructureSurfaceMetadata.projectsToGround(start.getStructure(),access)) return false;
-        return start.getStructure().step() == GenerationStep.Decoration.SURFACE_STRUCTURES
-                && start.getStructure().terrainAdaptation() != TerrainAdjustment.NONE
-                && start.getPieces().stream().allMatch(p -> p.getClass()==PoolElementStructurePiece.class);
+        var structure=start.getStructure();
+        var step=structure.step();
+        var adjustment=structure.terrainAdaptation();
+        if (step==GenerationStep.Decoration.SURFACE_STRUCTURES) {
+            if (adjustment==TerrainAdjustment.NONE || !StructureSurfaceMetadata.projectsToGround(structure,access))
+                return false;
+        } else {
+            int version=((PolicyStructureStart)(Object)start).terrainDiffusion$policyVersion();
+            String id=String.valueOf(access.registryOrThrow(
+                    net.minecraft.core.registries.Registries.STRUCTURE).getKey(structure));
+            // The four towers have their own height projection. Other steps must
+            // prove both a ground anchor and a native foundation, regardless of mod.
+            boolean tower=version>=7 && step==GenerationStep.Decoration.FLUID_SPRINGS
+                    && StructureSiteCompatibility.towerHeight(id)!=0;
+            if (!tower && !(structure.getClass()==JigsawStructure.class
+                    && StructureSiteCompatibility.extraGroundStep(version,id,step.name(),adjustment.name())
+                    && StructureSurfaceMetadata.projectsToGround(structure,access))) return false;
+        }
+        return start.getPieces().stream().allMatch(p -> p.getClass()==PoolElementStructurePiece.class);
     }
 
     public static PlacementGeometry.Rect rect(BoundingBox b) {

@@ -62,6 +62,15 @@ public final class ComponentGeometry {
 
     /** Audited installed village street families; projection alone cannot identify a road. */
     public static boolean villagePath(String id) {
+        if (id.startsWith("kaisyn:village/")) {
+            String[] parts=id.split("/",-1);
+            int family=parts[1].equals("exclusives") ? 3 : 2;
+            if (parts.length<=family+1 || parts[family-1].isEmpty() || parts[parts.length-1].isEmpty()
+                    || !(parts[family].equals("streets") || parts[family].equals("terminators")))
+                return false;
+            return parts.length==family+2 || (parts.length==6 && family==3 && parts[2].equals("mediterranean")
+                    && (parts[4].equals("avenue") || parts[4].equals("promenade")));
+        }
         String path;
         if (id.startsWith("minecraft:village/")) path=id.substring("minecraft:village/".length());
         else if (id.startsWith("terrain-diffusion-mc:basic_village/")) path=id.substring("terrain-diffusion-mc:basic_village/".length());

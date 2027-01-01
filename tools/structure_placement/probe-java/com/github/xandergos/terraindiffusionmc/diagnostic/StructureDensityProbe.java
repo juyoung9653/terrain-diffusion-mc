@@ -378,7 +378,7 @@ public final class StructureDensityProbe {
                 report.put("biomeSites", StructureRepairChecks.biomeSites(server,
                         new ChunkPos(centerX,centerZ), Files.readAllLines(habitats)));
             report.put("foundationSupportChecks",FoundationSupportChecks.run(level,actual));
-            report.put("structureSite",StructureSiteChecks.verify(level));
+            report.put("structureSite",StructureSiteChecks.verify(level,new ChunkPos(centerX,centerZ)));
             if (Files.exists(server.getServerDirectory().resolve("verify-structure-sites.txt")))
                 report.put("chapelTerrain", ChapelTerrainChecks.run(level));
             phaseSeconds.put("serialization",DensityProbeTelemetry.seconds(System.nanoTime()-phaseBegan));
