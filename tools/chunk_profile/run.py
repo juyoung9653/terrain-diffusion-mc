@@ -154,6 +154,17 @@ def streams_identity(path):
             'mod_id': 'streamsreflowing'}
 
 
+def streams_for_profile(source_jars, world, *, required):
+    jars = [jar for jar in source_jars if 'streamsreflowing' in jar.name.lower()]
+    if not jars and not required:
+        if (world / 'data/terrain_diffusion_streams_exact_v1.txt').exists():
+            raise RuntimeError('Choose a world without a legacy Streams exact-terrain marker')
+        return None
+    if len(jars) != 1:
+        raise RuntimeError(f'Expected exactly one StreamsReflowing JAR filename, found: {[p.name for p in jars]}')
+    return streams_identity(jars[0])
+
+
 def fp16_decoder_identity(path):
     """Accept only the reviewed FP16 decoder artifact used by this benchmark."""
     if not path.is_file() or path.suffix.lower() != '.onnx':
@@ -344,6 +355,7 @@ def _verify_staged_streams_cache(target, manifest):
 
 
 WORLD_METADATA = ['level.dat', 'data/terrain_diffusion_world_settings.dat',
+                'data/terrain_diffusion_orogeny_rivers.dat',
                 'data/terrain_diffusion_natural_rivers.dat', 'data/terrain_diffusion_streams_exact_v1.txt',
                 'data/terrain_diffusion_hybrid_aquatic.properties', 'data/terrain_diffusion_river_preview.dat',
                 'data/td-structure-placement.json']
@@ -503,15 +515,13 @@ def _prepare(args):
     world = source / 'saves' / args.world if args.world else max((source / 'saves').glob('*/level.dat'), key=lambda p: p.stat().st_mtime).parent
     if not (world / 'level.dat').is_file():
         raise RuntimeError('Source world metadata absent')
+    source_jars = sorted((source / 'mods').glob('*.jar'))
+    fresh_streams = getattr(args, 'fresh_streams_3', False)
+    source_streams = streams_for_profile(source_jars, world, required=(
+        fresh_streams or args.without_streams or getattr(args, 'copy_streams_cache', False)))
     target.mkdir(parents=True)
     manifest_root = target
     files = {}
-    source_jars = sorted((source / 'mods').glob('*.jar'))
-    streams_sources = [jar for jar in source_jars if 'streamsreflowing' in jar.name.lower()]
-    if len(streams_sources) != 1:
-        raise RuntimeError(f'Expected exactly one StreamsReflowing JAR filename, found: {[p.name for p in streams_sources]}')
-    source_streams = streams_identity(streams_sources[0])
-    fresh_streams = getattr(args, 'fresh_streams_3', False)
     if fresh_streams:
         if source_streams['sha256'] != STREAMS3_SHA or args.without_streams or getattr(args, 'copy_streams_cache', False):
             raise RuntimeError('Use installed Streams pre218 with fresh graph files')
@@ -533,7 +543,7 @@ def _prepare(args):
     addon_identity = stage_terrain_addon(addon, target, files, lane) if addon else None
     streams_ablation = {'enabled': bool(args.without_streams), 'removed_artifact': None}
     if args.without_streams:
-        staged = target / 'mods' / streams_sources[0].name
+        staged = target / 'mods' / source_streams['source_filename']
         relative = staged.relative_to(target).as_posix()
         if not staged.is_file() or launch.sha256(staged) != source_streams['sha256']:
             raise RuntimeError('Staged StreamsReflowing artifact changed before clone-only exclusion')
@@ -1318,7 +1328,8 @@ def _instance_java_settings(value):
         'renderallocation.releaseIdle', 'voxycold.enabled')]
     indexed = [*current, 'soundchunkindex.enabled=true']
     rays = [*indexed, 'soundcursor.enabled=true']
-    for approved in (current, indexed, rays, [*rays, 'emfempty.enabled=true']):
+    empty = [*rays, 'emfempty.enabled=true']
+    for approved in (current, indexed, rays, empty, [*empty, 'td.rivers.surface=true']):
         if value == '"' + ' '.join((*launch.RPG_SHENANDOAH, *('-D' + p for p in approved))) + '"':
             return 'rpg-shenandoah', approved
     if value == '-XX:+UseZGC -XX:+ZGenerational':

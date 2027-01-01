@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Isolated, offline NeoForge 21.1.264 client launcher for optimization tests."""
+"""Isolated, offline NeoForge 21.1.268 client launcher for optimization tests."""
 from __future__ import annotations
 
 import argparse, hashlib, io, json, os, re, shutil, subprocess, sys, time, zipfile
@@ -13,7 +13,7 @@ PRISM = DEFAULT_INSTANCE.parents[2]
 DEFAULT_LIBRARIES, DEFAULT_ASSETS = PRISM / "libraries", PRISM / "assets"
 DEFAULT_JAVA = Path(os.environ.get("JAVA_HOME") or r"C:\Program Files\Java\jdk-21") / "bin/javaw.exe"
 WORK = ROOT / "build" / "optimization-bench"; TEMPLATE = WORK / "template"; RUNS = WORK / "runs"
-MC, NEO, FML, NEOFORM, ASSET_INDEX = "1.21.1", "21.1.264", "4.0.45", "20240808.144430", "17"
+MC, NEO, FML, NEOFORM, ASSET_INDEX = "1.21.1", "21.1.268", "4.0.45", "20240808.144430", "17"
 OFFLINE_NAME, OFFLINE_UUID = "OptBench", "00000000-0000-0000-0000-000000000001"
 DEFAULT_JVM = ("-Xms12000M", "-Xmx12000M", "-XX:+UseZGC", "-XX:+ZGenerational")
 RPG_SHENANDOAH = (

@@ -144,7 +144,11 @@ class InstanceSettingsTest(unittest.TestCase):
         empty = cursor[:-1] + ' -Demfempty.enabled=true"'
         self.assertEqual([*props, 'soundchunkindex.enabled=true', 'soundcursor.enabled=true', 'emfempty.enabled=true'],
                          RUN._instance_java_settings(empty)[1])
+        rivers = empty[:-1] + ' -Dtd.rivers.surface=true"'
+        self.assertEqual((collector, [*RUN._instance_java_settings(empty)[1], 'td.rivers.surface=true']),
+                         RUN._instance_java_settings(rivers))
         for altered in (value.replace('=10000', '=100'), value.replace('packed=true', 'packed=false'),
+                        rivers.replace('td.rivers.surface=true', 'td.rivers.surface=false'),
                         sound.replace('soundchunkindex.enabled', 'soundchunkindex.benchmark'),
                         cursor.replace('soundcursor.enabled', 'soundcursor.debug'),
                         empty.replace('emfempty.enabled', 'emfempty.verify'),
@@ -311,6 +315,17 @@ class TdJarIdentityTest(unittest.TestCase):
     def test_rejects_missing_metadata_and_wrong_mod(self):
         with self.assertRaises(RuntimeError): RUN.td_identity(self.jar("metadata-missing.jar", None))
         with self.assertRaises(RuntimeError): RUN.td_identity(self.jar("wrong-mod.jar", '[[mods]]\nmodId="not_td"\n'))
+
+    def test_native_river_profile_without_streams(self):
+        self.assertIn('data/terrain_diffusion_orogeny_rivers.dat', RUN.WORLD_METADATA)
+        self.assertIsNone(RUN.streams_for_profile([], self.path, required=False))
+        with self.assertRaisesRegex(RuntimeError, 'exactly one'):
+            RUN.streams_for_profile([], self.path, required=True)
+        marker = self.path / 'data/terrain_diffusion_streams_exact_v1.txt'
+        marker.parent.mkdir(exist_ok=True)
+        marker.touch()
+        with self.assertRaisesRegex(RuntimeError, 'legacy Streams'):
+            RUN.streams_for_profile([], self.path, required=False)
 
     def test_streams_ablation_identity_requires_filename_and_declared_mod(self):
         good = self.jar("StreamsReflowing-1.21.1-neoforge-2.15.2.jar", '[[mods]]\nmodId = "streamsreflowing" # mandatory\n')
