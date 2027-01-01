@@ -13,7 +13,9 @@ import java.util.Arrays;
 final class SavedStructureIndexChecks {
     static int run(Path parent) throws Exception {
         Path root=Files.createTempDirectory(parent,"saved-index-check-");
-        var config=StructurePlacementConfig.validate(new StructurePlacementConfig.Document());
+        var config=StructurePlacementConfig.validate(new StructurePlacementConfig.Document(),
+                new StructurePlacementConfig.Distances(1,1000,java.util.Map.of(
+                        "removed_mod:building",1700,"terralith:fortified_desert_village",1700)));
         int checks=0;
         Path empty=root.resolve("empty");Files.createDirectories(empty.resolve("region"));
         Files.createFile(empty.resolve("region/r.0.0.mca"));
@@ -23,9 +25,10 @@ final class SavedStructureIndexChecks {
             Path world=root.resolve(compression+"-"+external);Files.createDirectories(world.resolve("region"));
             CompoundTag piece=new CompoundTag();piece.putIntArray("BB",new int[]{-10,60,-10,10,80,10});
             ListTag children=new ListTag();children.add(piece);
-            CompoundTag start=new CompoundTag();start.putString("id","removed_mod:building");start.put("Children",children);
+            String savedId=external?"terralith:fortified_desert_village":"removed_mod:building";
+            CompoundTag start=new CompoundTag();start.putString("id",savedId);start.put("Children",children);
             start.putInt("TDPlacementPolicy",external?1:0);
-            CompoundTag starts=new CompoundTag();starts.put("removed_mod:building",start);
+            CompoundTag starts=new CompoundTag();starts.put(savedId,start);
             String structuresKey = compression <= 2 ? "structures" : "Structures";
             String startsKey = (compression % 2 == 1) ? "starts" : "Starts";
             CompoundTag structures=new CompoundTag();structures.put(startsKey,starts);
@@ -56,6 +59,16 @@ final class SavedStructureIndexChecks {
             require(SavedStructureIndex.overlaps(identity,new Rect(22,0,30,8)),"touching terrain envelope missed");checks++;
             require(!SavedStructureIndex.conflicts(identity,new Rect(123,0,130,8),100),"100-block gap rejected");checks++;
             require(SavedStructureIndex.conflicts(identity,new Rect(222,0,230,8),200),"larger new gap ignored");checks++;
+            require(SavedStructureIndex.conflicts(identity,new Rect(1022,0,1030,8),100,"mmv:desert_village")==external,
+                    "999-block saved desert pair misclassified");checks++;
+            require(!SavedStructureIndex.conflicts(identity,new Rect(1023,0,1030,8),100,"minecraft:village_desert"),
+                    "exact saved desert gap rejected");checks++;
+            require(!SavedStructureIndex.conflicts(identity,new Rect(123,0,130,8),100,"minecraft:village_plains"),
+                    "saved desert gap applied to plains member");checks++;
+            require(SavedStructureIndex.conflicts(identity,new Rect(1722,0,1730,8),100,savedId),
+                    "1699-block same-ID gap missed across index cells");checks++;
+            require(!SavedStructureIndex.conflicts(identity,new Rect(1723,0,1730,8),100,savedId),
+                    "exact saved same-ID gap rejected");checks++;
             require(Arrays.equals(region.array(),Files.readAllBytes(file)),"region mutated during indexing");checks++;
             if (compression == 3 && external) {
                 Path externalChunk = world.resolve("region/c.-32.0.mcc");

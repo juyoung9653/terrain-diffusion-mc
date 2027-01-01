@@ -67,6 +67,7 @@ public final class StructurePlacementProbe {
             final Set<String> preferredChunks=preferred;
             candidates.sort(Comparator.<com.github.xandergos.terraindiffusionmc.world.structure.PlacementGeometry.Candidate>comparingInt(c -> preferredChunks.contains(c.chunkX()+","+c.chunkZ()) ? -1 : c.id().startsWith("td_test_") ? 0 : 1)
                     .thenComparingLong(c -> (long)c.chunkX()*c.chunkX()+(long)c.chunkZ()*c.chunkZ()));
+            report.put("structureDistances",config.distances());
             report.put("registeredStructures",registry.size());
             report.put("savedStructuresIndexed",com.github.xandergos.terraindiffusionmc.world.structure.SavedStructureIndex.size(registry));
             report.put("winnerCount",candidates.size());
@@ -87,8 +88,9 @@ public final class StructurePlacementProbe {
                 var chunk=AsyncStructureLocate.getChunk(level,candidate.chunkX(),candidate.chunkZ());
                 for(StructureStart start:chunk.getAllStarts().values()) if(start.isValid()) {
                     for(StructureStart previous:actualStarts) {
-                        int gap=Math.max(config.resolve(String.valueOf(registry.getKey(previous.getStructure()))).minGapBlocks(),
-                                config.resolve(String.valueOf(registry.getKey(start.getStructure()))).minGapBlocks());
+                        String priorId=String.valueOf(registry.getKey(previous.getStructure()));
+                        String currentId=String.valueOf(registry.getKey(start.getStructure()));
+                        int gap=config.gap(priorId).against(config.gap(currentId));
                         if(StructureTerrain.rect(previous.getBoundingBox()).conflicts(StructureTerrain.rect(start.getBoundingBox()),gap))
                             throw new AssertionError("Actual independent structures violate gap: "+previous.getChunkPos()+" / "+start.getChunkPos());
                     }

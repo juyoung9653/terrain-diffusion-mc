@@ -66,7 +66,12 @@ public final class StructureReservations {
     private record VillageChoice(ChunkPos owner,Descriptor descriptor) {}
     private final PlacementGeometry.PreflightCache<Key,Optional<VillageChoice>> villageCells=new PlacementGeometry.PreflightCache<>(2048);
     private final PlacementGeometry.AcceptedIndex<Key,Descriptor> accepted=new PlacementGeometry.AcceptedIndex<>();
-    private record SetPlan(String id, StructureSet set, int radius, int gap, double multiplier) {}
+    private record SetPlan(String id, StructureSet set, int radius, int gap, double multiplier,
+                           Set<String> memberIds, boolean hasDesertVillage, PlacementGeometry.Gap unselectedGap) {
+        int searchGap(PlacementGeometry.Gap selected) {
+            return selected.searchGap(gap,memberIds,hasDesertVillage);
+        }
+    }
     private final ChunkGeneratorStructureState state;
     private final List<SetPlan> sets;
     private final Set<String> preflightFailures=java.util.concurrent.ConcurrentHashMap.newKeySet();
@@ -101,13 +106,21 @@ public final class StructureReservations {
             }
             int radius = 0, gap = 100;
             double multiplier = 1;
+            boolean hasDesertVillage = false;
+            Set<String> memberIds = new HashSet<>();
             for (StructureSet.StructureSelectionEntry entry : holder.value().structures()) {
-                var policy = config.resolve(String.valueOf(registry.getKey(entry.structure().value())));
+                String memberId = String.valueOf(registry.getKey(entry.structure().value()));
+                memberIds.add(memberId);
+                hasDesertVillage |= VillageDistributionGeometry.isDesertVillage(memberId);
+                var policy = config.resolve(memberId);
                 radius = Math.max(radius, policy.reservationRadiusBlocks());
                 gap = Math.max(gap, policy.minGapBlocks());
                 multiplier = Math.max(multiplier, policy.spacingMultiplier());
             }
-            plans.add(new SetPlan(id, holder.value(), radius, gap, multiplier));
+            // A conservative mixed set has no known member. Never use a possible member's
+            // extra distance to veto an unrelated start; the actual commit checks both IDs.
+            var unselectedGap = memberIds.size()==1 ? config.gap(memberIds.iterator().next(),gap) : new PlacementGeometry.Gap(gap);
+            plans.add(new SetPlan(id, holder.value(), radius, gap, multiplier, Set.copyOf(memberIds), hasDesertVillage, unselectedGap));
         }
         plans.sort(Comparator.comparing(SetPlan::id));
         sets = List.copyOf(plans);
@@ -120,8 +133,9 @@ public final class StructureReservations {
 
     /** Final actual-start reservation; this planner belongs to exactly one structure state/dimension. */
     public boolean accept(ChunkPos owner,Descriptor descriptor) {
-        return accepted.accept(new Key(String.valueOf(registry.getKey(descriptor.structure())),owner.x,owner.z),
-                descriptor,descriptor.bounds(),descriptor.influence(),descriptor.gap());
+        String id=String.valueOf(registry.getKey(descriptor.structure()));
+        return accepted.accept(new Key(id,owner.x,owner.z),descriptor,descriptor.bounds(),descriptor.influence(),
+                config.gap(id,descriptor.gap()));
     }
 
     /** Exact vanilla weighted draw/removal order, including fallback after local policy failure. */
@@ -319,7 +333,9 @@ public final class StructureReservations {
         var raw=candidate(set,owner);
         var actual=new PlacementGeometry.Candidate(raw.id(),raw.chunkX(),raw.chunkZ(),raw.radius(),descriptor.gap(),raw.priority(),
                 !descriptor.conservative() && descriptor.surface() ? 0 : 1);
-        return new PlacementGeometry.Viable(actual,descriptor.bounds(),descriptor.influence());
+        var gap=descriptor.structure()==null ? set.unselectedGap
+                : config.gap(String.valueOf(registry.getKey(descriptor.structure())),descriptor.gap());
+        return new PlacementGeometry.Viable(actual,descriptor.bounds(),descriptor.influence(),gap);
     }
 
     public Reservation winner(Structure structure,ChunkPos owner,StructureSet generatingSet,Preflight assembly) {
@@ -330,15 +346,17 @@ public final class StructureReservations {
             if (selected==null || (!selected.conservative() && selected.structure()!=structure)) return null;
             var candidate=viable(own,owner,selected);
             for (SetPlan other:sets) {
-                int range=(Math.max(own.radius,136)+Math.max(other.radius,136)+Math.max(own.gap,other.gap)+31)/16;
+                // Both broad-phase filters must allow any matching member through to preflight.
+                int gap=other.searchGap(candidate.gap());
+                int range=(Math.max(own.radius,136)+Math.max(other.radius,136)+gap+31)/16;
                 for (ChunkPos origin:origins(other,owner,range)) {
                     var rival=candidate(other,origin);
                     // Optimistic surface tier is essential: a raw seed rank cannot prune a
                     // viable surface candidate that outranks an underground/conservative one.
                     var optimistic=rival.withTier(0);
                     if (optimistic.comparePriority(candidate.candidate())>=0) continue;
-                    var possible=new PlacementGeometry.Viable(optimistic,rival.envelope(),conservative(other,origin).influence());
-                    if (!possible.defeats(candidate)) continue;
+                    if (!rival.envelope().conflicts(candidate.bounds(),gap)
+                            && !conservative(other,origin).influence().conflicts(candidate.influence(),0)) continue;
                     Descriptor descriptor=preflight(other,origin,assembly);
                     if (descriptor!=null && viable(other,origin,descriptor).defeats(candidate)) return null;
                 }
@@ -362,9 +380,13 @@ public final class StructureReservations {
             if (fraction >= 1.0 / (own.multiplier * own.multiplier)) continue;
             boolean defeated = false;
             for (SetPlan other : sets) {
-                int range = (own.radius + other.radius + Math.max(own.gap, other.gap) + 31) / 16;
+                // Preview has no weighted selection, so only unambiguous members get pair floors.
+                int gap = own.unselectedGap.against(other.unselectedGap);
+                int range = (own.radius + other.radius + gap + 31) / 16;
                 for (ChunkPos origin : origins(other, pos, range)) {
-                    if (densityEligible(other,origin) && candidate(other, origin).defeats(candidate)) { defeated = true; break; }
+                    var rival = candidate(other,origin);
+                    if (densityEligible(other,origin) && rival.comparePriority(candidate)<0
+                            && rival.envelope().conflicts(candidate.envelope(),gap)) { defeated = true; break; }
                 }
                 if (defeated) break;
             }

@@ -1,5 +1,7 @@
 # Custom biome compatibility
 
+[이전 월드 재현](README.md) · [폐광의 보호 범위로 물길이 끊긴 경우](../streams_shield/README.md)
+
 Terrain Diffusion's `forest_sparse`, `taiga_sparse`, and `snowy_taiga_sparse`
 need biome tags in addition to biome definitions. The additive resource tags in
 `common/src/main/resources/data/minecraft/tags/worldgen/biome` match the

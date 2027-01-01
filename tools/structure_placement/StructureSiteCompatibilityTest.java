@@ -1,4 +1,6 @@
 import com.github.xandergos.terraindiffusionmc.world.structure.StructureSiteCompatibility;
+import com.github.xandergos.terraindiffusionmc.world.structure.TemplateGroundRules;
+import static com.github.xandergos.terraindiffusionmc.world.structure.TemplateGroundRules.Action.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public final class StructureSiteCompatibilityTest {
@@ -8,6 +10,20 @@ public final class StructureSiteCompatibilityTest {
         return new StructureSiteCompatibility.Bounds(100, 40, 200, 214, 103, 325); // 115 by 126 observed envelope
     }
     public static void main(String[] args) {
+        for (String path:new String[]{"village/desert/streets/straight_01","jungle/terminators/end","custom/sand_path_2"})
+            check(TemplateGroundRules.road(path),"protect road: "+path);
+        check(!TemplateGroundRules.road("village/plains/houses/broad_house"),"road partial token");
+        for (String name:new String[]{"farmland","dirt_path","gravel","sandstone","stone","oak_planks","mud_bricks"})
+            check(!TemplateGroundRules.SOILS.contains(name),"not a landscaping block: "+name);
+        check(TemplateGroundRules.SOILS.containsAll(java.util.List.of("grass_block","dirt","sand")),"ordinary template soil");
+        check(TemplateGroundRules.action(60,60,false,false,true,true)==KEEP,"retain original surface");
+        check(TemplateGroundRules.action(59,60,false,false,true,true)==NATIVE,"underground stays native");
+        check(TemplateGroundRules.action(61,60,true,false,true,true)==FILL,"one-block supported fill");
+        check(TemplateGroundRules.action(61,60,true,false,true,false)==NATIVE,"no falling substrate over weak support");
+        check(TemplateGroundRules.action(62,60,true,false,true,true)==NATIVE,"no material projection onto ledges");
+        check(TemplateGroundRules.action(61,60,false,false,true,true)==NATIVE,"never project into fluid");
+        check(TemplateGroundRules.action(60,60,false,true,false,false)==KEEP,"retain path and farmland");
+        check(TemplateGroundRules.action(61,60,true,true,false,false)==KEEP,"do not bury path or farmland");
         var bounds = monumentBounds(); int columns = (int)bounds.columnCount();
         check(columns == 115 * 126, "fixture retains the observed full footprint");
         var deep = StructureSiteCompatibility.check(MONUMENT, bounds, 2, columns, 63,
@@ -25,6 +41,6 @@ public final class StructureSiteCompatibilityTest {
         var budget=StructureSiteCompatibility.check(MONUMENT,bounds,2,columns-1,63,(x,z)->{budgetCalls.incrementAndGet();return new StructureSiteCompatibility.Heights(42,63);});
         check(!budget.accepted() && budget.sampledColumns()==0 && budgetCalls.get()==0 && budget.reason().contains("sample budget"),
                 "insufficient sample budget fails closed before native height work");
-        System.out.println("PASS: Better Ocean Monuments deep-water site compatibility");
+        System.out.println("PASS: Better Ocean Monuments deep-water site compatibility and template ground rules");
     }
 }

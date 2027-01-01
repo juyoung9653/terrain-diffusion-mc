@@ -21,6 +21,14 @@ python -B tools/orogeny/floor-v6/run.py
 
 실제 큐브 서버에서는 `compat/better-cubic-lod/tests/river_v6/run.py`로 확인한다. 새 검사 폴더 준비와 서버 실행 방법은 [6판 큐브 서버 검사](../../compat/better-cubic-lod/README.md#6판-강-검사)를 따른다.
 
+구조물과 강을 함께 확인할 때는 [새 검사 월드 만들기](../../docs/validation.md#내장-강으로-새-월드-만들기)를 따른다.
+
+## 성능과 실험 기록
+
+[6판 초기 측정](channel-v6/PERFORMANCE.md) · [엔진 2차](channel-v6/ENGINE_V2.md) · [3차](channel-v6/ENGINE_V3.md) · [4차](channel-v6/ENGINE_V4.md)
+
+[물길 탐색](route/README.md) · [배수망 계산](native-drain/README.md) · [Incendium 실험](incendium/README.md)
+
 아래 1~5판 설명과 비교 명령은 당시 작업본의 기록이다.
 
 ## 지역 기후와 물길 연결 (5판)

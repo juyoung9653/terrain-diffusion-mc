@@ -71,6 +71,17 @@ public final class VillageDistributionGeometry {
                 || path.equals("village");
     }
 
+    /** Classify the selected structure, never its mixed set or its surrounding biome. */
+    public static boolean isDesertVillage(String id) {
+        if (!isVillage(id,false)) return false;
+        String path=id.substring(id.indexOf(':')+1);
+        if (!path.contains("desert")) return false;
+        for (String token:path.split("[_/.-]")) {
+            if (token.equals("desert")) return true;
+        }
+        return false;
+    }
+
     public static boolean densityEligible(long seed,String id,int chunkX,int chunkZ,double multiplier) {
         if (!Double.isFinite(multiplier) || multiplier<1 || multiplier>8)
             throw new IllegalArgumentException("Invalid structure density multiplier");

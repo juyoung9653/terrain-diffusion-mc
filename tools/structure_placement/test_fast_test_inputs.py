@@ -54,8 +54,12 @@ class FastReuseTests(unittest.TestCase):
         if "-m" in argv:
             name = "basic-villages"
             text = "Ran 11 tests in 1s\nOK (skipped=1)"
+        elif Path(argv[1]).name == "run_grade_bounds_tests.py":
+            name = "grade-bounds"
+            text = "PASS 807 grade bounds comparisons"
         else:
-            name = next(c.id for c in cli.CHECKS if c.script == Path(argv[1]).name)
+            name = argv[2] if Path(argv[1]).name == "run_tests.py" else next(
+                c.id for c in cli.CHECKS if c.script == Path(argv[1]).name)
             text = "\n".join(inputs.TESTS[name][2])
         self.launched.append(name)
         if self.change:
@@ -70,17 +74,21 @@ class FastReuseTests(unittest.TestCase):
         self.assertEqual(code, expected, captured.getvalue())
         return captured.getvalue()
 
-    def test_all_thirteen_reuse_only_their_actual_inputs(self):
+    def test_default_checks_reuse_only_their_actual_inputs(self):
         self.schedule()
         self.assertCountEqual(self.launched, [c.id for c in cli.CHECKS])
         report = self.schedule("--jobs", "1", "--offline-only")
         self.assertFalse(self.launched)
         self.assertIn("max_concurrency=0", report)
-        self.assertEqual(report.count("reused"), 13)
+        self.assertEqual(report.count("reused"), len(cli.CHECKS))
         for path, affected in (
-            (inputs.STRUCTURE / "PlacementGeometry.java", ["placement", "village", "component", "preflight"]),
+            (inputs.STRUCTURE / "PlacementGeometry.java", ["placement", "village", "component", "preflight", "config"]),
+            (inputs.STRUCTURE / "VillageDistributionGeometry.java", ["village", "config"]),
             (inputs.MOD / "world/FastLocateCommand.java", ["instance-compat"]),
             (inputs.STRUCTURE / "StructureReservations.java", ["instance-compat", "lush-ruins"]),
+            (inputs.STRUCTURE / "StructureHeightCache.java", ["height-cache", "structure-column"]),
+            (inputs.STRUCTURE / "StructureColumnRules.java", ["structure-column"]),
+            (inputs.STRUCTURE / "TemplateGroundRules.java", ["structure-site"]),
             (self.village_nbt, ["component", "basic-villages"]),
             (self.gson, ["config", "moss", "lush-ruins-data"]),
             (self.client, ["moss", "basic-villages"]),
@@ -90,6 +98,17 @@ class FastReuseTests(unittest.TestCase):
             put(path, "changed")
             self.schedule()
             self.assertCountEqual(self.launched, affected, str(path))
+
+    def test_grade_bounds_is_explicit_and_never_reuses_compiled_classes(self):
+        with patch.object(cli, "ROOT", self.root):
+            check = next(c for c in cli.ALL_CHECKS if c.id == "grade-bounds")
+            self.assertIn("NeoForge", cli.unavailable(check, None))
+            put(self.root / "neoforge/build/moddev/serverLegacyClasspath.txt")
+            for module in ("neoforge", "common"):
+                (self.root / module / "build/classes/java/main").mkdir(parents=True)
+            for _ in range(2):
+                self.assertIn("uncached", self.schedule("--only", "grade-bounds"))
+                self.assertEqual(self.launched, ["grade-bounds"])
 
     def test_env_and_cli_force_offline_plan_and_tool_version(self):
         only = ["--only", "placement"]

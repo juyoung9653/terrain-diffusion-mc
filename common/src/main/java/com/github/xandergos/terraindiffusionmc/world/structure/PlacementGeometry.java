@@ -157,11 +157,36 @@ public final class PlacementGeometry {
         return finalState==null || !java.util.Set.of("minecraft:air","air","minecraft:structure_void","structure_void").contains(finalState);
     }
 
+    /** Member identity is independent of the set ID used for seed and priority. */
+    public record Gap(String id, int base, int sameId, int desertVillage) {
+        public Gap {
+            if (base<0 || sameId<0 || desertVillage<0) throw new IllegalArgumentException("Negative structure gap");
+        }
+        public Gap(int base) { this("",base,0,0); }
+
+        public int against(Gap other) {
+            int gap=Math.max(base,other.base);
+            if (desertVillage>0 && other.desertVillage>0) gap=Math.max(gap,Math.max(desertVillage,other.desertVillage));
+            if (id.equals(other.id)) gap=Math.max(gap,Math.max(sameId,other.sameId));
+            return gap;
+        }
+
+        /** Broad phase only: the rival's selected member is not yet known. */
+        public int searchGap(int rivalBase, java.util.Set<String> rivalIds, boolean hasDesertVillage) {
+            int gap=Math.max(base,rivalBase);
+            if (hasDesertVillage) gap=Math.max(gap,desertVillage);
+            return sameId>gap && rivalIds.contains(id) ? sameId : gap;
+        }
+    }
+
     /** Only locally viable candidates participate; arbitration never follows winner chains. */
-    public record Viable(Candidate candidate, Rect bounds, Rect influence) {
+    public record Viable(Candidate candidate, Rect bounds, Rect influence, Gap gap) {
+        public Viable(Candidate candidate, Rect bounds, Rect influence) {
+            this(candidate,bounds,influence,new Gap(candidate.gap));
+        }
         public boolean defeats(Viable other) {
             return candidate.comparePriority(other.candidate)<0 &&
-                    (bounds.conflicts(other.bounds,Math.max(candidate.gap,other.candidate.gap))
+                    (bounds.conflicts(other.bounds,gap.against(other.gap))
                             || influence.conflicts(other.influence,0));
         }
     }
@@ -194,10 +219,10 @@ public final class PlacementGeometry {
      * No assembly, terrain sampling, or other callbacks execute while holding this lock.
      */
     public static final class AcceptedIndex<K,D> {
-        private record Entry<D>(D descriptor,Rect bounds,Rect influence,int gap) {
-            Rect area() { return bounds.inflate(gap).union(influence); }
+        private record Entry<D>(D descriptor,Rect bounds,Rect influence,Gap gap) {
+            Rect area() { return bounds.inflate(gap.against(gap)).union(influence); }
             boolean conflicts(Entry<?> other) {
-                return bounds.conflicts(other.bounds,Math.max(gap,other.gap))
+                return bounds.conflicts(other.bounds,gap.against(other.gap))
                         || influence.conflicts(other.influence,0);
             }
         }
@@ -205,10 +230,12 @@ public final class PlacementGeometry {
         private final java.util.Map<Long,java.util.List<Entry<D>>> cells=new java.util.HashMap<>();
         private final java.util.List<Entry<D>> oversized=new java.util.ArrayList<>();
 
-        public synchronized boolean accept(K key,D descriptor,Rect bounds,Rect influence,int gap) {
+        public boolean accept(K key,D descriptor,Rect bounds,Rect influence,int gap) {
+            return accept(key,descriptor,bounds,influence,new Gap(gap));
+        }
+        public synchronized boolean accept(K key,D descriptor,Rect bounds,Rect influence,Gap gap) {
             java.util.Objects.requireNonNull(key);
             java.util.Objects.requireNonNull(descriptor);
-            if (gap<0) throw new IllegalArgumentException("Negative structure gap");
             var entry=new Entry<>(descriptor,bounds,influence,gap);
             var previous=accepted.get(key);
             // Same-owner retries may reproduce a start, but may never replace its reservation.

@@ -3,6 +3,7 @@ import com.github.xandergos.terraindiffusionmc.world.structure.PlacementGeometry
 import com.github.xandergos.terraindiffusionmc.world.structure.PlacementGeometry.Rect;
 import java.util.*;
 import com.github.xandergos.terraindiffusionmc.world.structure.PlacementGeometry.Viable;
+import com.github.xandergos.terraindiffusionmc.world.structure.PlacementGeometry.Gap;
 
 public final class PlacementGeometryTest {
     private static int assertions;
@@ -63,6 +64,38 @@ public final class PlacementGeometryTest {
             boolean reference=expected.stream().anyMatch(shifted::contains);
             check(transformed.overlaps(new PlacementGeometry.Occupied(shifted))==reference,
                     "dense overlap matches frozen reference");
+        }
+    }
+    private static void desertVillageGaps() {
+        Rect left=new Rect(-10,0,-1,9), near=new Rect(999,0,1008,9), exact=new Rect(1000,0,1009,9);
+        Candidate first=new Candidate("mixed",0,0,112,100,1), second=new Candidate("mixed",63,0,112,100,2);
+        Gap aGap=new Gap("minecraft:village_desert",100,1700,1000);
+        Gap bGap=new Gap("mmv:desert_village",100,0,1000);
+        Viable desert=new Viable(first,left,left,aGap);
+        check(desert.defeats(new Viable(second,near,near,bGap)),"desert members reject 999 across cells");
+        check(!desert.defeats(new Viable(second,exact,exact,bGap)),"desert members admit 1000");
+        check(!desert.defeats(new Viable(second,near,near)),"mixed member retains normal gap");
+        check(!new Viable(first,left,left).defeats(new Viable(second,near,near,bGap)),"mixed pair symmetric");
+        check(aGap.against(new Gap("other",1200,0,1000))==1200,"larger configured gap wins");
+        check(aGap.searchGap(190,Set.of("other"),false)==190,"unrelated search stays local");
+        check(aGap.searchGap(100,Set.of(bGap.id()),true)==1000,"desert search does not inherit same-ID floor");
+        check(aGap.searchGap(100,Set.of(aGap.id(),bGap.id()),true)==1700,"mixed set search reaches matching ID");
+        check(!left.conflicts(new Rect(600,810,609,819),aGap.against(bGap)),"600/800 exact diagonal");
+        Rect far=new Rect(1699,0,1708,9),limit=new Rect(1700,0,1709,9);
+        Candidate otherSet=new Candidate("another-set",106,0,112,100,2);
+        check(desert.defeats(new Viable(otherSet,far,far,aGap)),"same member across sets rejects 1699");
+        check(!desert.defeats(new Viable(otherSet,limit,limit,aGap)),"same member admits 1700");
+        for (boolean reverse:List.of(false,true)) {
+            var index=new PlacementGeometry.AcceptedIndex<String,String>();
+            Rect a=reverse?near:left,b=reverse?left:near;
+            check(index.accept("a","a",a,a,aGap),"desert commits");
+            check(!index.accept("b","b",b,b,bGap),"session gate catches distant desert pair in either order");
+            check(index.accept("b","b",b,b,100),"non-desert commits at same bounds");
+            var same=new PlacementGeometry.AcceptedIndex<String,String>();
+            a=reverse?far:left; b=reverse?left:far;
+            check(same.accept("a","a",a,a,aGap),"first same-ID reservation");
+            check(!same.accept("b","b",b,b,aGap),"same-ID session floor in either order");
+            check(same.accept("b","b",b,b,bGap),"session floor does not leak to other desert member");
         }
     }
     private static void acceptedStartSafety() {
@@ -180,6 +213,7 @@ public final class PlacementGeometryTest {
         }
         check(terrace.terrainDistance(22,19)>terrace.distance(22,19),"terrace corners are rounded");
         acceptedStartSafety();
+        desertVillageGaps();
         Rect a=new Rect(0,0,9,9);
         check(a.conflicts(new Rect(109,0,118,9),100),"99 empty columns must fail");
         check(!a.conflicts(new Rect(110,0,119,9),100),"100 empty columns must pass");

@@ -47,11 +47,12 @@ class Check:
 # test_basic_villages runs as a module so its absolute `tools` imports resolve.
 CHECKS = (
     Check("placement", "run_tests.py", "Placement geometry"),
-    Check("village", "run_village_tests.py", "Village distribution geometry"),
-    Check("height-cache", "run_height_cache_tests.py", "Bounded native structure-height sharing"),
-    Check("foundation-support", "run_foundation_support_tests.py", "Bounded natural floor support repair"),
+    Check("village", "run_tests.py", "Village distribution geometry"),
+    Check("height-cache", "run_tests.py", "Bounded native structure-height sharing"),
+    Check("foundation-support", "run_tests.py", "Bounded natural floor support repair"),
+    Check("structure-column", "run_tests.py", "Terrain heights and foundation windows"),
     Check("component", "run_component_tests.py", "Component geometry and original NBT"),
-    Check("structure-site", "run_site_compatibility_tests.py", "Deep-water monument site admission"),
+    Check("structure-site", "run_site_compatibility_tests.py", "Monument site and template ground materials"),
     Check("lush-ruins", "run_lush_ruins_tests.py", "TD-only Lush Cave Ruins biome and placement admission"),
     Check("instance-compat", "run_instance_structure_compat_tests.py", "TD-local installed structure biome and locate admission"),
     Check("lush-ruins-data", "run_lush_ruins_data_tests.py", "Lush Cave Ruins 1.21.1 registry decode fallback", "gson"),
@@ -61,6 +62,11 @@ CHECKS = (
     Check("preflight", "run_preflight_tests.py", "Preflight control with supplied Streams JAR", "streams"),
 )
 
+# This comparison uses the local compiled classpath. Always rerun it on request.
+ALL_CHECKS = CHECKS + (
+    Check("grade-bounds", "run_grade_bounds_tests.py", "Slope and reservation bounds (--only)", "neoforge"),
+)
+
 
 def _cache_dirs() -> tuple[Path, ...]:
     return ROOT / ".gradle", ROOT / ".gradle-user-home", Path.home() / ".gradle"
@@ -68,6 +74,11 @@ def _cache_dirs() -> tuple[Path, ...]:
 
 def unavailable(check: Check, streams_jar: Path | None) -> str | None:
     """Return a diagnostic for a missing external prerequisite, if any."""
+    if check.prerequisite == "neoforge":
+        for item in ("neoforge/build/moddev/serverLegacyClasspath.txt", "neoforge/build/classes/java/main",
+                     "common/build/classes/java/main"):
+            if not (ROOT / item).exists():
+                return f"local NeoForge build required: missing {item}"
     if check.prerequisite == "streams":
         if streams_jar is None:
             return "supply --streams-jar PATH"
@@ -88,7 +99,9 @@ def command(check: Check, streams_jar: Path | None) -> list[str]:
     if check.id == "basic-villages":
         return [sys.executable, "-m", "tools.structure_placement.test_basic_villages"]
     args = [sys.executable, str(HERE / check.script)]
-    if check.id == "preflight":
+    if check.id in fast_test_inputs.PURE_TESTS:
+        args.append(check.id)
+    elif check.id == "preflight":
         assert streams_jar is not None
         args.append(str(streams_jar))
     return args
@@ -204,7 +217,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1),
                         help="maximum simultaneous checks (default: min(4, CPU count), maximum: 8)")
-    parser.add_argument("--only", nargs="+", choices=[check.id for check in CHECKS],
+    parser.add_argument("--only", nargs="+", choices=[check.id for check in ALL_CHECKS],
                         metavar="ID", help="run exactly these check IDs; missing prerequisites are errors")
     parser.add_argument("--streams-jar", type=Path, help="inspected Streams Reflowing JAR for preflight")
     parser.add_argument("--list", action="store_true", help="list check IDs and availability, then exit")
@@ -219,12 +232,12 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--only contains duplicate check IDs")
     streams_jar = args.streams_jar.resolve() if args.streams_jar else None
     if args.list:
-        for check in CHECKS:
+        for check in ALL_CHECKS:
             reason = unavailable(check, streams_jar)
             print(f"{check.id:15} {check.description} ({'unavailable: ' + reason if reason else 'available'})")
         return 0
 
-    selected = [check for check in CHECKS if args.only is None or check.id in args.only]
+    selected = [check for check in ALL_CHECKS if check.id in args.only] if args.only else CHECKS
     missing = [(check, unavailable(check, streams_jar)) for check in selected]
     if args.only:
         for check, reason in missing:

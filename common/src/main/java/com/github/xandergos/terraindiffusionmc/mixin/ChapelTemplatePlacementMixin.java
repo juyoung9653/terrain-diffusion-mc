@@ -2,6 +2,8 @@ package com.github.xandergos.terraindiffusionmc.mixin;
 
 import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSources;
 import com.github.xandergos.terraindiffusionmc.world.structure.ChapelTerrainProcessor;
+import com.github.xandergos.terraindiffusionmc.world.structure.TemplateGroundProcessor;
+import com.github.xandergos.terraindiffusionmc.world.structure.TemplateGroundRules;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import net.minecraft.core.BlockPos;
@@ -24,12 +26,16 @@ public abstract class ChapelTemplatePlacementMixin {
             RandomSource random, int flags, Operation<Boolean> original) {
         var element = (SinglePoolElement)(Object)this;
         var access = (SinglePoolTemplateAccess)this;
-        if (level instanceof WorldGenRegion
-                && TerrainDiffusionBiomeSources.isTerrainDiffusion(level.getLevel().getChunkSource().getGenerator().getBiomeSource())
-                && element.getClass() == SinglePoolElement.class
+        if (!(level instanceof WorldGenRegion)
+                || !TerrainDiffusionBiomeSources.isTerrainDiffusion(level.getLevel().getChunkSource().getGenerator().getBiomeSource()))
+            return original.call(template, level, offset, pivot, settings, random, flags);
+        var id = access.terrainDiffusion$templateIdentity().left().orElse(null);
+        if (id != null && TemplateGroundRules.road(id.getPath())) {
+            settings = settings.copy().addProcessor(TemplateGroundProcessor.ROAD);
+        } else if (element.getClass() == SinglePoolElement.class
                 && element.getProjection() == StructureTemplatePool.Projection.RIGID
                 && access.terrainDiffusion$processors().value().list().isEmpty()
-                && access.terrainDiffusion$templateIdentity().left().filter(ChapelTerrainProcessor::handles).isPresent()) {
+                && id != null && ChapelTerrainProcessor.handles(id)) {
             settings = settings.copy().addProcessor(new ChapelTerrainProcessor(template));
         }
         return original.call(template, level, offset, pivot, settings, random, flags);

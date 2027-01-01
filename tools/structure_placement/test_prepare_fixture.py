@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import importlib.util
 import json
 import os
@@ -81,6 +82,64 @@ class PrepareFixtureTest(unittest.TestCase):
         self.assertEqual(second["reusedFiles"], second["scannedFiles"])
         self.assertEqual(timestamps, {name: (self.target / name).stat().st_mtime_ns
                                       for name in timestamps})
+
+    def test_fresh_orogeny_stages_only_new_world_inputs(self) -> None:
+        level = gzip.compress(b"\x0a\0\0\x0a\0\x04Data\x0a\0\x06Player\0\x01\0\x0binitialized\x01"
+                              b"\x0a\0\x10WorldGenSettings\x04\0\x04seed" + (-123).to_bytes(8, "big", signed=True)
+                              + b"\x01\0\x11generate_features\x01\0\0\0")
+        settings = gzip.compress(b"\x0a\0\0\x0a\0\x04data\x01\0\x0eexplicit_scale\x01\x03\0\x05scale\0\0\0\x05\0\0")
+        self.write("world/level.dat", level)
+        self.write(f"world/{fixture.WORLD_SETTINGS}", settings)
+        excluded = [f"world/{name}" for name in fixture.RIVER_MARKERS] + [
+            "mods/StreamsReflowing-2.17.1.jar", "config/streamsreflowing/options.toml",
+            "config/streamsreflowing.properties", "defaultconfigs/reflowing.toml", "world/streamsreflowing/cache.bin"]
+        for name in excluded:
+            self.write(name, b"legacy")
+        self.prepare(fresh_orogeny=True)
+        manifest = json.loads((self.target / fixture.MANIFEST).read_text())
+        self.assertTrue(manifest["freshOrogeny"])
+        self.assertEqual((manifest["seed"], manifest["scale"], manifest["orogenyVersion"]), (-123, 5, 6))
+        self.assertIn("require-orogeny-v6.txt", manifest["sha256"])
+        self.assertEqual((self.target / "world" / fixture.WORLD_SETTINGS).read_bytes(), settings)
+        self.assertEqual((self.source / "world/level.dat").read_bytes(), level)
+        staged = self.target / "world/level.dat"
+        self.assertEqual(manifest["sha256"]["world/level.dat"], fixture._sha256(staged))
+        fields = fixture.NBT_FIELDS(gzip.decompress(staged.read_bytes()))
+        self.assertNotIn(("Data", "Player"), fields)
+        self.assertEqual(fields["Data", "initialized"][3], 0)
+        self.assertEqual(fields["Data", "WorldGenSettings", "seed"][3], -123)
+        self.assertEqual(fields["Data", "WorldGenSettings", "generate_features"][3], 1)
+        for name in excluded:
+            self.assertNotIn(name, manifest["sha256"])
+            self.assertFalse((self.target / name).exists())
+            self.assertEqual((self.source / name).read_bytes(), b"legacy")
+        self.assertEqual(self.prepare(fresh_orogeny=True)["copiedFiles"], 0)
+        with self.assertRaisesRegex(ValueError, "only valid for structure-density"):
+            self.prepare(fresh_orogeny=True, family_name="streams-probe")
+
+    def test_replay_requires_matching_river_runtime(self) -> None:
+        natural = f"world/{fixture.NATURAL_RIVERS}"
+        prefix = b"\x0a\0\0\x0a\0\x04data\x01\0\x07enabled"
+        self.write(natural, gzip.compress(prefix + b"\x01\0\0"))
+        with self.assertRaisesRegex(ValueError, "--fresh-orogeny"):
+            self.prepare()
+        self.assertFalse(self.target.exists())
+        self.write(natural, gzip.compress(prefix + b"\0\0\0"))
+        exact = f"world/{fixture.STREAMS_EXACT}"
+        self.write(exact, b"TD_STREAMS_EXACT_V1\n123\n1\n")
+        with self.assertRaisesRegex(ValueError, "--fresh-orogeny"):
+            self.prepare()
+        self.write("mods/StreamsReflowing.jar", b"jar")
+        self.prepare()
+        self.assertTrue((self.target / exact).is_file())
+        self.write(f"world/{fixture.OROGENY}", b"native marker")
+        with self.assertRaisesRegex(ValueError, "Orogeny marker conflicts"):
+            self.prepare()
+        (self.source / exact).unlink()
+        (self.source / "mods/StreamsReflowing.jar").unlink()
+        native = self.target.with_name("native")
+        self.prepare(target=native)
+        self.assertEqual((native / "world" / fixture.OROGENY).read_bytes(), b"native marker")
 
     def test_same_size_corruption_is_repaired(self) -> None:
         self.prepare()

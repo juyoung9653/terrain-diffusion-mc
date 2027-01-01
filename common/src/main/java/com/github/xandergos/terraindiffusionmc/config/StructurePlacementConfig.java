@@ -1,6 +1,8 @@
 package com.github.xandergos.terraindiffusionmc.config;
 
 import com.github.xandergos.terraindiffusionmc.platform.PlatformPaths;
+import com.github.xandergos.terraindiffusionmc.world.structure.PlacementGeometry.Gap;
+import com.github.xandergos.terraindiffusionmc.world.structure.VillageDistributionGeometry;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonParseException;
@@ -25,6 +27,7 @@ public final class StructurePlacementConfig {
     private static final Gson JSON = new GsonBuilder().setPrettyPrinting().create();
     private static final Map<Object, Snapshot> WORLDS = Collections.synchronizedMap(new WeakHashMap<>());
     public static final String FILE_NAME = "terrain-diffusion-structures.json";
+    public static final String DISTANCES_FILE_NAME = "terrain-diffusion-structure-distances.json";
     public static final String WORLD_FILE_NAME = "td-structure-placement.json";
     /** Vanilla registers one generic and six biome-specific ruined-portal structures. */
     private static final Set<String> RUINED_PORTAL_IDS = Set.of(
@@ -37,6 +40,20 @@ public final class StructurePlacementConfig {
     private StructurePlacementConfig() { }
 
     public enum SurfaceMode { AUTO, SURFACE, PRESERVE }
+
+    /** Additional pair floors, never folded into a member's general minGapBlocks. */
+    public record Distances(int version, int desertVillageGapBlocks, Map<String,Integer> sameIdGapBlocks) {
+        private static final Distances DEFAULT = new Distances(1, 1000, Map.of());
+        public Distances {
+            if (version != 1) throw new IllegalArgumentException("Unsupported structure distances version");
+            range("distances", "desertVillageGapBlocks", desertVillageGapBlocks, 0, 4096);
+            sameIdGapBlocks = Map.copyOf(sameIdGapBlocks);
+            sameIdGapBlocks.forEach((id, gap) -> {
+                checkStructureId(id);
+                range(id, "sameIdGapBlocks", gap, 0, 4096);
+            });
+        }
+    }
 
     public record VillageDistribution(boolean enabled, int targetMeanNearestNeighborBlocks,
                                       int basicSharePercent, int algorithmVersion) { }
@@ -83,22 +100,30 @@ public final class StructurePlacementConfig {
         private final Map<String, Policy> structures;
         private final String serialized;
         private final VillageDistribution villages;
+        private final Distances distances;
 
         private Snapshot(boolean enabled, Policy global, Map<String, Policy> namespaces,
-                         Map<String, Policy> structures, VillageDistribution villages, String serialized) {
+                         Map<String, Policy> structures, VillageDistribution villages, String serialized, Distances distances) {
             this.enabled = enabled;
             this.global = global;
             this.namespaces = Map.copyOf(namespaces);
             this.structures = Map.copyOf(structures);
             this.serialized = serialized;
             this.villages = villages;
+            this.distances = distances;
         }
 
         public boolean enabled() { return enabled; }
         public VillageDistribution villages() { return villages; }
+        public Distances distances() { return distances; }
         public Policy global() { return global; }
         public Map<String, Policy> namespaces() { return namespaces; }
         public Map<String, Policy> structures() { return structures; }
+        public Gap gap(String id) { return gap(id, resolve(id).minGapBlocks()); }
+        public Gap gap(String id, int base) {
+            return new Gap(id, base, distances.sameIdGapBlocks.getOrDefault(id, 0),
+                    VillageDistributionGeometry.isDesertVillage(id) ? distances.desertVillageGapBlocks : 0);
+        }
         public Policy resolve(String id) {
             Policy exact = structures.get(id);
             if (exact != null) return exact;
@@ -114,6 +139,39 @@ public final class StructurePlacementConfig {
 
     public static Path configPath() { return PlatformPaths.configDir().resolve(FILE_NAME); }
 
+    private static int integer(JsonElement element, String name) {
+        if (element.isJsonPrimitive() && element.getAsJsonPrimitive().isNumber()) {
+            try { return element.getAsBigDecimal().intValueExact(); }
+            catch (ArithmeticException e) { throw new IllegalArgumentException(name + " must be an integer", e); }
+        }
+        throw new IllegalArgumentException(name + " must be an integer");
+    }
+
+    private static synchronized Distances readDistances() {
+        Path path = PlatformPaths.configDir().resolve(DISTANCES_FILE_NAME);
+        try {
+            if (Files.notExists(path)) {
+                atomicWrite(path, JSON.toJson(Distances.DEFAULT));
+                return Distances.DEFAULT;
+            }
+            JsonElement tree = JsonParser.parseString(Files.readString(path, StandardCharsets.UTF_8));
+            if (!tree.isJsonObject()) throw new IllegalArgumentException("Distances must be an object");
+            JsonObject root = tree.getAsJsonObject();
+            keys(root, Set.of("version", "desertVillageGapBlocks", "sameIdGapBlocks"), "distances");
+            Map<String,Integer> sameId = new TreeMap<>();
+            if (root.has("sameIdGapBlocks")) {
+                JsonElement entries = root.get("sameIdGapBlocks");
+                if (!entries.isJsonObject()) throw new IllegalArgumentException("sameIdGapBlocks must be an object");
+                entries.getAsJsonObject().entrySet().forEach(e -> sameId.put(e.getKey(), integer(e.getValue(), e.getKey())));
+            }
+            return new Distances(root.has("version") ? integer(root.get("version"), "version") : 1,
+                    root.has("desertVillageGapBlocks") ? integer(root.get("desertVillageGapBlocks"), "desertVillageGapBlocks")
+                            : Distances.DEFAULT.desertVillageGapBlocks, sameId);
+        } catch (IOException | JsonParseException | IllegalArgumentException e) {
+            throw new IllegalStateException("Invalid structure distances config: " + path + ": " + e.getMessage(), e);
+        }
+    }
+
     public static Document readDocument() throws IOException {
         Path path = configPath();
         if (!Files.exists(path)) return new Document();
@@ -127,7 +185,7 @@ public final class StructurePlacementConfig {
 
     public static Snapshot snapshot() {
         try {
-            return validate(readDocument());
+            return validate(readDocument(), readDistances());
         } catch (IOException | IllegalArgumentException e) {
             // A malformed rule must never silently disable distance protection.
             throw new IllegalStateException("Invalid structure placement config: " + configPath(), e);
@@ -190,7 +248,7 @@ public final class StructurePlacementConfig {
         var structures = new java.util.TreeSet<>(pinned.structures.keySet());
         structures.addAll(current.structures.keySet());
         for (String id : structures) effective.structures.put(id, distanceOverride(pinned.resolve(id), current.resolve(id)));
-        return validate(effective);
+        return validate(effective, current.distances);
     }
 
     private static Override distanceOverride(Policy terrain, Policy distance) {
@@ -226,6 +284,14 @@ public final class StructurePlacementConfig {
     }
 
     public static Snapshot validate(Document document) {
+        return validate(document, Distances.DEFAULT);
+    }
+
+    private static void checkStructureId(String id) {
+        if (!id.matches("[a-z0-9_.-]+:[a-z0-9_./-]+")) throw new IllegalArgumentException("Invalid structure ID: " + id);
+    }
+
+    public static Snapshot validate(Document document, Distances distances) {
         if (document == null || document.version != 1) throw new IllegalArgumentException("Unsupported structure config version");
         if (document.global == null || document.namespaces == null || document.structures == null)
             throw new IllegalArgumentException("global, namespaces and structures must be objects");
@@ -249,13 +315,13 @@ public final class StructurePlacementConfig {
         Map<String, Policy> structures = new TreeMap<>();
         for (var entry : effective.structures.entrySet()) {
             String id = entry.getKey();
-            if (!id.matches("[a-z0-9_.-]+:[a-z0-9_./-]+")) throw new IllegalArgumentException("Invalid structure ID: " + id);
+            checkStructureId(id);
             Policy parent = namespaces.getOrDefault(id.substring(0, id.indexOf(':')), global);
             Policy value = merge(parent, entry.getValue());
             validatePolicy(id, value);
             structures.put(id, value);
         }
-        return new Snapshot(effective.enabled, global, namespaces, structures, villages, JSON.toJson(effective));
+        return new Snapshot(effective.enabled, global, namespaces, structures, villages, JSON.toJson(effective), distances);
     }
 
     /**

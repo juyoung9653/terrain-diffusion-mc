@@ -9,6 +9,11 @@ import re
 import sys
 import threading
 
+if __package__:
+    from .run_tests import PURE_TESTS
+else:
+    from run_tests import PURE_TESTS
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 MOD = ROOT / "common/src/main/java/com/github/xandergos/terraindiffusionmc"
@@ -25,17 +30,14 @@ finally:
 # Drivers select files, toolchains and flags. If a driver changes, run it
 # uncached until its selection logic is reviewed. Hash UTF-8 with LF here.
 DRIVERS = {
-    "run_tests.py": "7e571ac1b52434d2edad5fb5c2340c245355a8e5749d757b8dff229dff569ede",
-    "run_village_tests.py": "fe72c72928979be651683b896a4a12510d13deb1eefb59472f07066900f713fe",
-    "run_height_cache_tests.py": "d9095e7129963e6995e3387c6693ffb6a8e8bbcddcd4f5a7f79d40823cb16e33",
-    "run_foundation_support_tests.py": "c5503229e68cd97198c3c45e606cb9da9abc5ca282cd606a3935d4e503b441f0",
+    "run_tests.py": "97304c04f32bc1d626e9670d04be2a217beafe8c069e04c41e1f0bc7fce72aba",
     "run_component_tests.py": "c36fd40175014dbccee83b99f97458d7963258da9de7d864eb22cf9950054d74",
-    "run_site_compatibility_tests.py": "3e15bfc4ab7a7d1a1545fa3f572e268a39439c6706ddb4c51b12cf941d5f5607",
+    "run_site_compatibility_tests.py": "dd5d16fd9a91f145de00f8ea0a338c8b2d46fd5b80c2f1c8fd9b213f570bab8a",
     "run_lush_ruins_tests.py": "01e79d60a78b80bb4dcf6a9159dbfcaa775cdc87145def75927f3304a81df098",
     "run_instance_structure_compat_tests.py": "0cf3729d993290be84f4701d95b99bab43f1fb5a95c6b077087120c41a55503c",
     "run_lush_ruins_data_tests.py": "b81e52a6512363bf924cd230dfbdd19118d13e02469bffca3f14679b81af5b02",
     "test_basic_villages.py": "5c7b00129caf9de70b2ce7ea45cc2070df20247aeab6abd3b4713143534ff510",
-    "test_config.py": "1014864b817286132d81986a45bbefb3a1b53e72637bed42171390de53a9fefa",
+    "test_config.py": "f2de5412f1a7ca865fcd98109b11c8faa500162a563c44e3fd469f15bd8d1bfe",
     "run_moss_tests.py": "444021ca7f4c5328b2f67ccbd31b06dc25a8532968d961a1bbcb3c71962cd685",
     "run_preflight_tests.py": "9a974b4b6f0e1888ea4a960a63315e3c3eed22c7e89f7139f10e277709db9b0b",
     "java_test_support.py": "9fd5c908e8d39b05607fcb16e3ee096d76d0b0f5307c4dee6d387379df8d713b",
@@ -45,14 +47,11 @@ DRIVERS = {
 
 # Java harness, production sources, required completion text(s).
 TESTS = {
-    "placement": ("PlacementGeometry", ["PlacementGeometry"], ["PlacementGeometryTest:", "assertions passed"]),
-    "village": ("VillageDistribution", ["PlacementGeometry", "VillageDistributionGeometry"],
-                ["VillageDistributionTest:", "assertions passed"]),
-    "height-cache": ("StructureHeightCache", ["StructureHeightCache"], ["PASS StructureHeightCacheTest"]),
-    "foundation-support": ("FoundationSupport", ["FoundationSupport"], ["FoundationSupportTest: PASS"]),
+    **PURE_TESTS,
     "component": ("ComponentGeometry", ["PlacementGeometry", "ComponentGeometry"],
                   ["ComponentGeometryTest:", "assertions passed"]),
-    "structure-site": ("StructureSiteCompatibility", ["StructureSiteCompatibility"], ["PASS: Better Ocean Monuments"]),
+    "structure-site": ("StructureSiteCompatibility", ["StructureSiteCompatibility", "TemplateGroundRules"],
+                       ["PASS: Better Ocean Monuments deep-water site compatibility and template ground rules"]),
     "lush-ruins": ("LushCaveRuinsCompatibility", ["LushCaveRuinsCompatibility"],
                    ["LushCaveRuinsCompatibilityTest: PASS", "LushCaveRuinsIntegrationTest: PASS"]),
     "instance-compat": ("InstanceStructureCompatibility", ["InstanceStructureCompatibility"],
@@ -101,6 +100,8 @@ def java_files(name, caches, streams):
     if name == "config":
         yield MOD / "platform/PlatformPaths.java"
         yield MOD / "config/StructurePlacementConfig.java"
+        yield MOD / "world/structure/PlacementGeometry.java"
+        yield MOD / "world/structure/VillageDistributionGeometry.java"
     if name in ("config", "moss", "lush-ruins-data"):
         # Use each driver's first-match ordering, not the newest artifact.
         gson = next((p for cache in caches for p in cache.glob(GSON)), None)
@@ -155,7 +156,9 @@ class Inventory:
         if name not in TESTS and name != "basic-villages":
             return None
         expected = [sys.executable, str(HERE / check.script)]
-        if name == "basic-villages":
+        if name in PURE_TESTS:
+            expected = [sys.executable, str(HERE / "run_tests.py"), name]
+        elif name == "basic-villages":
             expected = [sys.executable, "-m", "tools.structure_placement.test_basic_villages"]
         elif name == "preflight":
             expected.append(str(streams))

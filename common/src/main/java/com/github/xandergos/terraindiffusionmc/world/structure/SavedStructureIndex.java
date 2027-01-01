@@ -1,6 +1,7 @@
 package com.github.xandergos.terraindiffusionmc.world.structure;
 
 import com.github.xandergos.terraindiffusionmc.config.StructurePlacementConfig.Snapshot;
+import com.github.xandergos.terraindiffusionmc.world.structure.PlacementGeometry.Gap;
 import com.mojang.logging.LogUtils;
 import net.minecraft.nbt.*;
 import net.minecraft.nbt.visitors.CollectFields;
@@ -28,13 +29,19 @@ public final class SavedStructureIndex {
             new FieldSelector("Level", "Structures", CompoundTag.TYPE, "Starts")
     };
     private static final Map<Object, SavedStructureIndex> WORLDS = Collections.synchronizedMap(new WeakHashMap<>());
-    private record Entry(PlacementGeometry.Rect box, int gap) {}
+    private record Entry(PlacementGeometry.Rect box, Gap gap) {
+        boolean conflicts(PlacementGeometry.Rect candidate,Gap requested,boolean overlapOnly) {
+            return candidate.conflicts(box,overlapOnly ? 0 : requested.against(gap));
+        }
+    }
+    private final Snapshot config;
+    private SavedStructureIndex(Snapshot config) { this.config = config; }
     private final Map<Long, List<Entry>> cells = new HashMap<>();
     private final List<Entry> oversized = new ArrayList<>();
     private int count;
 
     public static void load(Object identity, Path worldRoot, Snapshot config) {
-        SavedStructureIndex index = new SavedStructureIndex();
+        SavedStructureIndex index = new SavedStructureIndex(config);
         Path regionDir = worldRoot.resolve("region");
         if (config.enabled() && Files.isDirectory(regionDir)) {
             try (var files = Files.newDirectoryStream(regionDir, "r.*.*.mca")) {
@@ -52,25 +59,28 @@ public final class SavedStructureIndex {
 
     public static int size(Object identity) { return required(identity).count; }
     public static boolean conflicts(Object identity, PlacementGeometry.Rect candidate, int gap) {
-        return conflicts(identity,candidate,gap,false);
+        return required(identity).conflicts(candidate,new Gap(gap),false);
+    }
+    public static boolean conflicts(Object identity, PlacementGeometry.Rect candidate, int gap, String structureId) {
+        var index = required(identity);
+        return index.conflicts(candidate,index.config.gap(structureId,gap),false);
     }
     /** Terrain influence must not overlap old structures; its rim does not add another edge gap. */
     public static boolean overlaps(Object identity,PlacementGeometry.Rect candidate) {
-        return conflicts(identity,candidate,0,true);
+        return required(identity).conflicts(candidate,new Gap(0),true);
     }
-    private static boolean conflicts(Object identity,PlacementGeometry.Rect candidate,int gap,boolean overlapOnly) {
-        SavedStructureIndex index = required(identity);
-        // Every entry is indexed with its own gap, and the query with its requested gap.
-        // This overfetches but the final Euclidean edge-distance predicate is exact.
-        var area = candidate.inflate(gap);
+    private boolean conflicts(PlacementGeometry.Rect candidate,Gap gap,boolean overlapOnly) {
+        // Entries cover their base floor. Additional pair floors are symmetric within
+        // this snapshot, so expand only the query for those (not every saved entry).
+        var area = candidate.inflate(gap.against(gap));
         for (int x = Math.floorDiv(area.minX(), 512); x <= Math.floorDiv(area.maxX(), 512); x++) {
             for (int z = Math.floorDiv(area.minZ(), 512); z <= Math.floorDiv(area.maxZ(), 512); z++) {
-                for (Entry entry : index.cells.getOrDefault(key(x,z), List.of())) {
-                    if (candidate.conflicts(entry.box, overlapOnly ? 0 : Math.max(gap,entry.gap))) return true;
+                for (Entry entry : cells.getOrDefault(key(x,z), List.of())) {
+                    if (entry.conflicts(candidate,gap,overlapOnly)) return true;
                 }
             }
         }
-        for (Entry entry : index.oversized) if (candidate.conflicts(entry.box,overlapOnly ? 0 : Math.max(gap,entry.gap))) return true;
+        for (Entry entry : oversized) if (entry.conflicts(candidate,gap,overlapOnly)) return true;
         return false;
     }
     public static void clear() { WORLDS.clear(); }
@@ -103,9 +113,8 @@ public final class SavedStructureIndex {
             if (box==null) throw new IOException("Saved structure has no component bounds: "+id);
             // Includes the largest vanilla terrain-adaptation bounding expansion.
             box=box.inflate(12);
-            int gap=config.resolve(id).minGapBlocks();
-            Entry entry=new Entry(box,gap);
-            var area=box.inflate(gap);
+            Entry entry=new Entry(box,config.gap(id));
+            var area=box.inflate(entry.gap.base());
             int minX=Math.floorDiv(area.minX(),512),maxX=Math.floorDiv(area.maxX(),512);
             int minZ=Math.floorDiv(area.minZ(),512),maxZ=Math.floorDiv(area.maxZ(),512);
             if ((long)(maxX-minX+1)*(maxZ-minZ+1)>4096) oversized.add(entry);

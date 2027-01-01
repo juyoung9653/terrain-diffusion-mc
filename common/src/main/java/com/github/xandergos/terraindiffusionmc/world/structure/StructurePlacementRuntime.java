@@ -104,7 +104,7 @@ public final class StructurePlacementRuntime {
                         selected.biomes()::contains,config.resolve(String.valueOf(registry.getKey(selected))),true,heights);
                 if (assembled==null) return null;
                 var footprint=descriptor(assembled);
-                if (SavedStructureIndex.conflicts(registry,footprint.bounds(),footprint.gap())
+                if (SavedStructureIndex.conflicts(registry,footprint.bounds(),footprint.gap(),String.valueOf(registry.getKey(selected)))
                         || SavedStructureIndex.overlaps(registry,footprint.influence())) {
                     count(String.valueOf(registry.getKey(selected)),"preflight saved footprint conflict");
                     return null;
@@ -121,7 +121,7 @@ public final class StructurePlacementRuntime {
             diagnostic(id,"preflight reproduction mismatch; rejected");
             return StructureStart.INVALID_START;
         }
-        if (SavedStructureIndex.conflicts(registry,actual.bounds(),reservation.candidate().gap())
+        if (SavedStructureIndex.conflicts(registry,actual.bounds(),reservation.candidate().gap(),id)
                 || SavedStructureIndex.overlaps(registry,actual.influence())) {
             diagnostic(id,"saved structure footprint conflicts with accepted bounds; rejected");
             return StructureStart.INVALID_START;

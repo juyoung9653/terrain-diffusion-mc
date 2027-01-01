@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import json
 import os
@@ -16,16 +17,20 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 from probe_suite import exclusive_lock, is_link
+from structure_placement.prepare_controlled_beach_fixture import NBT_FIELDS
 
 DIRECTORIES = ("mods", "config", "defaultconfigs", "terrain-diffusion-models")
 CONTROLS = ("server.properties", "eula.txt")
 OPTIONAL_CONTROLS = ("village-census-only.txt", "require-ecology-scale1.txt",
                      "reverse-order.txt", "repeat-native.txt", "verify-support.txt",
                      "verify-well-support.txt", "verify-structure-sites.txt", "verify-structure-repairs.txt")
-METADATA = ("level.dat", "data/terrain_diffusion_world_settings.dat",
-            "data/terrain_diffusion_natural_rivers.dat",
-            "data/terrain_diffusion_streams_exact_v1.txt",
-            "data/terrain_diffusion_hybrid_aquatic.properties")
+WORLD_SETTINGS = "data/terrain_diffusion_world_settings.dat"
+NATURAL_RIVERS = "data/terrain_diffusion_natural_rivers.dat"
+STREAMS_EXACT = "data/terrain_diffusion_streams_exact_v1.txt"
+OROGENY = "data/terrain_diffusion_orogeny_rivers.dat"
+RIVER_MARKERS = (NATURAL_RIVERS, STREAMS_EXACT, OROGENY)
+METADATA = ("level.dat", WORLD_SETTINGS, *RIVER_MARKERS, "data/terrain_diffusion_hybrid_aquatic.properties")
+STREAMS_JAR = re.compile(r"streams[-_ ]*reflowing.*\.jar\Z", re.I)
 WORLD_DATAPACKS = "datapacks"
 MANIFEST = "input-manifest.json"
 ARCHIVED_MODEL_INPUTS = "archived-model-inputs.json"
@@ -99,13 +104,19 @@ def _atomic_bytes(data: bytes, target: Path) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def _source_files(source: Path) -> dict[str, Path]:
+def _source_files(source: Path, *, fresh_orogeny: bool = False) -> dict[str, Path]:
     files: dict[str, Path] = {}
     for folder in DIRECTORIES:
         directory = source / folder
         if is_link(directory) or not directory.is_dir():
             raise ValueError(f"missing or linked source directory: {directory}")
         for path in _walk_files(directory):
+            if fresh_orogeny:
+                if folder == "mods" and STREAMS_JAR.search(path.name):
+                    continue
+                if folder in ("config", "defaultconfigs") and any(
+                        part.lower().startswith(("streamsreflowing", "reflowing")) for part in path.relative_to(directory).parts):
+                    continue
             files[path.relative_to(source).as_posix()] = path
     for name in CONTROLS:
         path = source / name
@@ -141,6 +152,8 @@ def _source_files(source: Path) -> dict[str, Path]:
     if not (world / "level.dat").is_file():
         raise ValueError("source fixture requires world/level.dat")
     for name in METADATA:
+        if fresh_orogeny and name in RIVER_MARKERS:
+            continue
         path = world / name
         _real_components(path, source)
         if path.exists():
@@ -154,6 +167,8 @@ def _source_files(source: Path) -> dict[str, Path]:
             raise ValueError(f"invalid world datapacks: {datapacks}")
         for path in _walk_files(datapacks):
             files[path.relative_to(source).as_posix()] = path
+    if fresh_orogeny:
+        return files
     river_cache = world / "streamsreflowing"
     _real_components(river_cache, source)
     if river_cache.exists():
@@ -162,6 +177,48 @@ def _source_files(source: Path) -> dict[str, Path]:
         for path in _walk_files(river_cache):
             files[path.relative_to(source).as_posix()] = path
     return files
+
+
+def _fresh_level(files: dict[str, Path]) -> tuple[bytes, dict[str, object]]:
+    """Edit only the in-memory copy. Leave world gen settings and the TD scale pin intact."""
+    if f"world/{WORLD_SETTINGS}" not in files:
+        raise ValueError("--fresh-orogeny requires TD world settings")
+    original = files.pop("world/level.dat").read_bytes()
+    raw = gzip.decompress(original)
+    fields = NBT_FIELDS(raw)
+    settings = NBT_FIELDS(gzip.decompress(files[f"world/{WORLD_SETTINGS}"].read_bytes()))
+    try:
+        seed = fields["Data", "WorldGenSettings", "seed"][3]
+        features = fields["Data", "WorldGenSettings", "generate_features"][3]
+        kind, start, end, _ = fields["Data", "initialized"]
+        explicit = settings["data", "explicit_scale"][3]
+    except KeyError as exc:
+        raise ValueError(f"missing TD fixture metadata: {exc}") from exc
+    scale = settings.get(("data", "scale"), (0, 0, 0, 2))[3]
+    if kind != 1 or features != 1 or not explicit or not isinstance(seed, int) or not isinstance(scale, int) or scale < 1:
+        raise ValueError("--fresh-orogeny requires a seeded structure world with explicit TD scale")
+    raw = raw[:start] + b"\0" + raw[end:]
+    if ("Data", "Player") in fields:
+        _, start, end, _ = fields["Data", "Player"]
+        header = b"\x0a\x00\x06Player"
+        if raw[start-len(header):start] != header:
+            raise ValueError("unexpected Player tag")
+        raw = raw[:start-len(header)] + raw[end:]
+    return gzip.compress(raw, mtime=0), {"freshOrogeny": True, "orogenyVersion": 6,
+            "seed": seed, "scale": scale, "sourceLevelSha256": hashlib.sha256(original).hexdigest(),
+            "riverCachePolicy": "fresh", "preparedFreshChunks": True}
+
+
+def _legacy_enabled(files: dict[str, Path]) -> bool:
+    if f"world/{STREAMS_EXACT}" in files:
+        return True
+    marker = files.get(f"world/{NATURAL_RIVERS}")
+    if marker is None:
+        return False
+    enabled = NBT_FIELDS(gzip.decompress(marker.read_bytes())).get(("data", "enabled"))
+    if not enabled or enabled[0] != 1 or enabled[3] not in (0, 1):
+        raise ValueError("invalid natural river enabled marker")
+    return bool(enabled[3])
 
 
 def _streams_runtime(source: Path) -> tuple[dict[str, object], str]:
@@ -215,7 +272,8 @@ def _check_target(target: Path, expected: set[str]) -> None:
 
 
 def prepare(source: Path, target: Path, *, center: str | None = None,
-            radius: int | None = None, family_name: str = "structure-density", root: Path = ROOT) -> dict[str, object]:
+            radius: int | None = None, family_name: str = "structure-density", root: Path = ROOT,
+            fresh_orogeny: bool = False) -> dict[str, object]:
     started = time.monotonic()
     root = Path(os.path.abspath(root))
     source = Path(os.path.abspath(source))
@@ -223,6 +281,8 @@ def prepare(source: Path, target: Path, *, center: str | None = None,
     build = root / "build"
     if family_name not in ("structure-density", "streams-probe"):
         raise ValueError("unsupported fixture family")
+    if fresh_orogeny and family_name != "structure-density":
+        raise ValueError("--fresh-orogeny is only valid for structure-density")
     family = build / family_name
     if not source.is_relative_to(build) or source == build:
         raise ValueError(f"source must be a dedicated workspace fixture under {build}")
@@ -247,13 +307,24 @@ def prepare(source: Path, target: Path, *, center: str | None = None,
         source_manifest_sha256: str | None = None
         if family_name == "streams-probe":
             streams_runtime, source_manifest_sha256 = _streams_runtime(source)
-        files = _source_files(source)
+        files = _source_files(source, fresh_orogeny=fresh_orogeny)
         # Match the probe's own defaults when no explicit controls are supplied.
         generated = {
             "density-center.txt": (center or "0,0").encode("ascii") + b"\n",
             "density-radius.txt": str(radius or 96).encode("ascii") + b"\n",
         }
         if family_name == "streams-probe": generated = {}
+        orogeny_metadata = {}
+        if fresh_orogeny:
+            generated["world/level.dat"], orogeny_metadata = _fresh_level(files)
+            generated["require-orogeny-v6.txt"] = b"6\n"
+        else:
+            streams = any(name.startswith("mods/") and STREAMS_JAR.search(path.name) for name, path in files.items())
+            if f"world/{OROGENY}" in files and (streams or family_name == "streams-probe" or _legacy_enabled(files)):
+                raise ValueError("Orogeny marker conflicts with StreamsReflowing; use a matching replay source")
+            if family_name == "structure-density" and not streams and _legacy_enabled(files):
+                raise ValueError("Legacy river marker requires StreamsReflowing, but its JAR is absent. "
+                                 "Restore the matching JAR for replay or use --fresh-orogeny for a new density world.")
         for name in (() if family_name == "streams-probe" else ("density-center.txt", "density-radius.txt")):
             path = source / name
             _real_components(path, source)
@@ -302,6 +373,7 @@ def prepare(source: Path, target: Path, *, center: str | None = None,
         manifest = {"version": 1, "cacheMode": cache_mode,
                     "source": source.relative_to(root).as_posix(),
                     "sha256": dict(sorted(source_hashes.items()))}
+        manifest.update(orogeny_metadata)
         if streams_runtime is not None:
             manifest.update(streams_runtime)
             manifest["sourceManifestSha256"] = source_manifest_sha256
@@ -324,9 +396,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--center", help="density center X,Z (default source control or 0,0)")
     parser.add_argument("--radius", type=int, help="density radius (default source control or 96)")
     parser.add_argument("--family", choices=("structure-density", "streams-probe"), default="structure-density")
+    parser.add_argument("--fresh-orogeny", action="store_true",
+                        help="create a new structure-density world with native Orogeny v6 and no Streams inputs")
     args = parser.parse_args(argv)
     try:
-        print(json.dumps(prepare(args.source, args.target, center=args.center, radius=args.radius, family_name=args.family)))
+        print(json.dumps(prepare(args.source, args.target, center=args.center, radius=args.radius,
+                                 family_name=args.family, fresh_orogeny=args.fresh_orogeny)))
         return 0
     except (ValueError, OSError, RuntimeError) as exc:
         parser.error(str(exc))

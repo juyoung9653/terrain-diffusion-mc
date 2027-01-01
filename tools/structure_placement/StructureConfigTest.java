@@ -92,12 +92,49 @@ public final class StructureConfigTest {
         Object registry = new Object(); Path world = root.resolve("world");
         StructurePlacementConfig.bindWorld(registry, world);
         String originalPin = Files.readString(world.resolve("data/td-structure-placement.json"));
+        Path distances=root.resolve("config/terrain-diffusion-structure-distances.json");
+        String defaults=Files.readString(distances);
+        var initialRules=StructurePlacementConfig.snapshotFor(registry);
+        String desert="minecraft:village_desert", otherDesert="mmv:desert_village";
+        check(defaults.contains("sameIdGapBlocks") && defaults.contains("desertVillageGapBlocks")
+                && initialRules.gap(desert).against(initialRules.gap(otherDesert))==1000,"generated distance defaults");
+        check(!originalPin.contains("sameIdGapBlocks"),"pair distances are not terrain settings");
+        String custom="""
+                {"version":1,"desertVillageGapBlocks":650,"sameIdGapBlocks":{
+                    "minecraft:village_desert":1500,"test:house":4096,"other:house":1}}
+                """;
+        Files.writeString(distances,custom);
+        var parallel=new Object(); StructurePlacementConfig.bindWorld(parallel,root.resolve("parallel"));
+        var parallelRules=StructurePlacementConfig.snapshotFor(parallel);
+        check(parallelRules.gap(desert).against(parallelRules.gap(otherDesert))==650,"custom desert group");
+        check(parallelRules.gap(desert).against(parallelRules.gap(desert))==1500,"stronger same-ID rule");
+        check(parallelRules.gap("test:house").against(parallelRules.gap("test:house"))==4096,"non-village same-ID rule");
+        check(parallelRules.gap("other:house").against(parallelRules.gap("other:house"))==120,"base floor preserved");
+        check(parallelRules.gap("test:house").against(parallelRules.gap("other:house"))==500,"different IDs retain policy gap");
+        check(initialRules.gap(desert).against(initialRules.gap(desert))==1000,"live worlds have independent rules");
+        try { parallelRules.distances().sameIdGapBlocks().clear(); throw new AssertionError("mutable pair rules"); }
+        catch (UnsupportedOperationException expected) { }
         check(StructurePlacementConfig.snapshotFor(registry).global().minGapBlocks() == 120, "initial binding");
         d.global.minGapBlocks = 300; StructurePlacementConfig.save(d);
         check(StructurePlacementConfig.snapshotFor(registry).global().minGapBlocks() == 120, "live world pinned");
         StructurePlacementConfig.unbindWorld(registry);
         Object restartedRegistry = new Object();
         StructurePlacementConfig.bindWorld(restartedRegistry, world);
+        check(StructurePlacementConfig.snapshotFor(restartedRegistry).distances().equals(parallelRules.distances()),
+                "old world picks up new distance file on restart");
+        check(custom.equals(Files.readString(distances)),"main settings save leaves pair file unchanged");
+        for (String invalid : new String[]{"{broken", "[]", "{\"version\":2}", "{\"typo\":100}",
+                "{\"desertVillageGapBlocks\":-1}", "{\"sameIdGapBlocks\":null}", "{\"sameIdGapBlocks\":{\"bad\":123}}",
+                "{\"sameIdGapBlocks\":{\"a:b\":4097}}", "{\"sameIdGapBlocks\":{\"a:b\":1.5}}",
+                "{\"sameIdGapBlocks\":{\"a:b\":\"500\"}}", "{\"sameIdGapBlocks\":{\"a:b\":null}}"}) {
+            Files.writeString(distances,invalid);
+            try { StructurePlacementConfig.snapshot(); throw new AssertionError("Bad distances accepted: "+invalid); }
+            catch (IllegalStateException expected) { }
+            check(invalid.equals(Files.readString(distances)),"invalid distances must not be overwritten");
+        }
+        Files.delete(distances);
+        check(StructurePlacementConfig.snapshot().distances().equals(initialRules.distances())
+                && defaults.equals(Files.readString(distances)),"deleted distance file regenerated");
         check(StructurePlacementConfig.snapshotFor(restartedRegistry).global().minGapBlocks() == 300, "restart refreshes distance");
         var terrainBefore = StructurePlacementConfig.snapshotFor(restartedRegistry).resolve("new_mod:house");
         d.global.maxCutBlocks = 7;

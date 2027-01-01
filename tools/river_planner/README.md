@@ -1,7 +1,7 @@
 # Finite river preview
 
-The active integration direction is [native Streams with TD terrain](../streams_probe/README.md).
-This standalone experiment remains available to preserve existing preview worlds.
+기존 미리보기 월드를 보존하기 위한 실험 기록입니다. 현재 새 월드의 강은 [Orogeny](../orogeny/README.md)를 참고하세요.
+미리보기 월드를 복사할 때는 저장된 지형 계산 파일도 함께 보관하세요.
 
 ### Offline watershed tools
 
@@ -14,7 +14,7 @@ All output paths below are outside the input world. These programs run without M
 
 Opt-in experimental river generation for a **new Terrain Diffusion Overworld**.
 This is a bounded basin preview, not yet a river system for the entire infinite
-world. Normal worlds keep the existing terrain and Streams behavior.
+world. Only preview worlds use these settings.
 
 ## Generation contract
 

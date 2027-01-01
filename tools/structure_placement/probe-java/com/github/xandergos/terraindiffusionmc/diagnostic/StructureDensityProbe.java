@@ -6,6 +6,7 @@ import com.github.xandergos.terraindiffusionmc.pipeline.WorldPipelineModelConfig
 import com.github.xandergos.terraindiffusionmc.infinitetensor.FloatTensor;
 import com.github.xandergos.terraindiffusionmc.world.geology.RiverChannelData;
 import com.github.xandergos.terraindiffusionmc.world.geology.UndergroundRivers;
+import com.github.xandergos.terraindiffusionmc.world.river.WorldOrogenyRiverState;
 import com.github.xandergos.terraindiffusionmc.world.AsyncStructureLocate;
 import com.github.xandergos.terraindiffusionmc.world.structure.StructureHeightCache;
 import com.github.xandergos.terraindiffusionmc.world.structure.StructurePlacementRuntime;
@@ -74,7 +75,15 @@ public final class StructureDensityProbe {
             report.put("terrainMode",TerrainReplayStore.mode());
             int densityPrefetch=DensityProbeTelemetry.prefetch(System.getProperty("td.densityPrefetch"));
             report.put("savedIndexChecks",SavedStructureIndexChecks.run(server.getServerDirectory()));
+            report.put("templateGroundChecks",TemplateGroundChecks.run());
             var level=server.overworld();
+            boolean orogenyEnabled=WorldOrogenyRiverState.enabled(level);
+            var orogenySettings=WorldOrogenyRiverState.settings();
+            int orogenyVersion=orogenyEnabled && orogenySettings!=null ? orogenySettings.version() : 0;
+            boolean requireOrogeny=Files.exists(server.getServerDirectory().resolve("require-orogeny-v6.txt"));
+            report.put("orogeny",Map.of("enabled",orogenyEnabled,"version",orogenyVersion,"required",requireOrogeny));
+            if(requireOrogeny && (!orogenyEnabled || orogenyVersion!=6))
+                throw new AssertionError("Fresh density fixture requires native Orogeny v6: "+report.get("orogeny"));
             var source=level.getChunkSource().getGenerator().getBiomeSource();
             if(source instanceof com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSource td) {
                 var terralith=td.getClass().getDeclaredField("terralith");
@@ -161,6 +170,7 @@ public final class StructureDensityProbe {
             report.put("seed",level.getSeed());report.put("radiusChunks",radius);
             report.put("centerChunk",List.of(centerX,centerZ));
             report.put("policy",config.document());
+            report.put("structureDistances",config.distances());
             Map<String,String> types=new TreeMap<>();
             Map<String,List<String>> villageBiomes=new TreeMap<>();
             for(var structure:registry) {
@@ -220,7 +230,8 @@ public final class StructureDensityProbe {
                 for(var start:chunk.getAllStarts().values()) if(start.isValid()) {
                     String id=registry.getKey(start.getStructure()).toString();
                     for(var prior:actual) {
-                        int gap=Math.max(config.resolve(id).minGapBlocks(),config.resolve(registry.getKey(prior.getStructure()).toString()).minGapBlocks());
+                        String priorId=registry.getKey(prior.getStructure()).toString();
+                        int gap=config.gap(id).against(config.gap(priorId));
                         if(StructureTerrain.rect(start.getBoundingBox()).conflicts(StructureTerrain.rect(prior.getBoundingBox()),gap))
                             throw new AssertionError("Gap violated: "+start.getChunkPos()+" / "+prior.getChunkPos());
                     }
@@ -261,7 +272,7 @@ public final class StructureDensityProbe {
             if (Boolean.getBoolean("td.density.choiceTrace")
                     || Files.exists(server.getServerDirectory().resolve("trace-village-choices.txt"))) {
                 report.put("unifiedVillageChoiceCache",villageChoiceCache(registry));
-                report.put("beachReservationRivals",beachReservationRivals(level.getSeed(),registry));
+                report.put("beachReservationRivals",beachReservationRivals(registry));
             }
             report.put("villages",villages);
             if(undergroundAudit) {
@@ -972,7 +983,7 @@ public final class StructureDensityProbe {
      * descriptors already cached by native reservation arbitration; it never
      * calls winner, preflight, assembly, chunk access, or terrain inference.
      */
-    private static List<Map<String,Object>> beachReservationRivals(long seed,
+    private static List<Map<String,Object>> beachReservationRivals(
             net.minecraft.core.Registry<net.minecraft.world.level.levelgen.structure.Structure> registry)
             throws ReflectiveOperationException {
         var plannersField=StructurePlacementRuntime.class.getDeclaredField("PLANNERS");
@@ -986,12 +997,12 @@ public final class StructureDensityProbe {
                 for(CachedDescriptor beach:selectedBeachChoices(planner,registry)) {
                     Object beachPlan=plans.get(beach.set());
                     if(beachPlan==null) continue;
-                    var target=viable(seed,beachPlan,beach);
+                    var target=viable(planner,beachPlan,beach);
                     List<Map<String,Object>> rivals=new ArrayList<>();
                     for(CachedDescriptor rival:cached) {
                         Object rivalPlan=plans.get(rival.set());
-                        if(rivalPlan==null || !withinWinnerRange(beachPlan,rivalPlan,beach.owner(),rival.owner())) continue;
-                        var contender=viable(seed,rivalPlan,rival);
+                        if(rivalPlan==null || !withinWinnerRange(beachPlan,rivalPlan,beach.owner(),rival.owner(),target.gap())) continue;
+                        var contender=viable(planner,rivalPlan,rival);
                         if(contender.defeats(target)) rivals.add(Map.of(
                                 "set",rival.set(),"owner",List.of(rival.owner().x,rival.owner().z),
                                 "structure",String.valueOf(registry.getKey(rival.descriptor().structure())),
@@ -1055,24 +1066,23 @@ public final class StructureDensityProbe {
         return List.copyOf(result);
     }
     /** Same bounded-origin radius used by StructureReservations.winner. */
-    private static boolean withinWinnerRange(Object own,Object other,ChunkPos owner,ChunkPos origin)
+    private static boolean withinWinnerRange(Object own,Object other,ChunkPos owner,ChunkPos origin,
+            com.github.xandergos.terraindiffusionmc.world.structure.PlacementGeometry.Gap selected)
             throws ReflectiveOperationException {
         int ownRadius=(Integer)accessor(own,"radius"),otherRadius=(Integer)accessor(other,"radius");
-        int ownGap=(Integer)accessor(own,"gap"),otherGap=(Integer)accessor(other,"gap");
-        int range=(Math.max(ownRadius,136)+Math.max(otherRadius,136)+Math.max(ownGap,otherGap)+31)/16;
+        var searchGap=other.getClass().getDeclaredMethod("searchGap",selected.getClass());
+        searchGap.setAccessible(true);
+        int gap=(Integer)searchGap.invoke(other,selected);
+        int range=(Math.max(ownRadius,136)+Math.max(otherRadius,136)+gap+31)/16;
         return Math.abs((long)origin.x-owner.x)<=range && Math.abs((long)origin.z-owner.z)<=range;
     }
 
     private static com.github.xandergos.terraindiffusionmc.world.structure.PlacementGeometry.Viable viable(
-            long seed,Object plan,CachedDescriptor cached) throws ReflectiveOperationException {
-        var descriptor=cached.descriptor();
-        int tier=!descriptor.conservative() && descriptor.surface()?0:1;
-        var candidate=new com.github.xandergos.terraindiffusionmc.world.structure.PlacementGeometry.Candidate(
-                cached.set(),cached.owner().x,cached.owner().z,(Integer)accessor(plan,"radius"),descriptor.gap(),
-                com.github.xandergos.terraindiffusionmc.world.structure.PlacementGeometry.priority(
-                        seed,cached.set(),cached.owner().x,cached.owner().z),tier);
-        return new com.github.xandergos.terraindiffusionmc.world.structure.PlacementGeometry.Viable(
-                candidate,descriptor.bounds(),descriptor.influence());
+            Object planner,Object plan,CachedDescriptor cached) throws ReflectiveOperationException {
+        var method=planner.getClass().getDeclaredMethod("viable",plan.getClass(),ChunkPos.class,cached.descriptor().getClass());
+        method.setAccessible(true);
+        return (com.github.xandergos.terraindiffusionmc.world.structure.PlacementGeometry.Viable)
+                method.invoke(planner,plan,cached.owner(),cached.descriptor());
     }
 
     private static Map<String,Object> verifySupport(MinecraftServer server,StructureStart start,boolean wellSupport) throws Exception {
@@ -1177,11 +1187,8 @@ public final class StructureDensityProbe {
         boolean accepted=baselineFirst.cases().stream().anyMatch(result -> result.plan()!=null);
         boolean rejected=baselineFirst.cases().stream().anyMatch(result -> result.plan()==null);
         if(!accepted || !rejected) throw new AssertionError("Height-cache audit needs accepted and rejected plans");
-        if(sharedFirst.cache().hits()<=0 || sharedSecond.cache().hits()<=0)
-            throw new AssertionError("Shared height cache produced no cross-plan hits");
-        if(sharedFirst.cache().nativeHeightCalls()>=baselineFirst.cache().nativeHeightCalls()
-                || sharedSecond.cache().nativeHeightCalls()>=baselineSecond.cache().nativeHeightCalls())
-            throw new AssertionError("Shared height cache did not reduce native height calls");
+        assertHeightSavings(baselineFirst.cache(),sharedFirst.cache());
+        assertHeightSavings(baselineSecond.cache(),sharedSecond.cache());
         var inferenceAfter=inferenceCounters();
         Map<String,Object> inference=heightInferenceDelta(inferenceBefore,inferenceAfter);
         boolean contaminated=Boolean.TRUE.equals(inference.get("contaminated"));
@@ -1218,6 +1225,18 @@ public final class StructureDensityProbe {
         long endedCpu=currentThreadCpuNanos();
         return new HeightSequence(name,List.copyOf(results),cache.snapshot(),System.nanoTime()-wall,
                 cpu<0 || endedCpu<0 ? -1 : endedCpu-cpu);
+    }
+
+    private static void assertHeightSavings(StructureHeightCache.Snapshot baseline,StructureHeightCache.Snapshot shared) {
+        // Each miss computes one height pair, directly via the column sampler or via two native calls.
+        if(shared.hits()+shared.misses()!=baseline.hits()+baseline.misses())
+            throw new AssertionError("Height-cache lookup count changed");
+        if(shared.hits()<=0 || shared.misses()>=baseline.misses())
+            throw new AssertionError("Shared height cache did not reduce recomputed height pairs");
+        if(shared.nativeHeightCalls()>baseline.nativeHeightCalls())
+            throw new AssertionError("Shared height cache increased native height calls");
+        if(baseline.nativeHeightCalls()==2L*baseline.misses() && shared.nativeHeightCalls()==baseline.nativeHeightCalls())
+            throw new AssertionError("Shared height cache did not reduce native height calls on native-only path");
     }
 
     private static void assertHeightParity(HeightSequence baseline,HeightSequence shared) {

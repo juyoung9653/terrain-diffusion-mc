@@ -19,7 +19,9 @@ def main():
     with tempfile.TemporaryDirectory(prefix="grade-bounds-", dir=ROOT / "build") as tmp:
         cp = os.pathsep.join(map(str, [tmp, ROOT / "neoforge/build/classes/java/main",
                                       ROOT / "common/build/classes/java/main", runtimes[0], *libraries]))
-        run([java_bin() / "javac", "--release", "21", "-proc:none", "-encoding", "UTF-8",
+        # The merged NeoForge JAR contains both classes and sources. Only
+        # recompile the explicit inputs, not NeoForge's embedded source tree.
+        run([java_bin() / "javac", "--release", "21", "-proc:none", "-sourcepath", tmp, "-encoding", "UTF-8",
              "-cp", cp, "-d", tmp, *(STRUCTURE / (name + ".java") for name in sources),
              HERE / "GradeBoundsTest.java"])
         run([java_bin() / "java", "-Xms256m", "-Xmx256m", "-cp", cp,

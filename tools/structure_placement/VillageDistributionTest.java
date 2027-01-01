@@ -50,6 +50,12 @@ public final class VillageDistributionTest {
             }
         }
         candidateCoverage();
+        for (String id:new String[]{"minecraft:village_desert","terrain-diffusion-mc:basic_village_desert",
+                "mmv:desert_village","terralith:fortified_desert_village","terralith:village/desert"})
+            check(VillageDistributionGeometry.isDesertVillage(id),"living desert member: "+id);
+        for (String id:new String[]{"minecraft:village_plains","desert:village_taiga","minecraft:desert_pyramid",
+                "cataclysm:desert_occupied_village","custom:deserted_village",VillageDistributionGeometry.SET_ID})
+            check(!VillageDistributionGeometry.isDesertVillage(id),"not a living desert member: "+id);
         for (String id:new String[]{"minecraft:village_plains","mmv:forest_village","t_and_t:village_savanna",
                 "terralith:village/desert","terrain-diffusion-mc:basic_village_taiga"})
             check(VillageDistributionGeometry.isVillage(id,false),"all known living village shapes are suppressed natively");

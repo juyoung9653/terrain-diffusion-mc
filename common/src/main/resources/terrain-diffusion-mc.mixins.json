@@ -22,6 +22,7 @@
     "PoolElementPieceAccess",
     "SinglePoolTemplateAccess",
     "ChapelTemplatePlacementMixin",
+    "TemplateGroundMixin",
     "StructureTemplatePaletteAccess",
     "ListPoolElementsAccess",
     "StructureTerrainSurfaceMixin",

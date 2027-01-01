@@ -1,5 +1,9 @@
 # Full-modpack chunk generation diagnosis
 
+[공통 검사 절차](../../docs/validation.md) · [습지 조사](#wetland-spatial-audit) · [과거 성능 측정](../../docs/history.md#청크-생성)
+
+아래 `--fresh-streams-3` 예시는 3판을 사용한 이전 측정을 조회할 때만 적용됩니다. 현재 내장 강을 쓰는 월드는 원래 설정을 따릅니다.
+
 ## 이전 측정 확인
 
 현재 설치본과 같은 입력으로 끝낸 측정이 있으면 게임을 다시 켜지 않습니다.
@@ -322,208 +326,7 @@ are supplied on restart, they must match the first-run process metadata.
 The diagnostic mod is compiled separately with the existing production-library
 classpath; it is never added to the release TD JAR or the player's mods folder.
 
-## Verified October 27 findings
-
-### October 28 Streams-only ablation
-
-`build/chunk-profile/no-streams-abba/summary.json` records fresh
-FP32/FP16/FP16/FP32 runs with 287 mod JARs, shaders off, scale 1, and the same
-installed TD and diagnostic JARs. Only Streams and its required copied-world
-markers were excluded as described above. Source inputs, fresh world metadata,
-initial outer cache key sets and region order matched. Both phase boundaries had
-TD active/queued zero; Streams trace counts remained zero. All four processes and
-receipts succeeded and preserved source-world metadata.
-
-| 64 requested FULL chunks | FP32 seconds (two runs) | FP16 seconds (two runs) | Mean elapsed reduction |
-| --- | --- | --- | --- |
-| Woodland | 22.925, 18.241 | 17.843, 17.854 | 13.3% |
-| Distant ocean | 22.402, 24.692 | 18.747, 17.988 | 22.0% |
-
-For the combined 128 requests, mean elapsed fell 44.130 to 36.216 seconds
-(17.9% shorter), or 2.901 to 3.534 requested chunks/second (21.9% more). These
-are two trials per precision in these regions. Woodland FP32 variation is large;
-do not generalize its mean uplift. Model-call counts matched (11 decoder calls
-in woodland, 103 in ocean), while decoder means dropped roughly 86–89 to
-49–52 ms. The ocean decoder-time saving closely tracks its elapsed reduction;
-the larger woodland difference cannot be attributed entirely to eleven calls.
-
-The earlier same-TD-artifact Streams-enabled FP16 ocean phase took 62.520 seconds
-and executed 423 decoder calls, versus 17.988–18.747 seconds and 103 calls without
-Streams. It is a separate integration run with different warmed river state,
-not an interleaved Streams-on/off speedup guarantee. Its decoder-window telemetry
-shows only 12 of 423 publications were exact-key recomputations: most extra work
-was new coverage, so increasing cache capacity alone cannot remove that cost.
-Native trace domains span about 4097 blocks per side. Reducing this wide-area
-planning workload requires examining required versus speculative work and the
-sampling design; preserve river correctness when changing either.
-
-### Earlier full-pack profile
-
-The shaders-off full-pack run, 288 active JARs and scale 1, completed both phases
-with empty initial inference queues. See
-[`analysis.json`](../../build/chunk-profile/fullpack-oct27-shaders-off/analysis.json)
-and the adjacent raw receipt. The 64 woodland requests took 26.12 seconds; the
-64 distant ocean requests took 81.56 seconds. Both include neighboring generation
-dependencies and are not throughput benchmarks.
-
-The distant phase spent 68.17 host-observed seconds in ONNX calls (decoder
-42.07, base 26.10), while Streams sampler stacks repeatedly awaited TD ground
-and complete biome tiles. The woodland phase also exposed substantial TD
-structure-preflight CPU work: `StructureTerrain.plan` via village reservation
-assembly repeatedly invokes native height/density sampling. C2ME thread names
-identify the executor, not the responsible mod. Inspect the task stack before
-attributing this cost to C2ME or Streams.
-
-The distant phase had 411 tile evictions before shutdown. This is real planning
-cache pressure, but neither that count nor the miss count proves pathological
-recomputation. Establish matched cache-policy evidence before changing capacity.
-
-## Structure sampling scope comparison
-
-After checkpoint `36bd42e`, `StructurePlacementRuntime.assemble` scopes only
-`StructureTerrain.plan` with the existing provider sampling cursor. Native height,
-water and material checks still run. The fast path applies to legacy sampling,
-including the tested scale-1 fast-ground profile; nonlegacy sampling falls back.
-
-Four fresh full-pack clones ran in baseline/changed/changed/baseline order with
-shaders off, scale 1, the same seed, 288 mod JARs, region order, prefetch 8 and
-diagnostic JAR. Input manifests differ only in the TD JAR; both phases began with
-idle inference queues. The installed JAR matched the checkpoint build exactly.
-
-| Requested region (64 FULL chunks) | Baseline seconds | Changed seconds | Mean elapsed change |
-| --- | --- | --- | --- |
-| Woodland | 26.51, 25.76 | 23.92, 24.34 | 26.14 to 24.13 s; 7.7% shorter |
-| Distant ocean | 78.49, 78.52 | 77.47, 81.32 | 78.51 to 79.39 s; 1.1% longer |
-
-Woodland provider cache-hit lookups fell from a mean 355.62 million to 65.59
-million (81.6% fewer), confirming the intended reduction in repeated lookups.
-These are two trials per build, not a general throughput guarantee. Startup and
-phase boundaries can warm caches differently even with empty queues; differing
-ONNX call counts do not establish an inference optimization. The ocean phase
-shows no consistent benefit.
-
-See [`comparison.json`](../../build/chunk-profile/optimization/comparison.json)
-and its four linked run names for raw receipts and counters. The saved woodland
-center columns have identical natural-ground elevations in both pairs. Canopy,
-vegetation and some material placements vary even between unmodified runs, so
-these results do not establish block-for-block world equivalence; see
-[`saved-column-parity.json`](../../build/chunk-profile/optimization/saved-column-parity.json).
-
-The separate full native density/support run
-[`structure-binding-verified`](../../build/structure-density/structure-binding-verified/world/density-audit.json)
-exited successfully with a fresh successful receipt: four structure starts,
-exact bound/unbound plan parity for an 82-piece adapted desert village, 3,343
-CARVERS columns, 109 FEATURES support columns, 12 policy round trips and three
-native locate checks. This server fixture uses 29 companion mods and is a
-correctness check, not another full-pack timing comparison. Its historical
-source needed missing mod files restored before it could load; use its effective
-input manifest rather than assuming an old fixture directory is still complete.
-
-## Shared structure heights and tensor-window evidence
-
-The next implementation shares policy-independent native height pairs within one
-village candidate-cell choice. The native `height-sharing-audit` support probe
-preserved exact plans and rejection details across five policy cases. Its small
-same-JVM comparison used 16,168 native height calls versus 49,704 without sharing,
-with no concurrent inference; this synthetic reduction is not chunk throughput.
-Actual preflight counters avoided 342,556 height calls across 39 choices.
-
-The fresh full-pack `td-height-sharing-a` and `td-height-sharing-b` runs took
-23.44/24.22 seconds in woodland and 80.43/79.69 seconds in the distant ocean.
-Woodland mean 23.83 seconds is 8.8% below the original 26.14-second baseline but
-only 1.3% below the sampling-binding version. That small incremental change is
-within the observed run spread; ocean shows no improvement. See
-[`comparison.json`](../../build/chunk-profile/optimization-next/comparison.json).
-Both runs enable optional request telemetry; A uses v1, B uses corrected v2 and
-adds internal tensor-window counters. These are additional measurement costs.
-
-Only B can identify internal tensor-window repeats. Its decoder stage computed
-111 windows in woodland, including 49 previously computed keys; in the ocean it
-computed 470, including 63 repeats. All stage histories remained complete with
-zero dropped keys. Ocean ONNX execution was 65.63 seconds of 79.69 seconds elapsed,
-including 39.74 seconds in decoder calls. The remaining model calls were base
-inference; coarse calls were zero in that phase. Outer tile `sameKindRepeat`
-showing zero new windows does **not** exclude this internal tensor LRU churn.
-Likewise, ground-to-full new windows cannot automatically be called climate work.
-Use the stage counters and actual model-run deltas together.
-
-Increasing only the decoder output cache from 100 to 256 MiB then reduced ocean
-decoder repeats from 63 in the instrumented 100-MiB run to 12 in both fresh
-`td-decoder-cache-256-a/b` runs. Decoder calls fell from 470 to 423/424. Ocean
-elapsed times were 76.93/76.56 seconds (mean 76.75), versus the immediately prior
-height-sharing mean 80.06 seconds; 4.1% shorter. Woodland was 23.73/23.85 seconds
-with unchanged 49 repeats and no additional consistent benefit.
-
-Across all changes, the two-run means versus the original baseline are woodland
-26.14 to 23.79 seconds (9.0% shorter), ocean 78.51 to 76.75 seconds (2.2% shorter).
-These are descriptive observations on the sampled regions, not a general
-modpack throughput guarantee. The decoder cache's retained-output cap increases
-by 156 MiB per pipeline; other stage caps stay at 100 MiB, model execution and
-generated-value formulas are unchanged. The cap is not a bound on transient
-tensor working memory. See
-[`decoder-comparison.json`](../../build/chunk-profile/optimization-next/decoder-comparison.json)
-and the linked per-run receipts. Saved center ground elevations and biomes match;
-some grass/rooted-dirt and vegetation placements vary even between repeated runs.
-
-Final native integration `decoder-cache-final` passed with process exit 0 and a
-fresh successful receipt: the same four structure starts and native locate
-results, exact planning parity for the 82-piece adapted village, 3,343 CARVERS
-columns and 109 FEATURES support columns. Release JAR inspection excluded probe
-classes/resources. Artifact hashes and validation links are retained in
-[`validation.json`](../../build/chunk-profile/optimization-next/validation.json).
-
-## Streams cache saturation regression
-
-Full terrain tiles and elevation-only tiles share one completed-tile budget.
-Eviction must choose the oldest entry across both maps. Previously, ground
-publication counted both maps but evicted only ground entries: a full cache at
-512 tiles immediately discarded each newly computed ground tile. Density-column
-sampling then recomputed the same tile repeatedly, even with decoder windows
-already cached. This is a TD cache defect present before the Streams batch/marine
-changes, not a native Streams inference implementation issue.
-
-The failed `streams-integration-audit` receipt demonstrates this condition:
-900 seconds without finishing the first requested batch, roughly 997,000 new
-misses/evictions, zero retained ground tiles, and only 63 decoder calls taking
-3.27 seconds. Treat that run as failure evidence, never as a throughput sample.
-`GroundCacheAdmissionTest` reproduces the original failure at saturated 64/512
-targets and verifies admission, bounded combined residency, invalidation and full
-upgrades after the fix. It runs with `python -B tools/test_terrain_sampling.py`.
-
-The corrected `streams-cache-fix-audit` completed both regions: woodland 64 FULL
-chunks in 24.60 s (2.60 requested chunks/s), ocean 64 in 58.22 s (1.10/s).
-Woodland had 21 misses and eight evictions, retaining its new ground tile. The
-native marine audit compared seven eligible samples with zero mismatches.
-Fresh world metadata, all other input files and the diagnostic JAR matched the
-failed reproduction; the only changed release entries were `LocalTerrainProvider`
-and its new eviction-candidate record. This demonstrates recovery from the
-saturation defect, not a general percentage throughput gain. See
-[`validation-summary.json`](../../build/chunk-profile/streams-cache-fix-artifact/validation-summary.json).
-
-For a stronger measurement boundary, use `--request-telemetry` together with
-`--streams-settle-seconds 15`. This requires an empty TD lane and an unchanged,
-error-free native build trace with no inflight builds for 15 seconds. Native
-RETURN still precedes TD refinement: this is observed quiescence, not a guarantee
-against subsequent work. `--phase-timeout 300` bounds a stalled measurement.
-Creating or touching `dump-threads.request` inside an active fixture asks its
-launcher to collect a thread dump; the request and any attach error are retained.
-A dump perturbs the measurement, so exclude such runs from speed comparisons.
-
-`--streams-ground-marine true|false` and `--streams-batch-sampling true|false`
-select the two integration paths on the same candidate JAR. The marine shortcut
-applies only to scale 1 legacy sampling; larger scales add height noise after
-biome classification and must retain the original predicate. Use
-`--streams-ground-marine-audit` separately from timing: it performs the original
-full predicate too and requires positive sample count with zero mismatches.
-Batch capability is restricted to the audited Streams 2.15.2 caching sampler;
-native host height calculation remains in place. It is opt-in, disabled by
-default: the matched `streams-batch-abba` comparison found only a 0.33% mean
-elapsed-time difference (off 59.40 s, on 59.21 s for 64 fresh ocean FULL chunks),
-inside the run spread. All four runs used identical prepared input bytes,
-initial outer cache keys and fresh target graphs. Only the nine startup graphs
-were copied identically to avoid repeatedly rebuilding them. Initial base-model
-batch groupings varied, so their call counts are not claimed identical. See
-[`summary.json`](../../build/chunk-profile/streams-batch-abba/summary.json).
+## 검사 파일 보관
 
 Completed fixtures may have duplicate `mods`, `terrain-diffusion-models`,
 `natives` and `resourcepacks` directories pruned. Their `cleanup-receipt.json`
@@ -534,7 +337,7 @@ not a reusable launch directory. Keep only the current experiment's runtime
 copies and archive its results before pruning them.
 
 TD JAR archives follow the repository's
-[JAR backup retention policy](../../README.md#jar-backup-retention). Older TD
+[JAR backup retention policy](../../docs/build.md#jar-backup-retention). Older TD
 archives may be removed by an explicit cleanup; archive paths in historical
 receipts then describe the original archival event, not current availability.
 Keep cleanup receipts, other mod archives and shared model restoration objects.

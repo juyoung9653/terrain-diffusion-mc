@@ -16,6 +16,8 @@ gson = local_gson
 package = ROOT / "common/src/main/java/com/github/xandergos/terraindiffusionmc"
 subprocess.run([str(JAVA / "javac"), "-encoding", "UTF-8", "-cp", str(gson), "-d", str(target),
                 str(package / "platform/PlatformPaths.java"), str(package / "config/StructurePlacementConfig.java"),
+                str(package / "world/structure/PlacementGeometry.java"),
+                str(package / "world/structure/VillageDistributionGeometry.java"),
                 str(Path(__file__).with_name("StructureConfigTest.java"))], check=True)
 subprocess.run([str(JAVA / "java"), "-ea", "-cp", os.pathsep.join([str(target), str(gson)]),
                 "StructureConfigTest", str(target)], check=True)

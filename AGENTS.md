@@ -2,12 +2,12 @@
 
 Preserve unrelated working-tree changes. Use the user's global orchestration and
 approval instructions. Commands and detailed constraints live in
-[README.md](README.md#repeatable-local-validation); keep procedures there instead
+[the validation guide](docs/validation.md#repeatable-local-validation); keep procedures there instead
 of duplicating them here.
 
 ## Choose validation
 
-- For biome reports, use the [iteration workflow](README.md#biome-fix-iteration):
+- For biome reports, use the [iteration workflow](tools/biome_iteration/README.md#biome-fix-iteration):
   name a failing site, a healthy control, a suspected writer and a result that
   would disprove it. Check the smallest affected rule and review its diff before
   commissioning full native captures. For a reported defect, freeze the
@@ -22,7 +22,7 @@ of duplicating them here.
   both rules on identical inputs or read matching saved results. Stop when
   that comparison answers the question. Structure checks use
   `tools/structure_placement/run_fast_tests.py --only`
-  (default four jobs). See [check selection](README.md#offline-checks).
+  (default four jobs). See [check selection](docs/validation.md#offline-checks).
 - For behavior that depends on live mod interactions, prefer a dedicated server
   when it can measure the result. Use client captures for appearance. Combine applicable
   census, locate, support, serialization and material checks in one lifecycle.
@@ -31,14 +31,14 @@ of duplicating them here.
 - Reproduce mod interactions with the installed mods, settings and cache policy
   before reducing the fixture. For visual regressions, inspect saved coordinates,
   actual plant/support blocks and generation order before changing models.
-  See [reproduction constraints](README.md#fixtures-and-reproductions).
+  See [reproduction constraints](docs/validation.md#fixtures-and-reproductions).
 - For zero-start village results, inspect the selected owner and rejection/rival
   before widening bounds or eligibility. Isolated support fixtures are not
-  production density evidence; see [density measurements](README.md#density-measurements).
+  production density evidence; see [density measurements](docs/validation.md#density-measurements).
 - Terrain replay is only for structure iterations with matching inputs and fresh
   fixtures. Inspect new terrain dependencies; terrain/biome/inference changes and
   final integration require the full pipeline. Never report replay as a full pass.
-  See [replay limits](README.md#terrain-replay).
+  See [replay limits](docs/validation.md#terrain-replay).
 
 ## Run safely
 
@@ -53,7 +53,7 @@ of duplicating them here.
   jobs and compiled-source edits out of an active run. Interrupted parents can
   leave children running: inspect task-specific processes before retrying and
   never stop unrelated Java/game processes. The fast-test lock covers only its
-  launcher, not direct scripts. See [probe execution](README.md#probe-execution-and-evidence).
+  launcher, not direct scripts. See [probe execution](docs/validation.md#probe-execution-and-evidence).
 - Reuse a matching prepared, unrun fixture or immutable template when source,
   settings and initial caches match. Completed client runs and FPS templates
   share bulk inputs. FPS trials copy them from the shared store on demand.
@@ -63,16 +63,16 @@ of duplicating them here.
   copies the task created. Keep one-off dependency extraction and compilation
   in a task-owned temporary directory that closes after its outputs are saved.
   Preserve existing pins, generated worlds, evidence and shared restoration
-  objects. See [probe storage](README.md#probe-input-storage).
+  objects. See [probe storage](docs/validation.md#probe-input-storage).
 - Reuse the populated Gradle user home (locally `.gradle`); avoid routine `clean`.
   Use `python -B tools/build_neoforge.py` for the local CUDA disk-library build.
   Installation requires reviewed `--validation` evidence and the matching JAR
   sidecar; do not bypass the installer or fabricate earlier receipts.
-  See [build and install checks](README.md#builds-and-installation).
+  See [build and install checks](docs/build.md#builds-and-installation).
 - Keep only the immediately previous distinct installed TD JAR as the default
   rollback backup, with its matching receipt/required companion. Rotate only after
   verified installation; identical reinstalls preserve the prior backup. Apply
-  this to manual updates too; see [JAR backup retention](README.md#jar-backup-retention).
+  this to manual updates too; see [JAR backup retention](docs/build.md#jar-backup-retention).
 
 ## Review evidence and avoid repeated work
 
@@ -81,7 +81,7 @@ of duplicating them here.
   use the same position, angle and lighting. Add a detail only when the change
   cannot be judged in the main view or the player requests it. Skip independent
   AI review. Wait for the player's explicit decision on the photos and use the
-  [player review workflow](README.md#player-photo-review) for build and install.
+  [player review workflow](docs/build.md#player-photo-review) for build and install.
   Keep technical checks proportional to the change.
 
 - Require process success and a fresh successful diagnostic receipt. A printed

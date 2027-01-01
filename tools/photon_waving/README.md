@@ -192,7 +192,7 @@ utilization and may omit PureScale's D3D12 work.
 
 To archive inputs from an existing completed run, use
 `python -B tools/runtime_inputs.py archive RUN_DIRECTORY`. The archive record
-includes the restore command. See [probe input storage](../../README.md#probe-input-storage).
+includes the restore command. See [probe input storage](../../docs/validation.md#probe-input-storage).
 
 For further pack-only comparisons, the user prefers switching shaders in the
 same loaded world instead of restarting the large modpack for every condition.
