@@ -37,6 +37,10 @@ public final class StructureSiteCompatibilityTest {
         check(TemplateGroundRules.action(60,60,false,true,false,false)==KEEP,"retain path and farmland");
         check(TemplateGroundRules.action(61,60,true,true,false,false)==KEEP,"do not bury path or farmland");
         var bounds = monumentBounds(); int columns = (int)bounds.columnCount();
+        check(StructureSiteCompatibility.check("zens_better_ocean_monuments:monument",bounds,2,columns,63,
+                (x,z) -> new StructureSiteCompatibility.Heights(42,62)).sampledColumns()==columns,"Zen full footprint");
+        check(!StructureSiteCompatibility.check("zens_better_ocean_monuments:monument",bounds,2,columns,63,
+                (x,z) -> new StructureSiteCompatibility.Heights(43,62)).accepted(),"Zen shallow edge");
         check(columns == 115 * 126, "fixture retains the observed full footprint");
         var deep = StructureSiteCompatibility.check(MONUMENT, bounds, 2, columns, 63,
                 (x,z) -> new StructureSiteCompatibility.Heights(42,63));

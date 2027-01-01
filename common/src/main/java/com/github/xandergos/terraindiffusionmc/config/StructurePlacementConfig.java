@@ -29,17 +29,28 @@ public final class StructurePlacementConfig {
     public static final String FILE_NAME = "terrain-diffusion-structures.json";
     public static final String DISTANCES_FILE_NAME = "terrain-diffusion-structure-distances.json";
     public static final String WORLD_FILE_NAME = "td-structure-placement.json";
-    /** Vanilla registers one generic and six biome-specific ruined-portal structures. */
+    /** Keep the same distance rule when the portal set selects an independent Zen design. */
     private static final Set<String> RUINED_PORTAL_IDS = Set.of(
             "minecraft:ruined_portal", "minecraft:ruined_portal_desert",
             "minecraft:ruined_portal_jungle", "minecraft:ruined_portal_mountain",
             "minecraft:ruined_portal_nether", "minecraft:ruined_portal_ocean",
-            "minecraft:ruined_portal_swamp");
+            "minecraft:ruined_portal_swamp",
+            "zens_better_ruined_portals:ruined_portal", "zens_better_ruined_portals:ruined_portal_desert",
+            "zens_better_ruined_portals:ruined_portal_jungle", "zens_better_ruined_portals:ruined_portal_swamp",
+            "zens_better_ruined_portals:ruined_portal_mountain", "zens_better_ruined_portals:ruined_portal_ocean",
+            "zens_better_ruined_portals:ruined_portal_nether", "zens_better_ruined_portals:ruined_portal_buried",
+            "zens_better_ruined_portals:ruined_portal_buried_mountain", "zens_better_ruined_portals:ruined_portal_frozen");
     private static final double RUINED_PORTAL_SPACING_MULTIPLIER = 2.0;
     // Eight reference chunks plus the short side of the start chunk from its center.
     private static final int LARGE_START_RADIUS = 8 * 16 + 7;
     private static final Set<String> LARGE_START_IDS = Set.of(
             "minecraft:ancient_city", "villages_unbound:village_jungle",
+            "zens_better_ancient_cities:ancient_city", "zens_better_trial_chambers:trial_chambers",
+            "zens_better_woodland_mansions:mansion", "zens_better_mineshafts:mineshaft",
+            "zens_better_mineshafts:mineshaft_mesa", "zens_better_ocean_monuments:monument",
+            "zens_better_villages:village_plains", "zens_better_villages:village_desert",
+            "zens_better_villages:village_snowy", "zens_better_villages:village_savanna",
+            "zens_better_villages:village_taiga",
             "terralith:fortified_desert_village", "mtr:stronghold",
             "bettermineshafts:mineshaft_acacia", "bettermineshafts:mineshaft_desert",
             "bettermineshafts:mineshaft_dripstone", "bettermineshafts:mineshaft_ice",

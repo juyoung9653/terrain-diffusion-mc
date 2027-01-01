@@ -283,7 +283,7 @@ seed semantics.
 reproduce Structurify's placement-grid spacing changes. The default `1.0` adds no
 thinning; `1.4` retains about 51% of candidates before other checks. Do not migrate a
 Structurify spacing multiplier blindly when normal exploration density is desired.
-All seven vanilla ruined-portal variants default to `2.0`, retaining about 25% of
+Vanilla and Zen's ruined-portal variants default to `2.0`, retaining about 25% of
 their candidates and therefore doubling their typical generation distance. An
 explicit per-structure `spacingMultiplier` overrides this default.
 
@@ -335,6 +335,35 @@ CARVERS, not only SURFACE heights; after FEATURES, buildings themselves change
 heightmaps, so verify foundation blocks instead of comparing roofs to ground heights.
 
 ## 모드 호환
+
+### 바닐라 원형과 개조형
+
+바닐라 원형도 생성 후보에 남깁니다. Zen’s 1.21.1 모드가 같은 이름의 건물이나
+조각을 바꾸면 원래 파일과 개조 파일을 따로 읽습니다. 고대 도시, 엔드 도시,
+폐광, 네더 화석, 해저 신전, 약탈자 전초기지, 무너진 차원문, 시련의 회당,
+마을, 삼림 대저택이 대상입니다. 설치한 모드의 파일만 사용합니다.
+새 후보도 같은 구조물 묶음의 간격과 바이옴 검사를 받습니다.
+이미 생성된 청크는 다시 만들지 않습니다.
+
+마을은 기존 기본·특색 마을 추첨을 유지합니다. 기본 마을 비율이 70%라면
+두 그룹을 모두 지을 수 있는 곳에서 특색 마을은 30%입니다.
+Zen’s 마을은 특색 마을에 들어갑니다. Zen’s 마을과 시련의 회당은
+해당 설계를 뽑을 때만 전용 조각을 씁니다.
+
+설치된 TD Family Order의 구조물 묶음에서는 모드 구분 없이 설계별로
+소형 4, 중형 2, 대형 1의 가중치를 줍니다. 크기는 설계별로 지정합니다.
+예를 들어 Epic의 소형 이글루와 대형 이글루는 따로 뽑고, 같은 난파선의
+해변·바다 배치나 같은 폐광의 목재 차이는 함께 뽑습니다.
+바닐라 보너스는 없습니다. 네더 요새와 보루를 나누는 기존 추첨은 유지합니다.
+리바이어던 화석은 일반 화석과 별도 간격을 씁니다.
+YUNG’s 마녀 오두막의 작은 집·큰 집·쌍둥이 집과 Zen’s 지상 차원문은
+각각 소형·중형·대형을 합친 가중치 7을 받고
+안에서 4대 2대 1로 나눕니다. 실제 생성 수는 바이옴, 경사, 주변 건물과의
+거리 및 다음 후보로 넘어가는 횟수에 따라 달라집니다.
+
+지상 건물은 지면을 깎거나 메울 수 있는 한도를 지킵니다. 지하 기초와
+지붕 위의 탑에는 별도 지표를 만들지 않습니다. 해저 신전은 전체 바닥의
+수심을 검사합니다. 동굴과 바다, 엔드, 네더 구조물은 각자의 높이 규칙을 씁니다.
 
 ### Towns and Towers
 

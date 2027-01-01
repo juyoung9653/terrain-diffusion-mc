@@ -1,6 +1,7 @@
 package com.github.xandergos.terraindiffusionmc.mixin;
 
 import com.github.xandergos.terraindiffusionmc.world.structure.StructureResourceRepairs;
+import com.github.xandergos.terraindiffusionmc.world.structure.ZenStructureResources;
 import com.github.xandergos.terraindiffusionmc.world.structure.VillagesUnboundCompatibility;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonParser;
@@ -31,6 +32,8 @@ public abstract class StructurePoolRepairMixin {
     private static Map<ResourceLocation, Resource> terrainDiffusion$repairPools(
             Map<ResourceLocation, Resource> resources, @Local(argsOnly = true) ResourceManager manager,
             @Local(argsOnly = true) WritableRegistry<?> registry) {
+        if (registry.key().equals(Registries.STRUCTURE) || registry.key().equals(Registries.STRUCTURE_SET))
+            return ZenStructureResources.separate(manager, resources, registry.key().equals(Registries.STRUCTURE_SET));
         if (!registry.key().equals(Registries.TEMPLATE_POOL)) return resources;
         String registryId = registry.key().location().toString();
         var pools = FileToIdConverter.json("worldgen/template_pool");
@@ -53,6 +56,7 @@ public abstract class StructurePoolRepairMixin {
                 }
             }, resource::metadata));
         });
+        ZenStructureResources.separatePools(manager, result);
         // Each synthetic pool is a single existing mod template whose original pool file is missing.
         StructureResourceRepairs.additionalPools(exists).forEach((id, pool) -> {
             var path = pools.idToFile(ResourceLocation.parse(id));

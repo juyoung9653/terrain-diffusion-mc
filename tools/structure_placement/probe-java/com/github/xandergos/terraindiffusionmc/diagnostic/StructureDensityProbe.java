@@ -72,7 +72,7 @@ public final class StructureDensityProbe {
         Map<String,Double> phaseSeconds=new LinkedHashMap<>();
         report.put("phaseSeconds",phaseSeconds);
         try {
-            report.put("terrainMode",TerrainReplayStore.mode());
+            report.put("terrainMode",AiOutputCache.enabled() ? "ai-cache" : TerrainReplayStore.mode());
             int densityPrefetch=DensityProbeTelemetry.prefetch(System.getProperty("td.densityPrefetch"));
             report.put("savedIndexChecks",SavedStructureIndexChecks.run(server.getServerDirectory()));
             report.put("templateGroundChecks",TemplateGroundChecks.run());
@@ -416,8 +416,12 @@ public final class StructureDensityProbe {
                 report.put("shoreSamples",shoreSamples);
                 if(shoreSamples==0) throw new AssertionError("Shore audit requested but no in-bounds samples were recorded");
             }
+            if (AiOutputCache.enabled()) {
+                report.put("aiCache", AiOutputCache.report());
+                report.put("onnxMetrics",com.github.xandergos.terraindiffusionmc.pipeline.OnnxModel.runtimeMetrics());
+            }
             var terrainReplay=TerrainReplayStore.report();
-            report.put("terrainReplay",terrainReplay);
+            if (!AiOutputCache.enabled()) report.put("terrainReplay",terrainReplay);
             if(!TerrainReplayStore.mode().equals("full")) {
                 String counter=TerrainReplayStore.mode().equals("replay")?"replayedTiles":"recordedTiles";
                 if(((Number)terrainReplay.get(counter)).longValue()<=0

@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT))
 from probe_suite import (Job, default_gradle_user_home, default_java_home, density_receipt,
                          environment, gradle_command, is_link, prepared_run, run_suite)
 from tools.structure_placement.terrain_snapshot import prepare_snapshot, seal_snapshot
+from tools.structure_placement.prepare_fixture import _real_components
 import probe_reuse
 
 
@@ -43,7 +44,16 @@ def requested_receipt(path: Path, *, support: bool, well: bool, shore: bool,
                         or not positive(evidence.get("columns"))
                         or row.get("chunkCensusStatus") != "minecraft:full"):
         return "missing_underground_evidence"
-    if terrain_mode != "full":
+    if terrain_mode == "ai-cache":
+        stats = row.get("aiCache")
+        if (row.get("terrainMode") != terrain_mode or not isinstance(stats, dict)
+                or any(type(stats.get(k)) is not int or stats[k] < 0
+                       for k in ("hits", "misses", "writes", "corrupt", "skipped"))
+                or stats["hits"] + stats["misses"] + stats["skipped"] == 0
+                or max(stats["writes"], stats["corrupt"]) > stats["misses"]):
+            return "invalid_ai_cache_evidence"
+        print(json.dumps({"aiCache": stats}), flush=True)
+    elif terrain_mode != "full":
         replay = row.get("terrainReplay")
         if (row.get("terrainMode") != terrain_mode or not isinstance(replay, dict)
                 or replay.get("mode") != terrain_mode or replay.get("snapshotId") != snapshot_id
@@ -53,6 +63,8 @@ def requested_receipt(path: Path, *, support: bool, well: bool, shore: bool,
         counter = "replayedTiles" if terrain_mode == "replay" else "recordedTiles"
         if not positive(replay.get(counter)):
             return "missing_terrain_replay_evidence"
+    elif row.get("terrainMode", "full") != "full" or "aiCache" in row:
+        return "expected_full_terrain"
     return "success"
 
 
@@ -74,13 +86,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--underground-audit", action="store_true",
                         help="record bounded post-census material/cave/bedrock evidence")
     terrain = parser.add_mutually_exclusive_group()
+    terrain.add_argument("--full-terrain", action="store_true",
+                         help="run all inference without the shared AI cache for final validation")
     terrain.add_argument("--record-terrain", type=Path, metavar="SNAPSHOT", help="record terrain inputs during a full check (new build/terrain-replay/name)")
     terrain.add_argument("--replay-terrain", type=Path, metavar="SNAPSHOT", help="structure checks against sealed frozen terrain; excludes terrain/classifier validation")
     args = parser.parse_args(argv)
     try:
         if args.prefetch is not None and not 1 <= args.prefetch <= 32:
             raise ValueError("--prefetch must be between 1 and 32")
-        terrain_mode = "record" if args.record_terrain else "replay" if args.replay_terrain else "full"
+        terrain_mode = "record" if args.record_terrain else "replay" if args.replay_terrain else (
+            "full" if args.full_terrain else "ai-cache")
+        if terrain_mode == "ai-cache":
+            _real_components(ROOT / "build/structure-ai-cache/v1", ROOT)
         snapshot = args.record_terrain or args.replay_terrain
         if snapshot and len(args.runs) != 1:
             raise ValueError("terrain recording/replay accepts one fresh fixture per invocation")
@@ -108,6 +125,8 @@ def main(argv: list[str] | None = None) -> int:
                 options.append("-PtdDensityWellSupport=true")
             if args.underground_audit:
                 options.append("-PtdDensityUnderground=true")
+            if terrain_mode == "ai-cache":
+                options.append("-PtdAiCache=true")
             if snapshot:
                 options.extend([f"-PtdTerrainMode={terrain_mode}",
                                 f"-PtdTerrainSnapshotDir={snapshot.absolute()}",

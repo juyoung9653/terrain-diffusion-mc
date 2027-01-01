@@ -328,6 +328,27 @@ using an init script.
 
 ## Terrain replay
 
+### 구조물 검사에서 AI 계산 재사용
+
+`tools/structure_placement/run_suite.py`는 기본으로 AI가 출력한 숫자만
+`build/structure-ai-cache/v1`에 저장한다. 다음 검사도 새 검사 월드를 준비해
+같은 명령으로 실행한다. 구조물 모드를 추가해도 모델 원본과 최적화 파일,
+실행 환경, 입력 이름·크기·값이 같으면 재사용한다. 시드와 좌표는 입력에
+반영된다. 바이옴, 지형 보정, 구조물과 청크는 다시 계산한다.
+
+저장된 값이 없거나 손상되면 해당 입력만 다시 계산한다. 저장 한도는 8 GiB다.
+한도에 도달해도 기존 값은 계속 읽는다. CPU와 CUDA에서 사용하며,
+별도 그래픽 처리용 DLL을 쓰는 디코더는 직접 계산한다.
+`world/density-audit.json`의 `aiCache`에 재사용(`hits`), 새 계산 요청(`misses`),
+저장(`writes`), 손상(`corrupt`), 사용 제외(`skipped`) 횟수가 남는다.
+기존 월드나 지형 기록에서 AI 출력만 복구할 수는 없다.
+
+지형·바이옴·강·AI 변경 확인과 최종 검증에는 `--full-terrain`을 붙인다.
+이때 AI 저장소를 읽거나 쓰지 않는다. 아래 두 지형 기록 옵션도 AI 저장소와
+분리된다.
+
+### Complete terrain snapshots
+
 For repeated **structure-only** iterations, record the terrain inputs once and
 replay them in a separate fresh fixture:
 
@@ -341,9 +362,7 @@ Prepare both fixtures from the same source with identical area and controls usin
 finish successfully before a snapshot is sealed; existing snapshots are never
 overwritten. Replay reruns native chunk/structure generation, locate, serialization
 and requested support assertions, using recorded complete height/biome/ecology
-tiles. It is **not** fresh terrain inference or classifier validation. Default
-invocations still run the full pipeline; `--shore-audit` refuses replay. Use full
-validation for terrain, biome, river or inference changes and final integration.
+tiles. Replay skips terrain inference and classification. `--shore-audit` refuses replay.
 
 The manifest hashes actual fixture inputs, models, mods, production sources,
 resources, build definitions and diagnostic hooks. Changes invalidate reuse,

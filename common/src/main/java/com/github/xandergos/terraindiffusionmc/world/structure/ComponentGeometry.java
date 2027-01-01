@@ -10,6 +10,28 @@ import java.util.TreeSet;
 /** Solid support and destructive AIR writes are different component contracts. */
 public final class ComponentGeometry {
     private ComponentGeometry() {}
+    private static final Set<String> ZEN_STYLES = Set.of("plains","desert","taiga","savanna","snowy");
+    private static final Set<String> LIVESTOCK_HOUSES = Set.of("barn","cowshed","henhouse","pigsty","sheepfold");
+
+    static boolean animalMarker(String id) {
+        return id.startsWith("minecraft:village/common/animals/") || id.equals("zens_better_villages:plains/animals/chickens");
+    }
+
+    public static boolean livestockHouse(String id) {
+        return id.startsWith("zens_better_villages:") && id.contains("/houses/")
+                && LIVESTOCK_HOUSES.contains(id.substring(id.lastIndexOf('/')+1));
+    }
+
+    /** Deep foundations and upper rooms do not ask for a second ground level. */
+    public static boolean zenAttachment(String id) {
+        return (id.startsWith("zens_better_villages:") && id.contains("/foundations/"))
+                || id.startsWith("zens_better_ruined_portals:foundation/")
+                || id.startsWith("zens_better_ruined_portals:splat/")
+                || id.equals("zens_better_woodland_mansions:core_footing")
+                || id.equals("zens_better_woodland_mansions:tower_keep")
+                || id.startsWith("zens_better_woodland_mansions:foundations/")
+                || id.startsWith("zens_better_woodland_mansions:compat/");
+    }
 
     /** Only open ground connected to the outside. Keep enclosed courtyards and interior floors. */
     public static java.util.BitSet exterior(int width,int depth,java.util.BitSet plain) {
@@ -62,6 +84,14 @@ public final class ComponentGeometry {
 
     /** Audited installed village street families; projection alone cannot identify a road. */
     public static boolean villagePath(String id) {
+        String zenPrefix = "zens_better_villages:";
+        if (id.startsWith(zenPrefix)) {
+            String[] parts = id.substring(zenPrefix.length()).split("/", -1);
+            int family = parts.length==4 && parts[1].equals("zombie") ? 2 : 1;
+            return parts.length==family+2 && ZEN_STYLES.contains(parts[0])
+                    && (parts[family].equals("streets") || parts[family].equals("avenues"))
+                    && parts[family+1].matches("[a-z0-9_.-]+");
+        }
         if (id.startsWith("kaisyn:village/")) {
             String[] parts=id.split("/",-1);
             int family=parts[1].equals("exclusives") ? 3 : 2;

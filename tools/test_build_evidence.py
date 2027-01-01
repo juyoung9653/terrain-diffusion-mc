@@ -34,6 +34,13 @@ class EvidenceTest(unittest.TestCase):
         with zipfile.ZipFile(self.mod, "w") as archive:
             archive.writestr("example/Main.class", b"original")
 
+    def test_ai_cache_run_is_for_iteration_only(self):
+        row = json.loads(self.proof.read_text())
+        row["command"] = ["gradlew", "-PtdAiCache=true"]
+        self.proof.write_text(json.dumps(row))
+        with self.assertRaisesRegex(ValueError, "full-terrain"):
+            evidence.check_validations([self.proof], self.fingerprint, self.root)
+
     def release(self):
         return evidence.write_release(self.root, self.mod, self.fingerprint,
                                       evidence.check_validations([self.proof], self.fingerprint), ["build"])

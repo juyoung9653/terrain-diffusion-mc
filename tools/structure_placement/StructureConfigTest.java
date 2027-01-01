@@ -65,7 +65,8 @@ public final class StructureConfigTest {
         for (String id : new String[]{"minecraft:ruined_portal", "minecraft:ruined_portal_desert",
                 "minecraft:ruined_portal_jungle", "minecraft:ruined_portal_mountain",
                 "minecraft:ruined_portal_nether", "minecraft:ruined_portal_ocean",
-                "minecraft:ruined_portal_swamp"})
+                "minecraft:ruined_portal_swamp","zens_better_ruined_portals:ruined_portal_buried",
+                "zens_better_ruined_portals:ruined_portal_frozen","zens_better_ruined_portals:ruined_portal_ocean"})
             check(snapshot.resolve(id).spacingMultiplier() == 2.0,
                     "every vanilla ruined portal defaults to double spacing: " + id);
         check(snapshot.resolve("minecraft:village_plains").spacingMultiplier() == 1.0,

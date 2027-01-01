@@ -101,9 +101,45 @@ final class StructureBiomeCoverage {
                         structure.biomes().size()));
             }
             return Map.of("schema", 1, "status", "ok", "seed", level.getSeed(),
-                    "locatePalette", palette.keySet(), "structures", structures, "hasRemapping", destinations != null);
+                    "locatePalette", palette.keySet(), "structures", structures, "hasRemapping", destinations != null,
+                    "firstDrawsBeforeBiomeAndTerrain", firstDraws(level));
         } catch (ReflectiveOperationException failure) {
             throw new IllegalStateException("Cannot audit TD structure biome coverage", failure);
         }
+    }
+
+    // Exercise the installed order hook and vanilla's first weighted draw on the actual registry.
+    // These are candidate counts. The chunk census separately measures accepted starts.
+    @SuppressWarnings("unchecked")
+    private static Map<String,Map<String,Integer>> firstDraws(ServerLevel level) throws ReflectiveOperationException {
+        var result = new TreeMap<String,Map<String,Integer>>();
+        Method order;
+        try {
+            order = Class.forName("tdfamilyorder.FamilyOrder").getMethod("arrange",List.class,long.class,
+                    net.minecraft.world.level.ChunkPos.class);
+        } catch (ClassNotFoundException absent) { return result; }
+        var sets = level.registryAccess().registryOrThrow(Registries.STRUCTURE_SET);
+        for (String name : List.of("igloos","jungle_temples","ocean_ruins","woodland_mansions","swamp_huts",
+                "desert_pyramids","strongholds","shipwrecks","nether_complexes","nether_fossils","end_cities",
+                "mineshafts","pillager_outposts","ocean_monuments","ruined_portals","ancient_cities","trial_chambers")) {
+            var set = sets.get(net.minecraft.resources.ResourceLocation.withDefaultNamespace(name));
+            if (set==null || set.structures().size()<2) continue;
+            var counts = new TreeMap<String,Integer>();
+            var random = new net.minecraft.world.level.levelgen.WorldgenRandom(
+                    new net.minecraft.world.level.levelgen.LegacyRandomSource(0L));
+            for (int index=0;index<4096;index++) {
+                var pos = new net.minecraft.world.level.ChunkPos(index%64-32,index/64-32);
+                var entries = (List<net.minecraft.world.level.levelgen.structure.StructureSet.StructureSelectionEntry>)
+                        order.invoke(null,set.structures(),level.getSeed(),pos);
+                random.setLargeFeatureSeed(level.getSeed(),pos.x,pos.z);
+                int draw=random.nextInt(entries.stream().mapToInt(e -> e.weight()).sum());
+                for (var entry : entries) if ((draw-=entry.weight())<0) {
+                    counts.merge(entry.structure().unwrapKey().orElseThrow().location().toString(),1,Integer::sum);
+                    break;
+                }
+            }
+            result.put(name,counts);
+        }
+        return result;
     }
 }

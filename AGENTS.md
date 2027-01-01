@@ -5,6 +5,17 @@ approval instructions. Commands and detailed constraints live in
 [the validation guide](docs/validation.md#repeatable-local-validation); keep procedures there instead
 of duplicating them here.
 
+## Structure compatibility
+
+Unless the player explicitly requests replacement, keep the original vanilla
+structure and each modded design independently eligible in the same population.
+Verify the selected structure, pools and templates, including overrides hidden by
+other packs. A vanilla ID alone does not establish that the vanilla build survives.
+Preserve existing variants, biome limits, spacing and terrain checks.
+For comparable non-village designs across all mods, weight small, medium and large
+designs 4, 2 and 1. Cosmetic, orientation and layout alternatives share one weight.
+Keep the configured village distribution separate unless explicitly requested.
+
 ## Choose validation
 
 - For biome reports, use the [iteration workflow](tools/biome_iteration/README.md#biome-fix-iteration):

@@ -320,6 +320,11 @@ class ProbeSuiteTest(unittest.TestCase):
         jobs = launch.call_args.args[2]
         self.assertEqual(len(jobs), 1)
         self.assertIn("-PtdDensityPrefetch=32", jobs[0].command)
+        self.assertIn("-PtdAiCache=true", jobs[0].command)
+        with mock.patch.object(module, "run_suite", return_value=0) as full:
+            module.main(["--java-home", str(self.root), "--gradle-user-home", str(self.root),
+                         "--full-terrain", str(run)])
+            self.assertNotIn("-PtdAiCache=true", full.call_args.args[2][0].command)
         self.assertIn("-PtdShoreAudit=true", jobs[0].command)
         self.assertIn("-PtdDensitySupport=true", jobs[0].command)
         self.assertIn("-PtdDensityWellSupport=true", jobs[0].command)
@@ -328,6 +333,20 @@ class ProbeSuiteTest(unittest.TestCase):
         with self.assertRaises(SystemExit) as rejected:
             module.main(["--prefetch", "0", str(run)])
         self.assertEqual(rejected.exception.code, 2)
+
+    def test_ai_cache_requires_separate_evidence(self) -> None:
+        from tools.structure_placement.run_suite import requested_receipt
+        path = self.make_run("ai") / "world/density-audit.json"
+        path.parent.mkdir(exist_ok=True)
+        def status(mode, **stats):
+            path.write_text(json.dumps({"success": True, "terrainMode": "ai-cache", "aiCache": stats}))
+            return requested_receipt(path, support=False, well=False, shore=False, terrain_mode=mode)
+        counts = dict(hits=0, misses=1, writes=1, corrupt=0, skipped=0)
+        self.assertEqual(status("ai-cache", **counts), "success")
+        self.assertEqual(status("full", **counts), "expected_full_terrain")
+        self.assertEqual(status("ai-cache", **dict(counts, hits=2, misses=0, writes=0)), "success")
+        for bad in (dict(hits=True), dict(misses=-1), dict(corrupt=2), dict(misses=0, writes=0)):
+            self.assertEqual(status("ai-cache", **dict(counts, **bad)), "invalid_ai_cache_evidence")
 
     def test_requested_checks_need_actual_evidence(self) -> None:
         from tools.structure_placement.run_suite import requested_receipt
@@ -467,10 +486,12 @@ class ProbeSuiteTest(unittest.TestCase):
             self.assertEqual(module.main(args + ["--record-terrain", str(snapshot), str(run)]), 0)
             seal.assert_called_once_with(snapshot, run / "world/density-audit.json")
             self.assertIn("-PtdTerrainMode=record", launch.call_args.args[2][0].command)
+            self.assertNotIn("-PtdAiCache=true", launch.call_args.args[2][0].command)
             seal.reset_mock()
             self.assertEqual(module.main(args + ["--replay-terrain", str(snapshot), str(run)]), 0)
             seal.assert_not_called()
             self.assertIn("-PtdTerrainMode=replay", launch.call_args.args[2][0].command)
+            self.assertNotIn("-PtdAiCache=true", launch.call_args.args[2][0].command)
             launch.reset_mock()
             with self.assertRaises(SystemExit):
                 module.main(["--shore-audit", "--replay-terrain", str(snapshot), str(run)])

@@ -13,6 +13,8 @@ gradle.projectsEvaluated {
     def project = gradle.rootProject.findProject(':neoforge')
     if (project == null) return
     def terrainMode = gradle.rootProject.findProperty('tdTerrainMode')?.toString() ?: 'full'
+    def aiCache = gradle.rootProject.findProperty('tdAiCache')?.toString()?.toBoolean()
+    if (aiCache && terrainMode != 'full') throw new GradleException('Cannot combine AI cache and terrain snapshots')
     if (!(terrainMode in ['full', 'record', 'replay'])) throw new GradleException('Invalid tdTerrainMode')
     def snapshotDirectory = gradle.rootProject.findProperty('tdTerrainSnapshotDir')?.toString()
     def snapshotId = gradle.rootProject.findProperty('tdTerrainSnapshotId')?.toString()
@@ -34,6 +36,11 @@ gradle.projectsEvaluated {
         systemProperty 'td.densityProbe', 'true'
         systemProperty 'td.densityPrefetch', prefetch.toString()
         systemProperty 'td.terrainMode', terrainMode
+        if (aiCache) {
+            systemProperty 'td.aiCacheDir', gradle.rootProject.file('build/structure-ai-cache/v1').absolutePath
+            systemProperty 'td.inference.metrics', 'true'
+            args '--mixin', 'td-ai-cache.mixins.json'
+        }
         if (terrainMode != 'full') {
             systemProperty 'td.terrainSnapshotDir', snapshotDirectory
             systemProperty 'td.terrainSnapshotId', snapshotId

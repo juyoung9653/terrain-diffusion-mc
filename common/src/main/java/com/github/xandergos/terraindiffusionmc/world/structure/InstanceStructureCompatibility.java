@@ -95,7 +95,7 @@ public final class InstanceStructureCompatibility {
         return switch (id) {
             case "betterarcheology:archeologist_camp_redsand", "betterarcheology:mesa_ruins",
                  "bettermineshafts:mineshaft_mesa", "bettermineshafts:mineshaft_red_desert",
-                 "illagerinvasion:firecaller_hut", "minecraft:mineshaft_mesa",
+                 "illagerinvasion:firecaller_hut", "minecraft:mineshaft_mesa", "zens_better_mineshafts:mineshaft_mesa",
                  "mmr:mesa_mineshaft", "mmr:mesa_mineshaft_underground", "morevillagers:village_badlands",
                  "mtr:badlands_temple", "terralith:rubble_mesa", "towns_and_towers:village_badlands",
                  "towns_and_towers:pillager_outpost_badlands" -> Set.of(ecology("steppe"));
@@ -104,7 +104,8 @@ public final class InstanceStructureCompatibility {
                  "towns_and_towers:exclusives/pillager_outpost_mediterranean" -> Set.of(ecology("dry_woodland"));
             case "towns_and_towers:village_mushroom_fields", "towns_and_towers:pillager_outpost_mushroom_fields",
                  "villages_unbound:village_mushroom_fields", "terralith:mage_complex" -> Set.of(ecology("temperate_rainforest"));
-            case "mmr:deep_dark_mineshaft_underground" -> Set.of(DEEP_CAVES);
+            case "mmr:deep_dark_mineshaft_underground", "zens_better_ancient_cities:ancient_city",
+                 "minecraft:ancient_city" -> Set.of(DEEP_CAVES);
             case "minecraft:abandoned_camp_dappled_forest", "terralith:mage_tower",
                  "terralith:mage_tower_spring" -> Set.of(ecology("temperate_woodland"));
             case "minecraft:abandoned_camp_pale_garden", "terralith:mage_tower_summer" -> Set.of(ecology("temperate_forest"));
@@ -144,8 +145,21 @@ public final class InstanceStructureCompatibility {
         // A pack with any reachable habitat already owns the distribution.
         var nativeBiomes = entry.value().biomes();
         String id = id(entry);
-        if (id.isEmpty() || BIOMES.containsKey(id) || outputs.stream().anyMatch(nativeBiomes::contains)) return Set.of();
+        if (id.isEmpty() || BIOMES.containsKey(id) || nativeBiomes.size()==0 && id.startsWith("zens_better_")) return Set.of();
         Set<Holder<Biome>> targets = new HashSet<>();
+        // The native tags can intersect only a beach or one rare warm ocean. Preserve those
+        // matches and include TD's equivalent habitats when an independent site check exists.
+        if (id.equals("zens_better_ocean_monuments:monument") || id.equals("zens_better_ruined_portals:ruined_portal_frozen")) {
+            for (var output : outputs) {
+                if (nativeBiomes.contains(output) || (id.endsWith(":monument")
+                        ? output.is(biome("minecraft","ocean")) || output.is(biome("minecraft","cold_ocean"))
+                        : output.is(ecology("snowy_tundra")) || output.is(ecology("snowy_boreal_forest"))
+                          || output.is(ecology("snowy_boreal_woodland")) || output.is(ecology("glacial_highlands"))
+                          || output.is(ecology("alpine_tundra")))) targets.add(output);
+            }
+            return Set.copyOf(targets);
+        }
+        if (outputs.stream().anyMatch(nativeBiomes::contains)) return Set.of();
         var installed = installedHabitats(id, nativeBiomes.size() == 0);
         if (!installed.isEmpty()) {
             for (var output : outputs) if (output.unwrapKey().filter(installed::contains).isPresent()) targets.add(output);

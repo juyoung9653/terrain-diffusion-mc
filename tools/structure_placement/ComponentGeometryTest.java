@@ -121,6 +121,38 @@ public final class ComponentGeometryTest {
                 "kaisyn:village/exclusives/mediterranean/terminators/avenue/end",
                 "mmv:1_21_0/swamp/terminators/terminator_01"})
             check(ComponentGeometry.villagePath(id),"audited native village road family");
+        for (String id:List.of("barn","cowshed","henhouse","pigsty","sheepfold"))
+            check(ComponentGeometry.livestockHouse("zens_better_villages:savanna/houses/grounded/"+id),"livestock inside "+id);
+        check(!ComponentGeometry.livestockHouse("zens_better_villages:savanna/foundations/cowshed"),"foundation is not a shed");
+        check(!ComponentGeometry.livestockHouse("other:savanna/houses/cowshed"),"unknown shed retained");
+        for (String id:new String[]{"zens_better_villages:plains/foundations/armorer",
+                "zens_better_woodland_mansions:core_footing","zens_better_woodland_mansions:tower_keep",
+                "zens_better_ruined_portals:foundation/standard/small_1"})
+            check(ComponentGeometry.zenAttachment(id),"independent grade would bury a Zen building");
+        for (String id:new String[]{"zens_better_villages:plains/houses/grounded/cottage_1",
+                "zens_better_woodland_mansions:core_hall","zens_better_ruined_portals:standard/small_1",
+                "other:plains/foundations/armorer"})
+            check(!ComponentGeometry.zenAttachment(id),"preserve normal foundation checks");
+        for (String id:new String[]{"zens_better_villages:plains/streets/straight_1",
+                "zens_better_villages:desert/avenues/straight_01",
+                "zens_better_villages:taiga/zombie/streets/straight_03",
+                "zens_better_villages:savanna/zombie/avenues/corner_01",
+                "zens_better_villages:snowy/streets/corner_01"})
+            check(ComponentGeometry.villagePath(id),"Zen village road: " + id);
+        for (String id:new String[]{"zens_better_villages:plains/houses/house_01",
+                "zens_better_villages:desert/zombie/houses/house_01",
+                "zens_better_villages:snowy/foundations/base_01",
+                "zens_better_villages:taiga/terminators/end_01",
+                "zens_better_villages:swamp/streets/straight_01",
+                "zens_better_villages:village/plains/streets/straight_01",
+                "zens_better_villages:/streets/straight_01",
+                "zens_better_villages:plains//streets/straight_01",
+                "zens_better_villages:plains/streets/",
+                "zens_better_villages:plains/zombie/avenues/straight_01/",
+                "zens_better_villages:plains/avenues/nested/straight_01",
+                "zens_better_villages:plains/streets/bad name",
+                "zens_better_villages_extra:plains/streets/straight_01"})
+            check(!ComponentGeometry.villagePath(id),"not a Zen village road: " + id);
         for (String id:new String[]{"custom:village/plains/streets/house","minecraft:village/plains/houses/house_1",
                 "minecraft:village/plains/zombie/houses/plains_small_house_5",
                 "kaisyn:village/birch_forest_romanian/houses/birch_forest_large_house_1",

@@ -91,6 +91,8 @@ public final class StructureTerrain {
             if (rounded ? !StructurePieceOccupancy.requiresTerrainSupport(piece,terrainVersion>=6)
                     : !StructurePieceOccupancy.hasLegacyTerrainSupport(piece)) continue;
             if (rounded && StructurePieceOccupancy.buriedWellBottom(piece,start.getPieces())) continue;
+            if (terrainVersion>=9 && (StructurePieceOccupancy.zenAttachment(piece)
+                    || StructurePieceOccupancy.barnAnimal(piece,start.getPieces()))) continue;
             BoundingBox box = piece.getBoundingBox();
             if (piece instanceof PoolElementStructurePiece pool) {
                 // Terrain-matching paths follow the terrain; buildings need a rigid foundation.
@@ -98,7 +100,7 @@ public final class StructureTerrain {
                     paths.add(rect(box));
                     continue;
                 }
-                int grade=box.minY()+pool.getGroundLevelDelta()-1;
+                int grade=terrainVersion>=9 ? StructurePieceOccupancy.groundLevel(pool) : box.minY()+pool.getGroundLevelDelta()-1;
                 var mask=rounded ? StructurePieceOccupancy.groundMask(pool,terrainVersion>=7) : null;
                 // Only during assembly. Saved positions are already final. Never move a
                 // road, a connector, a compound building or a piece touching another box.

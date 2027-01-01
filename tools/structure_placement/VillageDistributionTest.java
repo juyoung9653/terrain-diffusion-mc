@@ -60,6 +60,9 @@ public final class VillageDistributionTest {
                 "terralith:village/desert","terrain-diffusion-mc:basic_village_taiga"})
             check(VillageDistributionGeometry.isVillage(id,false),"all known living village shapes are suppressed natively");
         check(VillageDistributionGeometry.isVillage("custom:settlement",true),"tagged custom villages join shared population");
+        check(VillageDistributionGeometry.isVillage("zens_better_villages:village_plains",false)
+                && VillageDistributionGeometry.group("zens_better_villages:village_plains",false)==VillageDistributionGeometry.Group.DISTINCTIVE,
+                "Zen villages use the existing distinctive quota");
         check(!VillageDistributionGeometry.isVillage("custom:ruined_village_house",false),"unrelated village ruins keep native placement");
         check(!VillageDistributionGeometry.isVillage("minecraft:pillager_outpost",false),"native non-village remains independent");
         check(!VillageDistributionGeometry.isVillage("cataclysm:abandoned_village",true),"Cataclysm abandoned ruin remains independent");

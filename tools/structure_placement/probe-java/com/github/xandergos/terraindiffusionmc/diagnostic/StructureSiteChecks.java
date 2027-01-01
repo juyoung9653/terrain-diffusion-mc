@@ -59,7 +59,68 @@ final class StructureSiteChecks {
         }
         return Map.of("status", "passed", "id", ID, "template", START_TEMPLATE.toString(),
                 "sampleSource", "controlled deep water with one shallow final footprint cell", "rotations", rotations,
-                "automaticGround", automaticGround(level,owner));
+                "automaticGround", automaticGround(level,owner),"zen", zen(level,owner));
+    }
+
+    // Controlled assembly only. Natural starts and physical supports are recorded by the census.
+    private static Map<String,Object> zen(ServerLevel level,ChunkPos owner) {
+        var access=level.registryAccess();
+        var registry=access.registryOrThrow(Registries.STRUCTURE);
+        var sets=access.registryOrThrow(Registries.STRUCTURE_SET);
+        var chunks=level.getChunkSource();
+        var generator=chunks.getGenerator();
+        var templates=level.getServer().getStructureManager();
+        var rows=new LinkedHashMap<String,Object>();
+        for (var entry:registry.entrySet()) {
+            var key=entry.getKey().location();
+            if (!key.getNamespace().startsWith("zens_better_")) continue;
+            String family=key.getNamespace().substring("zens_better_".length());
+            var set=sets.get(ResourceLocation.withDefaultNamespace(family));
+            if (key.getPath().endsWith("_leviathan")) continue;
+            if (set==null || set.structures().stream().filter(e -> e.structure().is(entry.getKey())).count()!=1)
+                throw new AssertionError("Missing or duplicate Zen member "+key);
+            var original=registry.get(ResourceLocation.withDefaultNamespace(key.getPath()));
+            if (original!=null && (original==entry.getValue()
+                    || set.structures().stream().noneMatch(e -> e.structure().value()==original)))
+                throw new AssertionError("Missing original "+key);
+            var row=new LinkedHashMap<String,Object>();
+            rows.put(key.toString(),row);
+            row.put("originalInSet",original!=null);
+            row.put("weight",set.structures().stream().filter(e -> e.structure().is(entry.getKey())).findFirst().orElseThrow().weight());
+            if (family.equals("nether_fossils") || family.equals("end_cities") || key.getPath().endsWith("_nether")) continue;
+            var start=entry.getValue().generate(access,generator,generator.getBiomeSource(),chunks.randomState(),
+                    templates,level.getSeed(),owner,0,level,b -> true);
+            row.put("assembledPieces",start.getPieces().size());
+            if (!start.isValid()) {
+                row.put("rejection","native assembly");
+                continue;
+            }
+            var saved=(PolicyStructureStart)(Object)start;
+            saved.terrainDiffusion$policyVersion(com.github.xandergos.terraindiffusionmc.world.structure.StructurePlacementRuntime.CURRENT_TERRAIN_POLICY);
+            var policy=StructurePlacementConfig.snapshotFor(registry).resolve(key.toString());
+            boolean shapes=StructureTerrain.shapes(start,policy,access);
+            row.put("ground",shapes);
+            if (!shapes) continue;
+            var collision=new com.github.xandergos.terraindiffusionmc.world.structure.StructurePieceOccupancy.CollisionContext();
+            var pieces=start.getPieces();
+            outer: for (int i=0;i<pieces.size();i++) for (int j=i+1;j<pieces.size();j++) {
+                var a=pieces.get(i); var b=pieces.get(j);
+                if (!collision.hasBlocks(a) || !collision.hasBlocks(b)) continue;
+                var box=b.getBoundingBox();
+                boolean stacked=com.github.xandergos.terraindiffusionmc.world.structure.StructurePieceOccupancy.CollisionContext.stacked(a,b);
+                if (collision.conflicts(a,b,a.getBoundingBox().intersects(box) || stacked)) {
+                    row.put("firstOverlap",java.util.List.of(((net.minecraft.world.level.levelgen.structure.PoolElementStructurePiece)a).getElement().toString(),
+                            ((net.minecraft.world.level.levelgen.structure.PoolElementStructurePiece)b).getElement().toString()));
+                    break outer;
+                }
+            }
+            if (!row.containsKey("firstOverlap")) {
+                var plan=StructureTerrain.plan(start,policy,generator,chunks.randomState(),level,new java.util.HashMap<>(),
+                        (reason,where) -> row.put("rejection",reason+" "+where));
+                row.put("terrainColumns",plan==null ? 0 : plan.columns().size());
+            }
+        }
+        return rows;
     }
 
     // Compare both policies on identical, unplaced pieces. This tests eligibility, not site viability.

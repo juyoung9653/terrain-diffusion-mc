@@ -88,6 +88,8 @@ def read_validation(path: Path, fingerprint: str, root: Path = ROOT) -> dict:
 
 def check_validations(paths: list[Path], fingerprint: str, root: Path = ROOT) -> list[dict]:
     entries = [read_validation(path, fingerprint, root) for path in paths]
+    if any("-PtdAiCache=true" in entry["result"].get("command", []) for entry in entries):
+        raise ValueError("AI cache checks are for iteration only. Use --full-terrain for release validation.")
     from streams_probe.release_checks import require_streams_coverage
     require_streams_coverage(entries, root=root)
     return entries
@@ -98,7 +100,7 @@ def assert_release_jar(mod: Path) -> None:
         diagnostic = [name for name in archive.namelist()
                       if "/diagnostic/" in name or "GrassWriteTrace" in name
                       or name.startswith(("td-ice-trace", "td-grass-write-trace",
-                                          "td-terrain-replay", "td-shore-audit"))]
+                                          "td-terrain-replay", "td-ai-cache", "td-shore-audit"))]
     if diagnostic:
         raise ValueError(f"release contains diagnostic output: {diagnostic[0]}")
 

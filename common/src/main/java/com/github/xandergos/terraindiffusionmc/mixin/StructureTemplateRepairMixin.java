@@ -1,6 +1,7 @@
 package com.github.xandergos.terraindiffusionmc.mixin;
 
 import com.github.xandergos.terraindiffusionmc.world.structure.StructureResourceRepairs;
+import com.github.xandergos.terraindiffusionmc.world.structure.ZenStructureResources;
 import com.github.xandergos.terraindiffusionmc.world.structure.VillagesUnboundCompatibility;
 import com.mojang.logging.LogUtils;
 import net.minecraft.nbt.CompoundTag;
@@ -33,9 +34,10 @@ public abstract class StructureTemplateRepairMixin {
         String key = id.toString();
         boolean village = VillagesUnboundCompatibility.matchesTemplate(key);
         boolean legacy = key.equals("epic:epic_dungeon/rooms/room15");
-        if (!village && !legacy && !StructureResourceRepairs.matchesTemplate(key)) return;
+        var split = ZenStructureResources.template(resourceManager,id);
+        if (split.isEmpty() && !village && !legacy && !StructureResourceRepairs.matchesTemplate(key)) return;
 
-        var source = resourceManager.getResource(id.withPath("structure/" + id.getPath() + ".nbt"));
+        var source = split.or(() -> resourceManager.getResource(id.withPath("structure/" + id.getPath() + ".nbt")));
         if (source.isEmpty() && legacy)
             source = resourceManager.getResource(id.withPath("structures/" + id.getPath() + ".nbt"));
         if (source.isEmpty()) return;
@@ -44,7 +46,7 @@ public abstract class StructureTemplateRepairMixin {
             var pools = FileToIdConverter.json("worldgen/template_pool");
             Predicate<String> exists = pool -> resourceManager.getResource(pools.idToFile(ResourceLocation.parse(pool))).isPresent();
             if (village) tag = VillagesUnboundCompatibility.adaptTemplate(key, tag, exists);
-            else if (!legacy) tag = StructureResourceRepairs.adaptTemplate(key, tag, exists);
+            else if (!legacy && split.isEmpty()) tag = StructureResourceRepairs.adaptTemplate(key, tag, exists);
             cir.setReturnValue(Optional.of(readStructure(tag)));
         } catch (IOException | RuntimeException exception) {
             LogUtils.getLogger().warn("TD could not adapt template {}, using original resource", id, exception);

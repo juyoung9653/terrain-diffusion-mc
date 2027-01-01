@@ -54,6 +54,58 @@ public final class StructurePieceOccupancy {
                 && airMarker((PoolElementStructurePiece)piece)!=null) return false;
         return requiresTerrainSupport(piece);
     }
+    static boolean zenAttachment(StructurePiece piece) {
+        return piece instanceof PoolElementStructurePiece pool && pool.getElement().getClass()==SinglePoolElement.class
+                && ((SinglePoolTemplateAccess)pool.getElement()).terrainDiffusion$templateIdentity().left()
+                        .map(id -> id.getNamespace().startsWith("zens_better_") && ComponentGeometry.zenAttachment(id.toString()))
+                        .orElse(false);
+    }
+    private static String templateId(StructurePiece piece) {
+        if (!(piece instanceof PoolElementStructurePiece pool) || !(pool.getElement() instanceof SinglePoolElement)) return "";
+        return ((SinglePoolTemplateAccess)pool.getElement()).terrainDiffusion$templateIdentity().left()
+                .map(Object::toString).orElse("");
+    }
+
+    // Some rigid buildings have a built-in basement below the socket that meets the street.
+    static int groundLevel(PoolElementStructurePiece pool) {
+        int nativeLevel=pool.getBoundingBox().minY()+pool.getGroundLevelDelta()-1;
+        if (pool.getElement().getClass()!=SinglePoolElement.class) return nativeLevel;
+        String id=templateId(pool);
+        if (!(id.startsWith("zens_better_villages:") && id.contains("/houses/"))
+                && !id.startsWith("zens_better_pillager_outposts:")
+                && !id.startsWith("zens_better_woodland_mansions:")) return nativeLevel;
+        var template=((SinglePoolTemplateAccess)pool.getElement()).terrainDiffusion$template(
+                ((PoolElementPieceAccess)pool).terrainDiffusion$templates());
+        var palettes=((StructureTemplatePaletteAccess)template).terrainDiffusion$palettes();
+        if (palettes.size()!=1) return nativeLevel;
+        for (var block:palettes.getFirst().blocks()) {
+            if (block.nbt()==null || !block.nbt().getString("pool").equals("minecraft:empty")) continue;
+            switch (block.nbt().getString("name")) {
+                case "minecraft:building_entrance","zens_better_pillager_outposts:keep",
+                     "zens_better_pillager_outposts:building","zens_better_pillager_outposts:gate_entry",
+                     "zens_better_pillager_outposts:tower_entry","zens_better_woodland_mansions:wing_door",
+                     "zens_better_woodland_mansions:corner_door":
+                    return pool.getPosition().getY()+block.pos().getY()-1;
+            }
+        }
+        return nativeLevel;
+    }
+
+    static boolean barnAnimal(StructurePiece child,List<StructurePiece> pieces) {
+        if (!ComponentGeometry.animalMarker(templateId(child))) return false;
+        return pieces.stream().anyMatch(parent -> containedMob(parent,child));
+    }
+    private static boolean containedMob(StructurePiece parent,StructurePiece child) {
+        var box=child.getBoundingBox();
+        if (box.getXSpan()!=1 || box.getZSpan()!=1 || box.getYSpan()>3
+                || !parent.getBoundingBox().isInside(box.getCenter())
+                || box.minY()<=parent.getBoundingBox().minY() || box.maxY()>=parent.getBoundingBox().maxY()) return false;
+        String marker=templateId(child);
+        if (marker.startsWith("zens_better_woodland_mansions:compat/"))
+            return templateId(parent).startsWith("zens_better_woodland_mansions:");
+        if (!ComponentGeometry.animalMarker(marker)) return false;
+        return ComponentGeometry.livestockHouse(templateId(parent));
+    }
     /**
      * One immutable world-space write mask for a known rigid single-pool
      * element. Unknown elements and spatial processors return {@code null} so
@@ -219,6 +271,13 @@ public final class StructurePieceOccupancy {
     }
     /** Scoped to one generated start's pair scan, before terrain planning can move its pieces. */
     public static final class CollisionContext {
+        public static boolean stacked(StructurePiece first,StructurePiece second) {
+            var box=second.getBoundingBox();
+            return first instanceof PoolElementStructurePiece a && second instanceof PoolElementStructurePiece b
+                    && a.getElement().getProjection()==StructureTemplatePool.Projection.RIGID
+                    && b.getElement().getProjection()==StructureTemplatePool.Projection.RIGID
+                    && a.getBoundingBox().intersects(box.minX(),box.minZ(),box.maxX(),box.maxZ());
+        }
         private final Map<StructurePiece,Boolean> writes=new IdentityHashMap<>();
         private final ComponentGeometry.FootprintCache<StructurePiece> footprints=
                 new ComponentGeometry.FootprintCache<>(StructurePieceOccupancy::occupied);
@@ -228,6 +287,9 @@ public final class StructurePieceOccupancy {
         /** Native terrain-matching paths deliberately share attachment envelopes with buildings. */
         public boolean conflicts(StructurePiece first,StructurePiece second,boolean envelopesConflict) {
             if (!envelopesConflict) return false;
+            if (containedMob(first,second) || containedMob(second,first)) return false;
+            if (!first.getBoundingBox().intersects(second.getBoundingBox())
+                    && (zenAttachment(first) || zenAttachment(second))) return false;
             if (nativePath(first) || nativePath(second) || nativeFeature(first) || nativeFeature(second)) return false;
             var a=footprints.get(first);
             var b=footprints.get(second);
@@ -255,10 +317,14 @@ public final class StructurePieceOccupancy {
         if ((element.getClass()!=LegacySinglePoolElement.class && element.getClass()!=SinglePoolElement.class)
                 || element.getProjection()!=StructureTemplatePool.Projection.TERRAIN_MATCHING) return false;
         var access=(SinglePoolTemplateAccess)element;
-        if (!access.terrainDiffusion$templateIdentity().left().map(id -> ComponentGeometry.villagePath(id.toString())).orElse(false)) return false;
-        // Native rule and rot processors alter states/remove blocks; custom position transforms stay conservative.
+        if (!access.terrainDiffusion$templateIdentity().left().map(id -> ComponentGeometry.villagePath(id.toString())
+                || id.getNamespace().equals("zens_better_pillager_outposts") && (id.getPath().startsWith("plot_")
+                    || id.getPath().startsWith("yard_") || id.getPath().startsWith("wall_") || id.getPath().startsWith("belt_")))
+                .orElse(false)) return false;
+        // Native protected-block filters only discard writes, just like rot processors.
         return access.terrainDiffusion$processors().value().list().stream().allMatch(processor ->
                 processor.getClass()==net.minecraft.world.level.levelgen.structure.templatesystem.RuleProcessor.class
+                        || processor.getClass()==net.minecraft.world.level.levelgen.structure.templatesystem.ProtectedBlockProcessor.class
                         || processor.getClass()==net.minecraft.world.level.levelgen.structure.templatesystem.BlockRotProcessor.class);
     }
     private static ComponentGeometry.Footprint occupied(StructurePiece piece) {

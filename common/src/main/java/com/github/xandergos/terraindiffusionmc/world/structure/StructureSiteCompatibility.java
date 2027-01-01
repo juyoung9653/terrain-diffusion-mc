@@ -16,7 +16,9 @@ public final class StructureSiteCompatibility {
     @FunctionalInterface public interface HeightLookup { Heights at(int x, int z); }
     public record Result(boolean accepted, boolean applicable, int sampledColumns, String reason) { }
 
-    public static boolean appliesTo(String structureId) { return BETTER_OCEAN_MONUMENT.equals(structureId); }
+    public static boolean appliesTo(String structureId) {
+        return BETTER_OCEAN_MONUMENT.equals(structureId) || "zens_better_ocean_monuments:monument".equals(structureId);
+    }
 
     /** Extra decoration phases used by ground jigsaws. Keep pre-8 starts on their saved plan. */
     public static boolean extraGroundStep(int version, String id, String step, String adjustment) {

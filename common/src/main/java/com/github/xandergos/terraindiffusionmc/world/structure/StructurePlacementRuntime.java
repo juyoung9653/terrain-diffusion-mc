@@ -20,7 +20,7 @@ import java.util.concurrent.atomic.LongAdder;
 import java.util.function.Predicate;
 
 public final class StructurePlacementRuntime {
-    public static final int CURRENT_TERRAIN_POLICY = 8;
+    public static final int CURRENT_TERRAIN_POLICY = 9;
     private static final Map<ChunkGeneratorStructureState, StructureReservations> PLANNERS = Collections.synchronizedMap(new WeakHashMap<>());
     private static final Map<StructureStart, StructureTerrain.Plan> PLANS = Collections.synchronizedMap(new WeakHashMap<>());
     private static final Set<String> DIAGNOSTICS = ConcurrentHashMap.newKeySet();
@@ -286,7 +286,10 @@ public final class StructurePlacementRuntime {
                 if (accepted && (StructureSiteCompatibility.appliesTo(id)
                         || (!targets.isEmpty() && StructureSiteCompatibility.needsWaterCheck(id)))) {
                     var box = start.getBoundingBox();
-                    var bounds = new StructureSiteCompatibility.Bounds(box.minX(), box.minY(), box.minZ(),
+                    // Zen's first shell starts at the prismarine floor. Its legs extend 67 blocks below it.
+                    int floorY = id.equals("zens_better_ocean_monuments:monument")
+                            ? start.getPieces().getFirst().getBoundingBox().minY() : box.minY();
+                    var bounds = new StructureSiteCompatibility.Bounds(box.minX(), floorY, box.minZ(),
                             box.maxX(), box.maxY(), box.maxZ());
                     var site = StructureSiteCompatibility.check(id, bounds, policy.maxCutBlocks(),
                             policy.maxTerrainSamples(), generator.getSeaLevel(), (x,z) -> {
@@ -325,12 +328,7 @@ public final class StructurePlacementRuntime {
                 var collisions=new StructurePieceOccupancy.CollisionContext();
                 for (int i=0; accepted && shaped && i<pieces.size(); i++) for (int j=i+1; j<pieces.size(); j++) {
                     if (!collisions.hasBlocks(pieces.get(i)) || !collisions.hasBlocks(pieces.get(j))) continue;
-                    boolean stackedBuildings=pieces.get(i) instanceof PoolElementStructurePiece a
-                            && pieces.get(j) instanceof PoolElementStructurePiece b
-                            && a.getElement().getProjection()==net.minecraft.world.level.levelgen.structure.pools.StructureTemplatePool.Projection.RIGID
-                            && b.getElement().getProjection()==net.minecraft.world.level.levelgen.structure.pools.StructureTemplatePool.Projection.RIGID
-                            && shaped
-                            && a.getBoundingBox().intersects(b.getBoundingBox().minX(),b.getBoundingBox().minZ(),b.getBoundingBox().maxX(),b.getBoundingBox().maxZ());
+                    boolean stackedBuildings=StructurePieceOccupancy.CollisionContext.stacked(pieces.get(i),pieces.get(j));
                     if (collisions.conflicts(pieces.get(i),pieces.get(j),
                             stackedBuildings || pieces.get(i).getBoundingBox().intersects(pieces.get(j).getBoundingBox()))) {
                         if (DIAGNOSTICS.add(id+":first-component-conflict")) {

@@ -73,6 +73,11 @@ public final class InstanceStructureCompatibilityTest {
         mapping(active,exclusive+"village_wandering_trader_camp",List.of(biome("terralith:desert_oasis")),Set.of(desert));
         mapping(active,"farmers_structures:sushis",List.of(biome("minecraft:river")),Set.of(river,reed));
         var originalSea = biome("minecraft:deep_ocean");
+        mapping(active,"zens_better_mineshafts:mineshaft_mesa",badlands,Set.of(steppe));
+        mapping(active,"zens_better_ocean_monuments:monument",List.of(originalSea),Set.of(ocean,cold));
+        mapping(active,"zens_better_ruined_portals:ruined_portal_frozen",List.of(biome("minecraft:grove")),Set.of(winter,ice));
+        mapping(active,"zens_better_end_cities:end_city",List.of(biome("minecraft:end_highlands")),Set.of());
+        mapping(active,"zens_better_nether_fossils:nether_fossil",List.of(biome("minecraft:soul_sand_valley")),Set.of());
         for (String id : List.of("hopo:underwater/underwater_city","cataclysm:sunken_city",
                 "towns_and_towers:pillager_outpost_ocean","towns_and_towers:village_ocean")) {
             mapping(active,id,List.of(originalSea),Set.of(ocean,cold));
