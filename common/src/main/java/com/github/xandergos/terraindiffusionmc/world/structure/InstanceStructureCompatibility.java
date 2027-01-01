@@ -19,14 +19,11 @@ import net.minecraft.world.level.levelgen.structure.StructureSet;
 import net.minecraft.world.level.levelgen.structure.placement.StructurePlacement;
 
 /**
- * World-local adapters for structures whose original biome is deliberately not
- * part of TD's natural biome palette.  These adapters never change a normal
- * world's predicate, placement, or registry data.
+ * Translate native habitat lists only for TD worlds. Registry tags and placement stay intact.
  */
 public final class InstanceStructureCompatibility {
     private static final ResourceKey<Biome> UNDERGROUND_JUNGLE = biome("terralith", "cave/underground_jungle");
     private static final ResourceKey<Biome> DEEP_CAVES = biome("terralith", "cave/deep_caves");
-    private static final ResourceKey<Biome> FUNGAL_CAVES = biome("terralith", "cave/fungal_caves");
     private static final ResourceKey<Biome> MANGROVE_SWAMP = biome("terrain-diffusion-mc", "ecology/mangrove_swamp");
 
     private static final Map<String, ResourceKey<Biome>> BIOMES = Map.ofEntries(
@@ -37,93 +34,80 @@ public final class InstanceStructureCompatibility {
             Map.entry("terralith:underground/oak_cabin", UNDERGROUND_JUNGLE),
             Map.entry("terralith:underground_cabin", UNDERGROUND_JUNGLE),
             Map.entry("bettermineshafts:mineshaft_lush", UNDERGROUND_JUNGLE),
-            Map.entry("bettermineshafts:mineshaft_dripstone", DEEP_CAVES),
-            Map.entry("bettermineshafts:mineshaft_mushroom", FUNGAL_CAVES));
+            Map.entry("bettermineshafts:mineshaft_dripstone", DEEP_CAVES));
 
     private InstanceStructureCompatibility() { }
 
-    // General habitat conversions never broaden all badlands, mushroom or deep-sea tags.
-    private static final Map<ResourceKey<Biome>, ResourceKey<Biome>> HABITATS = habitats();
+    // One step from a native tag member to its compatible habitats. Never expand
+    // a translated biome again: a river forest must not turn every forest into a swamp.
+    private static final Map<ResourceKey<Biome>, Set<ResourceKey<Biome>>> HABITATS = habitats();
 
-    private static Map<ResourceKey<Biome>, ResourceKey<Biome>> habitats() {
-        Map<ResourceKey<Biome>, ResourceKey<Biome>> result = new HashMap<>();
+    private static Map<ResourceKey<Biome>, Set<ResourceKey<Biome>>> habitats() {
+        Map<ResourceKey<Biome>, Set<ResourceKey<Biome>>> result = new HashMap<>();
         match(result, "desert", "desert");
         match(result, "temperate_grassland", "plains", "sunflower_plains", "meadow");
-        match(result, "temperate_forest", "forest", "dark_forest", "old_growth_birch_forest");
-        match(result, "temperate_woodland", "birch_forest", "flower_forest", "cherry_grove");
-        match(result, "boreal_forest", "taiga", "old_growth_spruce_taiga", "old_growth_pine_taiga");
-        match(result, "montane_forest", "windswept_forest");
-        match(result, "dry_grassland", "savanna");
-        match(result, "dry_woodland", "savanna_plateau", "windswept_savanna");
-        match(result, "tropical_forest", "jungle", "bamboo_jungle");
-        match(result, "tropical_woodland", "sparse_jungle");
+        match(result, "cold_grassland", "plains", "meadow", "windswept_hills", "windswept_gravelly_hills");
+        match(result, "temperate_woodland", "plains", "sunflower_plains", "meadow",
+                "forest", "birch_forest", "old_growth_birch_forest");
+        match(result, "temperate_forest", "forest", "dark_forest", "birch_forest", "old_growth_birch_forest");
+        match(result, "temperate_rainforest", "forest", "dark_forest", "old_growth_birch_forest");
+        match(result, "riparian_forest", "forest", "birch_forest");
+        match(result, "boreal_forest", "taiga", "old_growth_spruce_taiga", "old_growth_pine_taiga", "windswept_forest");
+        match(result, "boreal_woodland", "taiga", "old_growth_spruce_taiga", "old_growth_pine_taiga", "windswept_forest");
+        match(result, "montane_forest", "windswept_forest", "taiga", "old_growth_spruce_taiga", "windswept_hills");
+        match(result, "dry_grassland", "savanna", "savanna_plateau", "windswept_savanna");
+        match(result, "dry_woodland", "savanna", "savanna_plateau", "windswept_savanna");
+        match(result, "tropical_forest", "jungle", "sparse_jungle");
+        match(result, "tropical_woodland", "jungle", "sparse_jungle");
         match(result, "snowy_boreal_forest", "snowy_taiga", "grove");
-        match(result, "snowy_tundra", "snowy_plains");
-        match(result, "alpine_tundra", "snowy_slopes", "jagged_peaks");
-        match(result, "glacial_highlands", "frozen_peaks", "ice_spikes");
+        match(result, "snowy_boreal_woodland", "snowy_taiga", "grove", "snowy_plains");
+        match(result, "snowy_tundra", "snowy_plains", "ice_spikes");
+        match(result, "alpine_tundra", "snowy_slopes", "jagged_peaks", "frozen_peaks", "stony_peaks");
+        match(result, "glacial_highlands", "frozen_peaks", "ice_spikes", "jagged_peaks");
         match(result, "freshwater_swamp", "swamp");
+        match(result, "reed_marsh", "swamp");
         match(result, "mangrove_swamp", "mangrove_swamp");
-        result.put(biome("minecraft", "lush_caves"), UNDERGROUND_JUNGLE);
-        result.put(biome("minecraft", "dripstone_caves"), DEEP_CAVES);
-        result.put(biome("terralith", "glacial_chasm"), biome("terrain-diffusion-mc", "ecology/glacial_highlands"));
+        result.put(biome("terralith", "glacial_chasm"), Set.of(ecology("glacial_highlands")));
         return Map.copyOf(result);
     }
 
-    private static void match(Map<ResourceKey<Biome>, ResourceKey<Biome>> result, String destination, String... origins) {
+    private static void match(Map<ResourceKey<Biome>, Set<ResourceKey<Biome>>> result, String destination, String... origins) {
         var target = ecology(destination);
-        for (String origin : origins) result.put(biome("minecraft", origin), target);
+        for (String origin : origins)
+            result.computeIfAbsent(biome("minecraft", origin), ignored -> new HashSet<>()).add(target);
     }
 
     private static ResourceKey<Biome> ecology(String path) {
         return biome("terrain-diffusion-mc", "ecology/" + path);
     }
 
-    /** Only these seven installed tags consist entirely of absent optional biome providers. */
-    private static Set<ResourceKey<Biome>> installedHabitats(String id, boolean empty) {
-        var optional = switch (id) {
-            case "towns_and_towers:exclusives/village_iberian",
-                 "towns_and_towers:exclusives/pillager_outpost_iberian" -> ecology("dry_grassland");
-            case "towns_and_towers:exclusives/village_nilotic",
-                 "towns_and_towers:exclusives/pillager_outpost_nilotic" -> ecology("freshwater_swamp");
-            case "towns_and_towers:exclusives/village_rustic",
-                 "towns_and_towers:exclusives/pillager_outpost_rustic" -> ecology("temperate_forest");
-            case "towns_and_towers:exclusives/village_piglin" -> ecology("dry_woodland");
-            default -> null;
-        };
-        if (optional != null) return Set.of(optional);
-        if (empty) return Set.of();
+    private static Set<ResourceKey<Biome>> land(String... paths) {
+        Set<ResourceKey<Biome>> targets = new HashSet<>();
+        for (String path : paths) targets.add(ecology(path));
+        return Set.copyOf(targets);
+    }
+
+    // These designs have a narrower climate or a separate water check.
+    private static Set<ResourceKey<Biome>> installedHabitats(String id) {
         return switch (id) {
-            case "betterarcheology:archeologist_camp_redsand", "betterarcheology:mesa_ruins",
-                 "bettermineshafts:mineshaft_mesa", "bettermineshafts:mineshaft_red_desert",
-                 "illagerinvasion:firecaller_hut", "minecraft:mineshaft_mesa", "zens_better_mineshafts:mineshaft_mesa",
-                 "mmr:mesa_mineshaft", "mmr:mesa_mineshaft_underground", "morevillagers:village_badlands",
-                 "mtr:badlands_temple", "terralith:rubble_mesa", "towns_and_towers:village_badlands",
-                 "towns_and_towers:pillager_outpost_badlands" -> Set.of(ecology("steppe"));
-            case "minecraft:abandoned_camp_wooded_badlands", "towns_and_towers:village_wooded_badlands",
-                 "towns_and_towers:pillager_outpost_wooded_badlands", "towns_and_towers:exclusives/village_mediterranean",
-                 "towns_and_towers:exclusives/pillager_outpost_mediterranean" -> Set.of(ecology("dry_woodland"));
-            case "towns_and_towers:village_mushroom_fields", "towns_and_towers:pillager_outpost_mushroom_fields",
-                 "villages_unbound:village_mushroom_fields", "terralith:mage_complex" -> Set.of(ecology("temperate_rainforest"));
-            case "mmr:deep_dark_mineshaft_underground", "zens_better_ancient_cities:ancient_city",
-                 "minecraft:ancient_city" -> Set.of(DEEP_CAVES);
-            case "minecraft:abandoned_camp_dappled_forest", "terralith:mage_tower",
-                 "terralith:mage_tower_spring" -> Set.of(ecology("temperate_woodland"));
-            case "minecraft:abandoned_camp_pale_garden", "terralith:mage_tower_summer" -> Set.of(ecology("temperate_forest"));
-            case "terralith:mage_tower_autumn" -> Set.of(ecology("boreal_forest"));
-            case "terralith:mage_tower_winter", "terralith:igloo" -> Set.of(ecology("snowy_boreal_forest"));
-            case "terralith:valley_lodge" -> Set.of(ecology("boreal_woodland"));
-            case "towns_and_towers:exclusives/village_classic",
-                 "towns_and_towers:exclusives/pillager_outpost_classic" -> Set.of(ecology("temperate_grassland"));
+            case "towns_and_towers:exclusives/village_mediterranean",
+                 "towns_and_towers:exclusives/pillager_outpost_mediterranean" -> land("dry_woodland", "dry_grassland");
+            case "terralith:valley_lodge" -> land("boreal_woodland", "montane_forest", "boreal_forest");
             case "towns_and_towers:exclusives/village_swedish",
-                 "towns_and_towers:exclusives/pillager_outpost_swedish" -> Set.of(ecology("boreal_forest"));
+                 "towns_and_towers:exclusives/pillager_outpost_swedish" -> land("boreal_forest", "boreal_woodland");
             case "towns_and_towers:exclusives/village_tudor",
-                 "towns_and_towers:exclusives/pillager_outpost_tudor" -> Set.of(ecology("cold_grassland"));
+                 "towns_and_towers:exclusives/pillager_outpost_tudor" -> land("cold_grassland");
             case "towns_and_towers:exclusives/village_wandering_trader_camp",
                  "towns_and_towers:exclusives/pillager_outpost_oriental" -> Set.of(ecology("desert"));
+            case "minecraft:village_plains", "terrain-diffusion-mc:basic_village_plains", "zens_better_villages:village_plains" ->
+                    land("temperate_grassland", "cold_grassland", "temperate_woodland", "riparian_forest");
+            case "minecraft:village_snowy", "terrain-diffusion-mc:basic_village_snowy", "zens_better_villages:village_snowy" ->
+                    land("snowy_tundra", "snowy_boreal_forest", "snowy_boreal_woodland");
+            case "minecraft:village_savanna", "terrain-diffusion-mc:basic_village_savanna", "zens_better_villages:village_savanna" ->
+                    land("dry_grassland", "dry_woodland", "tropical_woodland");
             case "farmers_structures:sushis" -> Set.of(ecology("riparian_forest"), ecology("reed_marsh"));
             case "hopo:underwater/underwater_city", "cataclysm:sunken_city", "towns_and_towers:village_ocean",
                  "towns_and_towers:pillager_outpost_ocean" -> Set.of(biome("minecraft", "ocean"), biome("minecraft", "cold_ocean"));
-            case "terralith:spire" -> Set.of(biome("minecraft", "frozen_ocean"), ecology("glacial_highlands"));
             default -> Set.of();
         };
     }
@@ -142,34 +126,47 @@ public final class InstanceStructureCompatibility {
     }
 
     private static Set<Holder<Biome>> destinations(Holder<Structure> entry, Set<Holder<Biome>> outputs) {
-        // A pack with any reachable habitat already owns the distribution.
         var nativeBiomes = entry.value().biomes();
         String id = id(entry);
-        if (id.isEmpty() || BIOMES.containsKey(id) || nativeBiomes.size()==0 && id.startsWith("zens_better_")) return Set.of();
+        if (nativeBiomes.size() == 0 || id.isEmpty() || BIOMES.containsKey(id)) return Set.of();
+        // Mountain tags also include meadows and plateaus. Their lowland equivalents
+        // lose the terrain requirement, so keep the pack's explicit mountain sites.
+        switch (id) {
+            case "keeb_struc_lush:keeb_struc_lush", "minecraft:ruined_portal_mountain",
+                 "zens_better_ruined_portals:ruined_portal_mountain",
+                 "zens_better_ruined_portals:ruined_portal_buried_mountain" -> { return Set.of(); }
+        }
         Set<Holder<Biome>> targets = new HashSet<>();
-        // The native tags can intersect only a beach or one rare warm ocean. Preserve those
-        // matches and include TD's equivalent habitats when an independent site check exists.
-        if (id.equals("zens_better_ocean_monuments:monument") || id.equals("zens_better_ruined_portals:ruined_portal_frozen")) {
-            for (var output : outputs) {
-                if (nativeBiomes.contains(output) || (id.endsWith(":monument")
-                        ? output.is(biome("minecraft","ocean")) || output.is(biome("minecraft","cold_ocean"))
-                        : output.is(ecology("snowy_tundra")) || output.is(ecology("snowy_boreal_forest"))
-                          || output.is(ecology("snowy_boreal_woodland")) || output.is(ecology("glacial_highlands"))
-                          || output.is(ecology("alpine_tundra")))) targets.add(output);
+        for (var output : outputs) if (nativeBiomes.contains(output)) targets.add(output);
+        boolean reachable = !targets.isEmpty();
+        int originalCount = targets.size();
+
+        // Preserve the native water checks and the separate depth-checked monument designs.
+        var installed = installedHabitats(id);
+        Set<ResourceKey<Biome>> additions = new HashSet<>();
+        if (StructureSiteCompatibility.appliesTo(id)) {
+            additions.add(biome("minecraft", "ocean"));
+            additions.add(biome("minecraft", "cold_ocean"));
+        } else if (id.equals("zens_better_ruined_portals:ruined_portal_frozen")) {
+            additions.addAll(land("snowy_tundra", "snowy_boreal_forest", "snowy_boreal_woodland",
+                    "glacial_highlands", "alpine_tundra"));
+        } else if (!installed.isEmpty()) {
+            // Do not switch an already reachable native site to a different water policy.
+            if (reachable && StructureSiteCompatibility.needsWaterCheck(id)) return Set.of();
+            additions.addAll(installed);
+        } else {
+            for (var origin : nativeBiomes) {
+                var key = origin.unwrapKey().orElse(null);
+                if (key == null) continue;
+                additions.addAll(HABITATS.getOrDefault(key, Set.of()));
+                if (!reachable && key.equals(biome("minecraft", "lush_caves"))) additions.add(UNDERGROUND_JUNGLE);
+                if (!reachable && key.equals(biome("minecraft", "dripstone_caves"))) additions.add(DEEP_CAVES);
             }
-            return Set.copyOf(targets);
         }
-        if (outputs.stream().anyMatch(nativeBiomes::contains)) return Set.of();
-        var installed = installedHabitats(id, nativeBiomes.size() == 0);
-        if (!installed.isEmpty()) {
-            for (var output : outputs) if (output.unwrapKey().filter(installed::contains).isPresent()) targets.add(output);
-            return Set.copyOf(targets);
-        }
-        for (var origin : nativeBiomes) {
-            var target = origin.unwrapKey().map(HABITATS::get).orElse(null);
-            if (target != null) for (var output : outputs) if (output.is(target)) targets.add(output);
-        }
-        return Set.copyOf(targets);
+        for (var output : outputs) if (output.unwrapKey().filter(additions::contains).isPresent()) targets.add(output);
+        // An assignment replaces the predicate in preflight, generation and locate.
+        // Leave the original in charge when there is no new reachable destination.
+        return targets.size() == originalCount ? Set.of() : Set.copyOf(targets);
     }
 
     private static ResourceKey<Biome> biome(String namespace, String path) {

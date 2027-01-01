@@ -7,7 +7,7 @@ else:
 
 
 def main():
-    run_compatibility_test("instance-structure-compat-tests", "InstanceStructureCompatibility")
+    run_compatibility_test("instance-structure-compat-tests", "InstanceStructureCompatibility", "StructureSiteCompatibility")
     runtime = (STRUCTURE / "StructurePlacementRuntime.java").read_text(encoding="utf-8")
     reservations = (STRUCTURE / "StructureReservations.java").read_text(encoding="utf-8")
     mixin = (MOD_SOURCE / "mixin/ChunkGeneratorStructureStateMixin.java").read_text(encoding="utf-8")

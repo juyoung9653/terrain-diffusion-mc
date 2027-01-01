@@ -203,7 +203,8 @@ def wetland_compat_receipt(path: Path, *, physical_requested: bool) -> str:
         return "wetland_compat_receipt_missing"
     structure, wetland = structures[0], wetlands[0]
     mappings = structure.get("mappings")
-    if (structure.get("status") != "passed" or not isinstance(mappings, list) or len(mappings) != 8
+    if (structure.get("status") != "passed" or not isinstance(mappings, list) or len(mappings) != 7
+            or structure.get("mushroomMineshaftFungalEligibilityPreserved") is not True
             or any(row.get("effectivePredicateAdmitsMappedBiome") is not True
                    or row.get("possibleStructureSetRetained") is not True
                    or row.get("locatePlacementRetained") is not True for row in mappings)

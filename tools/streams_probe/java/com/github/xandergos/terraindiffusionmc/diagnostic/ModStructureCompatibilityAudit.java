@@ -1,6 +1,7 @@
 package com.github.xandergos.terraindiffusionmc.diagnostic;
 
 import com.github.xandergos.terraindiffusionmc.world.structure.InstanceStructureCompatibility;
+import com.github.xandergos.terraindiffusionmc.world.structure.ScaledStructureState;
 import com.github.xandergos.terraindiffusionmc.world.structure.StructureReservations;
 import com.github.xandergos.terraindiffusionmc.config.StructurePlacementConfig;
 import com.google.gson.JsonArray;
@@ -38,7 +39,6 @@ public final class ModStructureCompatibilityAudit {
         MAPPINGS.put("terralith:underground/oak_cabin", "terralith:cave/underground_jungle");
         MAPPINGS.put("bettermineshafts:mineshaft_lush", "terralith:cave/underground_jungle");
         MAPPINGS.put("bettermineshafts:mineshaft_dripstone", "terralith:cave/deep_caves");
-        MAPPINGS.put("bettermineshafts:mineshaft_mushroom", "terralith:cave/fungal_caves");
     }
     private static final String GALLEON = "supplementaries:galleon";
     private static final String GALLEON_SET = "supplementaries:galleons";
@@ -77,6 +77,13 @@ public final class ModStructureCompatibilityAudit {
                 mappings.add(row);
             }
             result.add("mappings", mappings);
+            String mushroomId = "bettermineshafts:mineshaft_mushroom";
+            var mushroom = required(structures, mushroomId, "structure").value();
+            var fungal = required(biomes, "terralith:cave/fungal_caves", "biome");
+            var allowed = InstanceStructureCompatibility.validBiomes(source, mushroomId, mushroom.biomes()::contains,
+                    ScaledStructureState.destinations(state, mushroom));
+            require(allowed.test(fungal) == mushroom.biomes().contains(fungal), "mushroom mineshaft changed fungal eligibility");
+            result.addProperty("mushroomMineshaftFungalEligibilityPreserved", true);
             Holder<Structure> galleon = required(structures, GALLEON, "galleon structure");
             StructureSet galleonSet = state.possibleStructureSets().stream()
                     .map(Holder::value).filter(set -> set.structures().stream()

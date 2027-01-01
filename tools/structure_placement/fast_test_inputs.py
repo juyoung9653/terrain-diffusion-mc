@@ -54,7 +54,7 @@ TESTS = {
                        ["PASS: Better Ocean Monuments deep-water site compatibility and template ground rules"]),
     "lush-ruins": ("LushCaveRuinsCompatibility", ["LushCaveRuinsCompatibility"],
                    ["LushCaveRuinsCompatibilityTest: PASS", "LushCaveRuinsIntegrationTest: PASS"]),
-    "instance-compat": ("InstanceStructureCompatibility", ["InstanceStructureCompatibility"],
+    "instance-compat": ("InstanceStructureCompatibility", ["InstanceStructureCompatibility", "StructureSiteCompatibility"],
                         ["InstanceStructureCompatibilityTest: PASS", "InstanceStructureCompatibilityIntegrationTest: PASS"]),
     "lush-ruins-data": ("LushCaveRuinsLegacyData", ["LushCaveRuinsLegacyData"], ["LushCaveRuinsLegacyDataTest: PASS"]),
     "config": ("StructureConfig", [], ["PASS: config inheritance"]),

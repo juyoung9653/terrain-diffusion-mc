@@ -56,11 +56,12 @@ def run_structure_test(directory: str, test_class: str, *sources: str,
     compile_and_run(ROOT / "build" / directory, files, test_class, encoding=encoding, args=args)
 
 
-def run_compatibility_test(directory: str, name: str) -> None:
+def run_compatibility_test(directory: str, name: str, *dependencies: str) -> None:
     output = ensure_output(ROOT / "build" / directory)
     java = Path(os.environ.get("JAVA_HOME", "C:/Program Files/Android/Android Studio/jbr")) / "bin"
     test_class = name + "Test"
-    run([java / "javac", "--release", "21", "-d", output, STRUCTURE / (name + ".java"),
+    run([java / "javac", "--release", "21", "-d", output,
+         *(STRUCTURE / (item + ".java") for item in (name, *dependencies)),
          HERE / (test_class + ".java"), *sorted((HERE / "compat_stubs").rglob("*.java"))])
     run([java / "java", "-ea", "-cp", output,
          "com.github.xandergos.terraindiffusionmc.world.structure." + test_class])

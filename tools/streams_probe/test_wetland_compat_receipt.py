@@ -13,7 +13,8 @@ MODULE = importlib.util.module_from_spec(SPEC); SPEC.loader.exec_module(MODULE)
 
 MAPPING = {"effectivePredicateAdmitsMappedBiome": True, "possibleStructureSetRetained": True,
            "locatePlacementRetained": True}
-STRUCTURE = {"event": "mod_structure_compatibility_audit", "status": "passed", "mappings": [MAPPING] * 8,
+STRUCTURE = {"event": "mod_structure_compatibility_audit", "status": "passed", "mappings": [MAPPING] * 7,
+             "mushroomMineshaftFungalEligibilityPreserved": True,
              "galleon": {"placementClass": "net.mehvahdjukaar.supplementaries.common.worldgen.RandomSpreadStructurePlacementWithExclusion",
                          "plannerSet": "supplementaries:galleons", "plannerRetained": True},
              "physicalEvidenceLevel": "not_requested", "physicalTargets": []}
@@ -27,6 +28,9 @@ class WetlandCompatReceiptTest(unittest.TestCase):
         return MODULE.wetland_compat_receipt(path, physical_requested=physical)
     def test_effective_predicate_receipt_passes_without_requested_physical_proof(self):
         self.assertEqual("success", self.check())
+    def test_changed_mushroom_eligibility_fails(self):
+        changed = STRUCTURE | {"mushroomMineshaftFungalEligibilityPreserved": False}
+        self.assertEqual("mod_structure_effective_compatibility_not_proven", self.check(structure=changed))
     def test_registry_only_does_not_pass_requested_physical_proof(self):
         self.assertEqual("wetland_or_structure_physical_evidence_not_proven", self.check(True))
     def test_full_chunk_proof_requires_piece_and_nbt(self):
