@@ -1,6 +1,7 @@
 package com.github.xandergos.terraindiffusionmc.compat.terrainslabs;
 
 import com.github.xandergos.terraindiffusionmc.world.river.WorldNaturalRiverState;
+import com.github.xandergos.terraindiffusionmc.world.structure.StructurePlacementRuntime;
 import java.lang.reflect.Method;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
@@ -13,6 +14,7 @@ public final class TerrainSlabRiverGuard {
     private TerrainSlabRiverGuard() { }
 
     public static boolean protects(WorldGenLevel level, BlockPos pos) {
+        if (StructurePlacementRuntime.protectsLevelEdge(level,pos)) return true;
         int version = WorldNaturalRiverState.version(level.getLevel());
         if (version < 9) return false;
         boolean water = level.getFluidState(pos).is(FluidTags.WATER);

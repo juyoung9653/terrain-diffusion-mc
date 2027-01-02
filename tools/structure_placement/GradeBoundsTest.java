@@ -19,7 +19,7 @@ public final class GradeBoundsTest {
     private static volatile Result sink;
 
     private void put(int x,int z,int original,int target,boolean checked) {
-        var c=new Column(original,target,false,checked);
+        var c=new Column(original,target,false,checked,false);
         columns.put(key(x,z),c);
         index.put(key(x,z),c);
     }
@@ -92,6 +92,19 @@ public final class GradeBoundsTest {
     }
 
     public static void main(String[] args) {
+        for (int radius:new int[]{0,1,2,12,32}) {
+            var lookup=new PlacementGeometry.BlendLookup(radius);
+            for (int x=-38;x<=38;x++) for (int z=-38;z<=38;z++) {
+                lookup.move(x,z);
+                for (int version:new int[]{9,10}) {
+                    int d=lookup.distance(START,version);
+                    if (d!=PlacementGeometry.terrainBlendDistance(START,x,z,radius,version))
+                        throw new AssertionError("blend distance mismatch "+x+","+z);
+                    if (version==10 && radius>0 && (d<=1 || START.distance(x,z)<=1) && d!=START.distance(x,z))
+                        throw new AssertionError("incorrect level rim "+x+","+z);
+                }
+            }
+        }
         var random=new Random(20270101);
         var test=new GradeBoundsTest();
         test.compare(WIDE,WIDE);

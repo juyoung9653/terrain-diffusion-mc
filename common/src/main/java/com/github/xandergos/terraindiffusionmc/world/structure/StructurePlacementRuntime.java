@@ -20,7 +20,7 @@ import java.util.concurrent.atomic.LongAdder;
 import java.util.function.Predicate;
 
 public final class StructurePlacementRuntime {
-    public static final int CURRENT_TERRAIN_POLICY = 9;
+    public static final int CURRENT_TERRAIN_POLICY = 10;
     private static final Map<ChunkGeneratorStructureState, StructureReservations> PLANNERS = Collections.synchronizedMap(new WeakHashMap<>());
     private static final Map<StructureStart, StructureTerrain.Plan> PLANS = Collections.synchronizedMap(new WeakHashMap<>());
     private static final Set<String> DIAGNOSTICS = ConcurrentHashMap.newKeySet();
@@ -449,6 +449,44 @@ public final class StructurePlacementRuntime {
         return version >= 1 && version <= CURRENT_TERRAIN_POLICY;
     }
 
+    /** Called by Terrain Slabs during FEATURES. Only veto the space immediately above
+     * the level rim. Slopes, caves and player placements retain their own rules. */
+    public static boolean protectsLevelEdge(WorldGenLevel level, BlockPos pos) {
+        if (!(level instanceof WorldGenRegion region)) return false;
+        var owner=region.getChunk(pos.getX()>>4,pos.getZ()>>4,ChunkStatus.STRUCTURE_REFERENCES,false);
+        if (owner==null) return false;
+        for (var entry:owner.getAllReferences().entrySet()) for (long ref:entry.getValue()) {
+            var source=region.getChunk(ChunkPos.getX(ref),ChunkPos.getZ(ref),ChunkStatus.STRUCTURE_STARTS,false);
+            if (source==null) continue;
+            var start=source.getStartForStructure(entry.getKey());
+            if (start==null || !start.isValid() || ((PolicyStructureStart)(Object)start).terrainDiffusion$policyVersion()<10)
+                continue;
+            var plan=PLANS.get(start);
+            if (plan==null) {
+                var chunks=level.getLevel().getChunkSource();
+                if (!TerrainDiffusionBiomeSources.isTerrainDiffusion(chunks.getGenerator().getBiomeSource())
+                        || !shapes(start,level.registryAccess())) continue;
+                var registry=level.registryAccess().registryOrThrow(Registries.STRUCTURE);
+                var policy=StructurePlacementConfig.snapshotFor(registry).resolve(String.valueOf(registry.getKey(entry.getKey())));
+                plan=terrainPlan(start,policy,chunks.getGenerator(),chunks.randomState(),level);
+            }
+            if (plan==null) continue;
+            var column=plan.columns().get(StructureTerrain.key(pos.getX(),pos.getZ()));
+            if (column!=null && column.levelEdge() && pos.getY()==column.target()+1) return true;
+        }
+        return false;
+    }
+
+    private static StructureTerrain.Plan terrainPlan(StructureStart start, StructurePlacementConfig.Policy policy,
+            ChunkGenerator generator, RandomState random, LevelHeightAccessor height) {
+        var plan=PLANS.get(start);
+        if (plan==null) {
+            plan=StructureTerrain.plan(start,policy,generator,random,height);
+            if (plan!=null) PLANS.put(start,plan);
+        }
+        return plan;
+    }
+
     public static void finishFoundation(WorldGenLevel level,ChunkGenerator generator,StructureStart start,
                                         BoundingBox box,ChunkPos chunk) {
         if (!(level instanceof WorldGenRegion)
@@ -458,12 +496,8 @@ public final class StructurePlacementRuntime {
         var registry=level.registryAccess().registryOrThrow(Registries.STRUCTURE);
         String id=String.valueOf(registry.getKey(start.getStructure()));
         var policy=StructurePlacementConfig.snapshotFor(registry).resolve(id);
-        var plan=PLANS.get(start);
-        if (plan==null) {
-            plan=StructureTerrain.plan(start,policy,generator,level.getLevel().getChunkSource().randomState(),level);
-            if (plan==null) return;
-            PLANS.put(start,plan);
-        }
+        var plan=terrainPlan(start,policy,generator,level.getLevel().getChunkSource().randomState(),level);
+        if (plan==null) return;
         int filled=StructureFoundationSupport.restore(level,start,box,chunk,plan,policy);
         if (filled>0) add(id,"post-placement soil support blocks",filled);
     }
@@ -536,11 +570,7 @@ public final class StructurePlacementRuntime {
                 if (!start.isValid() || !managedTerrain(start)) continue;
                 var policy=config.resolve(String.valueOf(registry.getKey(start.getStructure())));
                 if (!StructureTerrain.shapes(start,policy,region.registryAccess()) || !StructureTerrain.rect(start.getBoundingBox()).inflate(policy.blendRadiusBlocks()+2).conflicts(chunkRect,1)) continue;
-                StructureTerrain.Plan plan=PLANS.get(start);
-                if (plan==null) {
-                    plan=StructureTerrain.plan(start,policy,generator,random,chunk);
-                    if (plan!=null) PLANS.put(start,plan);
-                }
+                var plan=terrainPlan(start,policy,generator,random,chunk);
                 if (plan!=null) action.accept(start,plan);
             }
         }

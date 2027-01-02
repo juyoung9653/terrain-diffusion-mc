@@ -67,7 +67,7 @@ public final class PlacementGeometry {
             contour = Double.NaN;
         }
 
-        int distance(Rect rect) {
+        int distance(Rect rect, int terrainVersion) {
             long dx = Math.max(0L, Math.max((long)rect.minX - x, (long)x - rect.maxX));
             long dz = Math.max(0L, Math.max((long)rect.minZ - z, (long)z - rect.maxZ));
             if (Math.max(dx, dz) > radius + 2) return Integer.MAX_VALUE;
@@ -75,7 +75,11 @@ public final class PlacementGeometry {
             if (Double.isNaN(contour)) contour = terrainContour(x, z);
             double d = DISTANCE[(int)dx][(int)dz];
             int distance = Math.max(1, (int)Math.floor(d + 1.25 * contour * Math.min(1, d / 6)));
-            return distance <= radius ? distance : Integer.MAX_VALUE;
+            if (distance > radius) return Integer.MAX_VALUE;
+            // Keep the varied outer cutoff, but measure steps from the exact one-cell rim.
+            if (terrainVersion >= 10)
+                return 1 + (int)DISTANCE[Math.max(0,(int)dx-1)][Math.max(0,(int)dz-1)];
+            return distance;
         }
     }
 
@@ -83,7 +87,13 @@ public final class PlacementGeometry {
     public static int terrainBlendDistance(Rect rect, int x, int z, int radius, int terrainVersion) {
         if (rect.distance(x,z) > (long)radius + (terrainVersion >= 5 ? 2 : 0)) return Integer.MAX_VALUE;
         int distance=terrainVersion >= 2 ? rect.terrainDistance(x,z) : rect.distance(x,z);
-        return distance <= radius ? distance : Integer.MAX_VALUE;
+        if (distance > radius) return Integer.MAX_VALUE;
+        if (terrainVersion >= 10 && distance > 0) {
+            long dx = Math.max(0L, Math.max((long)rect.minX-x, (long)x-rect.maxX)-1);
+            long dz = Math.max(0L, Math.max((long)rect.minZ-z, (long)z-rect.maxZ)-1);
+            return 1 + (int)Math.hypot(dx,dz);
+        }
+        return distance;
     }
 
     /** Broad foundations should mostly fit the existing land within one block. */
@@ -291,9 +301,15 @@ public final class PlacementGeometry {
         if (proposed>=chunkMin && proposed<=chunkMin+15) return proposed;
         return Math.max(chunkMin,Math.min(chunkMin+15,position-delta/2));
     }
-    /** Preserve saved plans; new plans use the same voxel rounding as final slope validation. */
+    /** Terrain Slabs places the half step on the low side. Keep the first rise one cell later
+     * than the first drop so the first slab in either direction sits two cells from the floor. */
     public static int gradeAllowance(int distance, int terrainVersion) {
+        if (terrainVersion >= 10) return Math.max(0,distance-1) / 2;
         return terrainVersion >= 3 ? (distance + 1) / 2 : distance / 2;
+    }
+
+    public static int gradeDrop(int distance, int terrainVersion) {
+        return terrainVersion >= 10 ? distance / 2 : gradeAllowance(distance,terrainVersion);
     }
 
     /** Block stairs approximate a 1:2 grade: at most one rise over any two columns. */

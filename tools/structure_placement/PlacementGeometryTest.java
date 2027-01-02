@@ -184,6 +184,21 @@ public final class PlacementGeometryTest {
         check(repeated==PlacementGeometry.terrainBlendDistance(point,-14,1,radius,5),
                 "rounded blend admission is deterministic");
 
+        // Heights of the solid ground. Terrain Slabs can add 0.5 on the lower side of each step.
+        int[] uphill={0,0,0,1,1,2,2,3,3};
+        int[] downhill={0,0,-1,-1,-2,-2,-3,-3,-4};
+        for (int d=0;d<uphill.length;d++) {
+            int lo=-PlacementGeometry.gradeDrop(d,10), hi=PlacementGeometry.gradeAllowance(d,10);
+            check(lo==downhill[d] && hi==uphill[d],"two-cell terraces starting outside the level rim");
+            check(PlacementGeometry.constrainedHeight(0,lo,hi)==0,"flat ground stays flat");
+            if (d>=2 && d%2==0 && d+1<uphill.length) {
+                check(uphill[d]+1==uphill[d+1] && downhill[d]+1==downhill[d-1],"slab on low side");
+                check(uphill[d-1]==uphill[d] && downhill[d+1]==downhill[d],"solid opposite support");
+            }
+            check(PlacementGeometry.gradeDrop(d,9)==(d+1)/2 && PlacementGeometry.gradeAllowance(d,9)==(d+1)/2,
+                    "saved policy 9 keeps symmetric stairs");
+        }
+
         check(PlacementGeometry.naturalFoundation(0,99,4),"legacy foundation policy remains unchanged");
         check(PlacementGeometry.naturalFoundation(0,0,5),"empty small decoration remains exempt");
         check(PlacementGeometry.naturalFoundation(15,15,5),"small deep decoration remains exempt");

@@ -221,7 +221,7 @@ final class FoundationSupportChecks {
         virtual.blocks.put(floorPos.below(gap.size() + 1), Blocks.DIRT.defaultBlockState());
         virtual.blocks.put(floorPos.below(gap.size() + 2), Blocks.DIRT.defaultBlockState());
         var plan = new StructureTerrain.Plan(Map.of(StructureTerrain.key(floorPos.getX(), floorPos.getZ()),
-                new StructureTerrain.Column(64, floorPos.getY(), true, true)));
+                new StructureTerrain.Column(64, floorPos.getY(), true, true, false)));
         BoundingBox placement = new BoundingBox(0, 0, 0, 15, 255, 15);
         ChunkPos target = foreignChunk ? new ChunkPos(1, 0) : new ChunkPos(floorPos);
         int restored = StructureFoundationSupport.restore(virtual.world, start, placement, target, plan, TWO_BLOCK_FILL);

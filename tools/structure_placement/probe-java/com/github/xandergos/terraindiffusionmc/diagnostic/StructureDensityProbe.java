@@ -1114,12 +1114,30 @@ public final class StructureDensityProbe {
         if(plan==null) throw new AssertionError("Accepted terrain plan cannot be reconstructed");
         var heightCacheAudit=reportHeightCacheAudit(start,policy,generator,random,level);
         Map<Long,net.minecraft.world.level.chunk.ChunkAccess> chunks=new HashMap<>();
-        int checked=0,loaded=0;
+        int checked=0,loaded=0,carvedEdges=0;
+        Map<Long,Integer> steps=new TreeMap<>();
         for(var entry:plan.columns().entrySet()) {
             var column=entry.getValue();
             if(!column.slopeChecked() && column.original()==column.target()) continue;
             int x=(int)(entry.getKey()>>32),z=(int)(long)entry.getKey();
             long key=ChunkPos.asLong(x>>4,z>>4);
+            if(column.foundation() && policy.blendRadiusBlocks()>0) {
+                for(int dx=-1;dx<=1;dx++) for(int dz=-1;dz<=1;dz++) {
+                    var neighbor=plan.columns().get(StructureTerrain.key(x+dx,z+dz));
+                    if(neighbor==null || (!neighbor.foundation() && (!neighbor.levelEdge() || neighbor.target()!=column.target())))
+                        throw new AssertionError("Uneven foundation rim at "+(x+dx)+","+(z+dz));
+                }
+            }
+            if(column.levelEdge()) {
+                for(var dir:net.minecraft.core.Direction.Plane.HORIZONTAL) {
+                    int sx=x+dir.getStepX(),sz=z+dir.getStepZ();
+                    var next=plan.columns().get(StructureTerrain.key(sx,sz));
+                    var outer=plan.columns().get(StructureTerrain.key(sx+dir.getStepX(),sz+dir.getStepZ()));
+                    if(next!=null && !next.foundation() && !next.levelEdge() && outer!=null
+                            && (next.target()<column.target() || outer.target()>next.target()))
+                        steps.merge(ChunkPos.asLong(sx>>4,sz>>4),1,Integer::sum);
+                }
+            }
             var chunk=chunks.get(key);
             if(chunk==null) {
                 chunk=server.submit(() -> level.getChunkSource().getChunk(x>>4,z>>4,ChunkStatus.CARVERS,true)).get(180,TimeUnit.SECONDS);
@@ -1134,6 +1152,7 @@ public final class StructureDensityProbe {
                 int actual=chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG,x&15,z&15);
                 if(actual!=column.target() || chunk.getBlockState(new BlockPos(x,actual,z)).isAir())
                     throw new AssertionError("Carved support mismatch: "+x+","+z+" actual="+actual+" expected="+column.target());
+                if(column.levelEdge()) carvedEdges++;
                 checked++;
             }
         }
@@ -1165,8 +1184,31 @@ public final class StructureDensityProbe {
             }
             if(wellFloorBlocks==0) throw new AssertionError("No native well floor blocks verified");
         }
+        // Measure after decoration, in the chunk with the most possible first steps.
+        long sample=steps.entrySet().stream().max(Map.Entry.comparingByValue()).map(Map.Entry::getKey)
+                .orElse(ChunkPos.asLong(fx>>4,fz>>4));
+        var decorated=server.submit(() -> level.getChunkSource().getChunk(ChunkPos.getX(sample),ChunkPos.getZ(sample),
+                ChunkStatus.FEATURES,true)).get(180,TimeUnit.SECONDS);
+        int edges=0,slabs=0;
+        for(var entry:plan.columns().entrySet()) {
+            int x=(int)(entry.getKey()>>32),z=(int)(long)entry.getKey();
+            if(ChunkPos.asLong(x>>4,z>>4)!=sample) continue;
+            var column=entry.getValue();
+            var pos=new BlockPos(x,column.target(),z);
+            var above=decorated.getBlockState(pos.above());
+            var generated=above.getBlock().getStateDefinition().getProperty("generated");
+            boolean terrainSlab=above.getBlock() instanceof net.minecraft.world.level.block.SlabBlock
+                    && generated!=null && Boolean.TRUE.equals(above.getValues().get(generated))
+                    && above.getValue(net.minecraft.world.level.block.SlabBlock.TYPE)==net.minecraft.world.level.block.state.properties.SlabType.BOTTOM;
+            if(column.levelEdge()) {
+                if(terrainSlab) throw new AssertionError("Generated slab on level rim at "+pos);
+                edges++;
+            } else if(terrainSlab && !column.foundation()) slabs++;
+        }
         return Map.of("id",id,"pieces",start.getPieces().size(),"carvedColumns",checked,"loadedColumns",loaded,
                 "featureSupport",featureSupport,"wellFloorBlocks",wellFloorBlocks,"samplingPlanParity",1,
+                "rim",Map.of("carved",carvedEdges,"featureChunk",new ChunkPos(sample).toString(),
+                        "featureEdges",edges,"outsideSlabs",slabs),
                 "heightCacheAudit",heightCacheAudit);
     }
 

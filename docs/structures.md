@@ -204,7 +204,18 @@ native structures (up to 512); surface shaping must remain inside the existing
 eight-chunk generation dependency. For audited candidates the radius limits accepted
 extent and bounds the neighbor search; small buildings no longer occupy that entire
 radius. Conservative custom candidates still reserve the full envelope.
-새 구조물에는 지형 정책 7을 저장합니다. 바닥의 흙·모래 한 칸과 그 위의
+
+지형 보정 규칙 10부터 건물 기초 바로 옆 한 칸은 모서리까지 바닥과 높이를
+맞춥니다. 기본 설정에서 오르막은 세 칸째부터 한 칸 높아질 수 있고,
+내리막은 두 칸째부터 한 칸 낮아질 수 있습니다. 그 뒤로는 두 칸마다
+한 칸씩 높이 차이를 허용합니다. 원래 평지인 곳에는 계단을 만들지 않습니다.
+
+Terrain Slabs가 낮은 쪽에 반블록을 놓으면 오르막과 내리막 모두 두 칸째에서
+반 칸 높이로 이어집니다. TD는 첫 한 칸에 지형 반블록이 생기는 것을 막고,
+나머지 반블록은 Terrain Slabs의 재질과 배치 설정에 맡깁니다.
+이미 시작점이 저장된 구조물은 당시 규칙을 유지합니다.
+
+지형 정책 7부터 바닥의 흙·모래 한 칸과 그 위의
 빈 공간만 있는 열이 조각 바깥으로 이어지면 그 지면은 기초에서 뺍니다.
 조각을 놓을 때도 같은 열의 흙과 공기로 언덕을 덮어쓰지 않습니다.
 벽 안쪽의 바닥, 길, 농지, 장치, 다른 재료가 섞인 열과 위치를 바꿀 수 있는
@@ -253,7 +264,7 @@ terrain-matching roads, legacy templates and saved policies 1–3 are unchanged.
 This addresses shallow voids below soil platforms without raising arbitrary terrain
 or retroactively repairing saved structures.
 
-As in terrain policy 3, grade intervals use the same integer
+Saved terrain policies 3–9 use the same integer
 1:2 rounding as the final slope check, avoiding false rejection of adjacent
 foundations one block apart in height. Saved policies 1/2 retain their original
 plans. Cut/fill, support, and one-/two-column slope checks remain mandatory.

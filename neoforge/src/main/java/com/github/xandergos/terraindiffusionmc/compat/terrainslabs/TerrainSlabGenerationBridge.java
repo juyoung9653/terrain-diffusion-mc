@@ -3,6 +3,7 @@ package com.github.xandergos.terraindiffusionmc.compat.terrainslabs;
 import com.github.xandergos.terraindiffusionmc.TerrainDiffusionMc;
 import com.github.xandergos.terraindiffusionmc.compat.streams.StreamsStructureShieldMixinPlugin;
 import com.github.xandergos.terraindiffusionmc.world.river.WorldNaturalRiverState;
+import com.github.xandergos.terraindiffusionmc.world.structure.StructurePlacementRuntime;
 import java.lang.invoke.MethodHandleProxies;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
@@ -27,7 +28,6 @@ public final class TerrainSlabGenerationBridge {
 
     @SubscribeEvent
     public static void setup(FMLCommonSetupEvent event) {
-        if (!StreamsStructureShieldMixinPlugin.hasStartupAdapter()) return;
         if (FMLLoader.getLoadingModList().getMods().stream().noneMatch(mod ->
                 "terrain_slabs".equals(mod.getModId()) && !"3.1.2".equals(mod.getVersion().toString()))) return;
         event.enqueueWork(TerrainSlabGenerationBridge::register);
@@ -44,15 +44,18 @@ public final class TerrainSlabGenerationBridge {
 
         try {
             Class<?> resolver = Class.forName(API + "$MaterialResolver");
-            var material = MethodHandles.lookup().findStatic(TerrainSlabSurface.class, "material",
-                    MethodType.methodType(BlockState.class, LevelAccessor.class, BlockPos.class, BlockState.class));
-            ToIntFunction<WorldGenLevel> profile = level -> WorldNaturalRiverState.version(level.getLevel());
-            BiPredicate<WorldGenLevel, BlockPos> protect = TerrainSlabRiverGuard::protects;
+            boolean streams = StreamsStructureShieldMixinPlugin.hasStartupAdapter();
+            var material = streams ? MethodHandles.lookup().findStatic(TerrainSlabSurface.class, "material",
+                    MethodType.methodType(BlockState.class, LevelAccessor.class, BlockPos.class, BlockState.class))
+                    : MethodHandles.dropArguments(MethodHandles.identity(BlockState.class), 0, LevelAccessor.class, BlockPos.class);
+            ToIntFunction<WorldGenLevel> profile = level -> streams ? WorldNaturalRiverState.version(level.getLevel()) : 0;
+            BiPredicate<WorldGenLevel, BlockPos> protect = streams ? TerrainSlabRiverGuard::protects
+                    : StructurePlacementRuntime::protectsLevelEdge;
             api.getMethod("register", String.class, ToIntFunction.class, BiPredicate.class, resolver)
                     .invoke(null, TerrainDiffusionMc.FML_MOD_ID, profile, protect,
                             MethodHandleProxies.asInterfaceInstance(resolver, material));
             LoggerFactory.getLogger(TerrainSlabGenerationBridge.class)
-                    .info("Registered Terrain Slabs generation API for TD river profiles, protection and surface materials");
+                    .info("Registered Terrain Slabs structure edge protection (Streams integration: {})", streams);
         } catch (ReflectiveOperationException | IllegalArgumentException failure) {
             throw new IllegalStateException("Incompatible Terrain Slabs generation API", failure);
         }

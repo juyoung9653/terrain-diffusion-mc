@@ -21,7 +21,7 @@ import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 
 /** A fully sampled, bounded plan. Failure rejects the start before any block writes. */
 public final class StructureTerrain {
-    public record Column(int original, int target, boolean foundation, boolean slopeChecked) {}
+    public record Column(int original, int target, boolean foundation, boolean slopeChecked, boolean levelEdge) {}
     public record Plan(Map<Long, Column> columns) {}
     public record ApplyResult(int changed, int heightSkipped, int materialSkipped, int occupiedSkipped) {}
     private record Pad(PlacementGeometry.Rect rect, int y, StructurePiece source) {}
@@ -161,14 +161,13 @@ public final class StructureTerrain {
                     });
                 }
                 for (Pad candidate : candidates) {
-                    int distance = blend != null ? blend.distance(candidate.rect)
+                    int distance = blend != null ? blend.distance(candidate.rect,terrainVersion)
                             : PlacementGeometry.terrainBlendDistance(candidate.rect,x,z,radius,terrainVersion);
                     if (distance == Integer.MAX_VALUE) continue;
-                    int limit = PlacementGeometry.gradeAllowance(distance, terrainVersion);
-                    if (candidate.y-limit>lower) lowerPad=candidate;
-                    if (candidate.y+limit<upper) upperPad=candidate;
-                    lower=Math.max(lower,candidate.y-limit);
-                    upper=Math.min(upper,candidate.y+limit);
+                    int min = candidate.y - PlacementGeometry.gradeDrop(distance,terrainVersion);
+                    int max = candidate.y + PlacementGeometry.gradeAllowance(distance,terrainVersion);
+                    if (min>lower) { lower=min; lowerPad=candidate; }
+                    if (max<upper) { upper=max; upperPad=candidate; }
                     nearest=Math.min(nearest,distance);
                 }
                 if (lower>upper) return reject(rejected,"incompatible foundation levels",x+","+z+" lower="+lower+" upper="+upper
@@ -179,7 +178,9 @@ public final class StructureTerrain {
                 if (!PlacementGeometry.boundedEarthwork(original, target, policy.maxCutBlocks(), policy.maxFillBlocks())) {
                     return reject(rejected,target>original ? "fill budget" : "cut budget",x+","+z+" original="+original+" target="+target);
                 }
-                if (nearest==0 || original!=target || pathColumn) {
+                boolean levelEdge=terrainVersion>=10 && nearest==1;
+                boolean slopeChecked=nearest==0 || levelEdge || pathColumn;
+                if (slopeChecked || original!=target) {
                     // Fluids in the unchanged outer rim are allowed, but foundations and
                     // terrain-matching village corridors must have dry natural support.
                     if (surface!=original || original<height.getMinBuildHeight()+policy.maxCutBlocks()+2) {
@@ -201,7 +202,7 @@ public final class StructureTerrain {
                     }
                     if (sample[2]<0) return reject(rejected,"non-natural support",x+","+z+" original="+original);
                 }
-                Column column = new Column(original, target, nearest==0, nearest==0 || pathColumn);
+                Column column = new Column(original, target, nearest==0, slopeChecked, levelEdge);
                 columns.put(key, column);
                 index.put(key, column);
             }
@@ -364,7 +365,7 @@ public final class StructureTerrain {
         int minX = chunk.getPos().getMinBlockX(), minZ = chunk.getPos().getMinBlockZ();
         for (int x = minX; x < minX + 16; x++) for (int z = minZ; z < minZ + 16; z++) {
             Column column = plan.columns.get(key(x, z));
-            if (column == null || (column.target == column.original && !column.foundation)) continue;
+            if (column == null || (column.target == column.original && !column.foundation && !column.levelEdge)) continue;
             int actual = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, x & 15, z & 15);
             if (!PlacementGeometry.boundedEarthwork(actual, column.target, policy.maxCutBlocks(), policy.maxFillBlocks())) {
                 heightSkipped++; continue;
